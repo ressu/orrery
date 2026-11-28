@@ -323,8 +323,7 @@ impl HttpClient {
         self.send(self.client.post(url).multipart(multipart)).await
     }
 
-    /// Downloads a file. Returns the status and body.
-    /// Returns the status, the `Content-Type` header, the file name in `Content-Disposition`,
+    /// Downloads a file. Returns the status, the `Content-Type` header, the file name in `Content-Disposition`,
     /// and the body.
     pub async fn download(&self, path: &str, headers: &[(String, String)]) -> Result<Download> {
         let url = format!("{}/server/files/{path}", self.base);

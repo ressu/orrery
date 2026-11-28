@@ -729,11 +729,10 @@ pub async fn restore_previous(entry: &Entry, files: &[String], out: &Messages) -
     Ok(())
 }
 
-/// Writes `version` into `release_info.json`, when it says another one. The file is written
-/// beside the old one and renamed over it.
-/// Records `version` and `asset` in `release_info.json`. A fresh install has none, so it's
-/// written from `repo`, as Moonraker's `[analysis]` writes Klipper Estimator's: the folder is
-/// then an ordinary Moonraker install.
+/// Records `version` and `asset` in `release_info.json`, when it names others. A fresh install
+/// has none, so it's written from `repo`, as Moonraker's `[analysis]` writes Klipper
+/// Estimator's: the folder is then an ordinary Moonraker install. The file is written beside
+/// the old one and renamed over it.
 async fn record(info: &Path, repo: &str, version: &str, asset: &str) -> Result<(), String> {
     let mut data: Map<String, Value> = match tokio::fs::read_to_string(info).await {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("Can't read {}: {e}", info.display()))?,

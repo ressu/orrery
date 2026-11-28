@@ -76,7 +76,6 @@ impl DataDir {
         self.path().join("comms/klippy.sock")
     }
 
-    /// Writes `moonraker.conf` from the base template plus a case's extra config.
     /// Writes a case's `files` into the data directory.
     pub fn write_files(&self, files: &Map<String, Value>) -> Result<()> {
         for (rel, content) in files {
@@ -96,6 +95,7 @@ impl DataDir {
         Ok(())
     }
 
+    /// Writes `moonraker.conf` from the base template plus a case's extra config.
     pub fn write_config(&self, paths: &Paths, port: u16, extra: Option<&str>) -> Result<()> {
         let template_path = paths.conformance().join("fixtures/moonraker/base.conf");
         let template =

@@ -509,7 +509,6 @@ fn owner_and_name(url: &str) -> (String, String) {
     (owner.to_owned(), name.to_owned())
 }
 
-/// URLs compared as Moonraker compares them: without case, and with `.git` at the end.
 /// The URL of the repo's default remote, read from its config, without the network.
 pub async fn remote_url(path: &Path) -> Option<String> {
     git(path, &["ls-remote", "--get-url"], COMMAND_TIMEOUT)
@@ -526,6 +525,7 @@ fn unencrypted(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("git://")
 }
 
+/// URLs compared as Moonraker compares them: without case, and with `.git` at the end.
 pub fn same_url(a: &str, b: &str) -> bool {
     let norm = |u: &str| {
         let u = u.trim().to_ascii_lowercase();
