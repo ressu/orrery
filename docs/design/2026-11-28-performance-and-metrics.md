@@ -149,8 +149,19 @@ printer = true   # false: only Orrery's own numbers
    **Network interfaces on demand (done):** `machine.system_info` and the webcam address check
    read them again when they're older than 10 seconds, so no answer is staler than Moonraker's,
    and an idle Orrery runs no `ip`. Moonraker reads them every 10 seconds for zeroconf, which
-   Orrery doesn't have. A clean before and after needs a quiet printer; the metrics show it over
+   Orrery doesn't have yet (`no-zeroconf` in `docs/regressions.md`); zeroconf will need to
+   know when the addresses change, without polling. A clean before and after needs a quiet printer; the metrics show it over
    a day.
+
+   **Klipper's status updates (done):** subscribers that asked for the same objects share one
+   update, picked and written once; the update is moved into the cache instead of copied; and
+   Orrery's own subscription sends an event only when `print_stats` changed (`PrintStats`), so
+   temperatures no longer wake the six tasks that follow events.
+
+   **Both, measured** on bluev2 over three quiet minutes, with 4 frontends and the same 12
+   messages a second to them: 538 ms of CPU a minute, 0.90% of a core (was 676, 1.13%), and
+   1294 wakeups a minute (was 1728). That's below Moonraker's idle 1%. Afterwards malloc, free,
+   and realloc take 12.7% of Orrery's CPU, and `mmap` and `munmap` 4.5%.
 
    **Found while measuring:** a client asked for 1022 history jobs one by one, with
    `server.history.job`, in about five minutes. They took 27 ms each on average, waiting
@@ -168,5 +179,9 @@ User, 2026-11-28:
 - **No host numbers.** The printers don't run `node_exporter` yet, but Orrery's metrics are
   about Orrery and Klipper only.
 - **The printer's basic data is reported,** with an option to leave it out.
+- **musl's allocator stays** (user, 2026-11-28). After the fixes it takes about 17% of an idle
+  Orrery's CPU, malloc, free, and `mmap` included. mimalloc or jemalloc would be faster but use
+  more memory and need C; revisit only if the allocator becomes a real problem. Allocating less
+  is the way to save that time.
 - **The goal for idle CPU is Moonraker's or lower,** without clever tricks such as sleeping
   longer: just no cycles spent on work nobody needs.

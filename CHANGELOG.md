@@ -33,6 +33,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- Orrery handles Klipper's status updates with less copying: clients that subscribe to the same
+  objects share one message, and temperature changes no longer wake Orrery's other tasks.
+  With the network change below, an idle Orrery uses about 20% less CPU.
+
 - Orrery reads the network interfaces only when a client asks for them and they're more than
   10 seconds old, instead of running `ip` every 10 seconds. That was about a tenth of an idle
   Orrery's CPU.

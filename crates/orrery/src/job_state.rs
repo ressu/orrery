@@ -83,11 +83,7 @@ async fn follow_events(app: Arc<App>, mut rx: broadcast::Receiver<Event>) {
                     Err(e) => tracing::info!("Error subscribing to print_stats: {e}"),
                 }
             }
-            Ok(Event::HostStatus(status)) => {
-                if let Some(Value::Object(ps)) = status.get("print_stats") {
-                    status_update(&app, ps).await;
-                }
-            }
+            Ok(Event::PrintStats(ps)) => status_update(&app, &ps).await,
             Ok(Event::KlippyShutdown) => crate::history::finish_job(&app, "klippy_shutdown", None).await,
             Ok(Event::KlippyDisconnected) => {
                 {

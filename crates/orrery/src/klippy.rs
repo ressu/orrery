@@ -300,16 +300,9 @@ impl Klippy {
 
     fn process_status_update(&self, app: &App, eventtime: f64, status: Map<String, Value>) {
         let mut shutdown = false;
-        let deliveries: Vec<(Subscriber, Map<String, Value>)> = {
-            let mut i = self.lock();
-            for (obj, fields) in &status {
-                let entry = i.cache.entry(obj.clone()).or_insert_with(|| Value::Object(Map::new()));
-                if let (Value::Object(dst), Value::Object(src)) = (entry, fields) {
-                    for (k, v) in src {
-                        dst.insert(k.clone(), v.clone());
-                    }
-                }
-            }
+        let deliveries: Vec<(Vec<Subscriber>, Map<String, Value>)> = {
+            let mut guard = self.lock();
+            let i = &mut *guard;
             if let Some(wh) = status.get("webhooks") {
                 if let Some(msg) = wh.get("state_message").and_then(Value::as_str) {
                     i.state_message = msg.to_owned();
@@ -323,44 +316,78 @@ impl Klippy {
                     i.state = new_state;
                 }
             }
-            i.subscriptions
-                .iter()
-                .map(|(sub, wanted)| {
-                    let mut out = Map::new();
-                    for (obj, fields) in &status {
-                        let Some(want) = wanted.get(obj) else { continue };
-                        let Value::Object(fields) = fields else { continue };
-                        let picked: Map<String, Value> = match want {
-                            Value::Array(w) => fields
-                                .iter()
-                                .filter(|(k, _)| w.iter().any(|x| x.as_str() == Some(k.as_str())))
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect(),
-                            _ => fields.clone(),
-                        };
-                        if !picked.is_empty() {
-                            out.insert(obj.clone(), Value::Object(picked));
-                        }
-                    }
-                    (*sub, out)
-                })
+            // Subscribers that asked for the same objects get the same update, so it's picked
+            // and, for clients, written once. Frontends usually ask for the same objects.
+            let mut groups: Vec<(&Map<String, Value>, Vec<Subscriber>)> = Vec::new();
+            for (sub, wanted) in &i.subscriptions {
+                match groups.iter_mut().find(|(w, _)| *w == wanted) {
+                    Some((_, subs)) => subs.push(*sub),
+                    None => groups.push((wanted, vec![*sub])),
+                }
+            }
+            let deliveries = groups
+                .into_iter()
+                .map(|(wanted, subs)| (subs, pick(&status, wanted)))
                 .filter(|(_, s)| !s.is_empty())
-                .collect()
+                .collect();
+            // The cache takes the update itself, after the subscribers' copies are made.
+            for (obj, fields) in status {
+                match (i.cache.get_mut(&obj), fields) {
+                    (Some(Value::Object(dst)), Value::Object(src)) => dst.extend(src),
+                    (Some(_), _) => {}
+                    (None, Value::Object(src)) => {
+                        i.cache.insert(obj, Value::Object(src));
+                    }
+                    (None, _) => {
+                        i.cache.insert(obj, Value::Object(Map::new()));
+                    }
+                }
+            }
+            deliveries
         };
         if shutdown {
             app.send_event(Event::KlippyShutdown);
         }
-        for (sub, status) in deliveries {
-            match sub {
-                Subscriber::Conn(id) => app.notify_one(
-                    id,
-                    "status_update",
-                    &json!({"jsonrpc": "2.0", "method": "notify_status_update", "params": [status, eventtime]}),
-                ),
-                Subscriber::Host => app.send_event(Event::HostStatus(status)),
+        for (subs, status) in deliveries {
+            if subs.contains(&Subscriber::Host)
+                && let Some(Value::Object(ps)) = status.get("print_stats")
+            {
+                app.send_event(Event::PrintStats(ps.clone()));
+            }
+            let conns: Vec<ConnId> = subs
+                .iter()
+                .filter_map(|s| match s {
+                    Subscriber::Conn(id) => Some(*id),
+                    Subscriber::Host => None,
+                })
+                .collect();
+            if !conns.is_empty() {
+                let msg = json!({"jsonrpc": "2.0", "method": "notify_status_update", "params": [status, eventtime]});
+                app.notify_conns(&conns, "status_update", msg.to_string());
             }
         }
     }
+}
+
+/// The fields of `status` that a subscription asked for: `{object: [fields] | null}`.
+fn pick(status: &Map<String, Value>, wanted: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (obj, fields) in status {
+        let Some(want) = wanted.get(obj) else { continue };
+        let Value::Object(fields) = fields else { continue };
+        let picked: Map<String, Value> = match want {
+            Value::Array(w) => fields
+                .iter()
+                .filter(|(k, _)| w.iter().any(|x| x.as_str() == Some(k.as_str())))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            _ => fields.clone(),
+        };
+        if !picked.is_empty() {
+            out.insert(obj.clone(), Value::Object(picked));
+        }
+    }
+    out
 }
 
 /// Connects to Klippy, initializes, and reconnects whenever the connection drops.
@@ -447,11 +474,15 @@ fn map_printed_names(app: &App, msg: &mut Value) {
 fn handle_message(app: &Arc<App>, mut msg: Value) {
     map_printed_names(app, &mut msg);
     if let Some(method) = msg.get("method").and_then(Value::as_str) {
-        let params = msg.get("params").cloned().unwrap_or_default();
-        match method {
+        let method = method.to_owned();
+        let mut params = msg.get_mut("params").map(Value::take).unwrap_or_default();
+        match method.as_str() {
             "process_status_update" => {
                 let eventtime = params["eventtime"].as_f64().unwrap_or_default();
-                let status = params.get("status").and_then(Value::as_object).cloned().unwrap_or_default();
+                let status = match params.get_mut("status").map(Value::take) {
+                    Some(Value::Object(status)) => status,
+                    _ => Map::new(),
+                };
                 app.klippy.process_status_update(app, eventtime, status);
             }
             "process_gcode_response" => {
@@ -708,5 +739,53 @@ async fn restart(app: Arc<App>, gcode: &str) -> ApiResult {
     match run_gcode(&app, gcode).await {
         Err(e) if e.message == "Klippy Disconnected" => Ok(json!("ok")),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::server::{Paths, Peer};
+
+    #[tokio::test]
+    async fn status_updates_go_to_each_subscriber_once_and_fill_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let mut events = app.events.subscribe();
+        let client = |_| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            (app.add_client(tx, Peer::default(), crate::auth::Access::default()), rx)
+        };
+        let ((a, mut a_rx), (b, mut b_rx), (c, mut c_rx)) = (client(0), client(1), client(2));
+        {
+            let mut i = app.klippy.lock();
+            let all = json!({"extruder": null}).as_object().cloned().unwrap();
+            i.subscriptions.insert(Subscriber::Conn(a), all.clone());
+            i.subscriptions.insert(Subscriber::Conn(b), all);
+            i.subscriptions.insert(Subscriber::Conn(c), json!({"extruder": ["target"]}).as_object().cloned().unwrap());
+            i.subscriptions.insert(Subscriber::Host, json!({"print_stats": null}).as_object().cloned().unwrap());
+        }
+        let update = |status: Value| app.klippy.process_status_update(&app, 1.5, status.as_object().cloned().unwrap());
+
+        update(json!({"extruder": {"temperature": 20.0, "target": 0.0}, "heater_bed": {"temperature": 30.0}}));
+        let text = a_rx.try_recv().unwrap();
+        assert_eq!(b_rx.try_recv().unwrap(), text);
+        let msg: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(msg["params"], json!([{"extruder": {"temperature": 20.0, "target": 0.0}}, 1.5]));
+        let msg: Value = serde_json::from_str(&c_rx.try_recv().unwrap()).unwrap();
+        assert_eq!(msg["params"][0], json!({"extruder": {"target": 0.0}}));
+        // Sensors aren't events; only print_stats is.
+        assert!(events.try_recv().is_err());
+
+        update(json!({"extruder": {"temperature": 21.0}, "print_stats": {"state": "printing"}}));
+        assert!(c_rx.try_recv().is_err(), "c asked only for the target");
+        match events.try_recv().unwrap() {
+            Event::PrintStats(ps) => assert_eq!(ps["state"], "printing"),
+            _ => panic!("expected print_stats"),
+        }
+        assert_eq!(app.klippy.cached("extruder").unwrap(), json!({"temperature": 21.0, "target": 0.0}));
+        assert_eq!(app.klippy.cached("heater_bed").unwrap(), json!({"temperature": 30.0}));
     }
 }

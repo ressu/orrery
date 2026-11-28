@@ -59,8 +59,11 @@ pub enum Event {
     GcodeResponse(String),
     /// A gcode script sent to Klippy.
     GcodeReceived(String),
-    /// Changed fields for orrery's own subscription ([`crate::klippy::Subscriber::Host`]).
-    HostStatus(Map<String, Value>),
+    /// Changed `print_stats` fields, from orrery's own subscription
+    /// ([`crate::klippy::Subscriber::Host`]). Other objects in that subscription, such as the
+    /// sensors, aren't sent as events: readers take them from the cache, so they don't wake
+    /// every task that follows events several times a second.
+    PrintStats(Map<String, Value>),
 }
 
 struct Client {
@@ -466,14 +469,18 @@ impl App {
         }
     }
 
-    /// Sends one client the notification `name`, counted for `/metrics`.
-    pub fn notify_one(&self, id: ConnId, name: &str, message: &Value) {
-        if let Some(c) = self.clients.lock().expect("clients lock").get(&id) {
-            let text = message.to_string();
-            let agent = c.access.agent.is_some();
-            self.metrics.record_notification(name, text.len(), usize::from(!agent), usize::from(agent));
-            let _ = c.tx.send(text);
+    /// Sends `text`, the notification `name`, to each of `ids`, counted for `/metrics`.
+    pub fn notify_conns(&self, ids: &[ConnId], name: &str, text: String) {
+        let clients = self.clients.lock().expect("clients lock");
+        let (mut frontends, mut agents) = (0, 0);
+        for id in ids {
+            if let Some(c) = clients.get(id)
+                && c.tx.send(text.clone()).is_ok()
+            {
+                if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
+            }
         }
+        self.metrics.record_notification(name, text.len(), frontends, agents);
     }
 
     pub fn send_to(&self, id: ConnId, message: &Value) {
