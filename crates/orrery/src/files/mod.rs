@@ -260,7 +260,11 @@ impl FileManager {
 
     /// Whether `path` is inside a reserved path that forbids this access.
     fn is_reserved(&self, path: &Path, need_write: bool) -> Option<String> {
-        let real = resolve(path);
+        self.is_reserved_real(&resolve(path), need_write)
+    }
+
+    /// [`is_reserved`](Self::is_reserved) for a path that's already resolved.
+    fn is_reserved_real(&self, real: &Path, need_write: bool) -> Option<String> {
         if real.components().any(|c| c.as_os_str() == ".git") {
             return Some("Access to .git folders is forbidden".into());
         }
@@ -283,11 +287,17 @@ impl FileManager {
     /// `modified`, `size`, and `permissions` for a file or folder.
     pub fn path_info(&self, path: &Path, root: &str) -> io::Result<Map<String, Value>> {
         let meta = std::fs::metadata(path)?;
-        let real = resolve(path);
+        let is_link = path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+        Ok(self.info_from(&meta, &resolve(path), is_link, root))
+    }
+
+    /// [`path_info`](Self::path_info) from what the caller already has: the path's metadata,
+    /// its resolved path, and whether it's a symlink.
+    fn info_from(&self, meta: &std::fs::Metadata, real: &Path, is_link: bool, root: &str) -> Map<String, Value> {
         let permissions = if real.components().any(|c| c.as_os_str() == ".git") {
             ""
         } else {
-            let is_link_file = path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && meta.is_file();
+            let is_link_file = is_link && meta.is_file();
             let mut p = if !self.full_access(root) || is_link_file { "r" } else { "rw" };
             for (_, res, can_read) in &self.reserved {
                 if real.starts_with(res) {
@@ -301,10 +311,10 @@ impl FileManager {
             p
         };
         let mut info = Map::new();
-        info.insert("modified".into(), json!(mtime(&meta)));
+        info.insert("modified".into(), json!(mtime(meta)));
         info.insert("size".into(), json!(meta.len()));
         info.insert("permissions".into(), json!(permissions));
-        Ok(info)
+        info
     }
 
     fn path_info_or_empty(&self, path: &Path, root: &str) -> Map<String, Value> {
@@ -1125,43 +1135,54 @@ fn list_directory(app: &App, path: &Path, root: &str, extended: bool, with_file_
         return Err(ApiError::bad_request(format!("Directory does not exist ({})", path.display())));
     }
     fm.check_reserved(path, false)?;
+    // The folder is resolved once. An entry that isn't a symlink is then the resolved folder
+    // and its name, so only symlinks are resolved one by one: resolving is a system call for
+    // each part of the path, and a listing can have hundreds of files.
+    let real_dir = resolve(path);
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for entry in std::fs::read_dir(path).map_err(io_error)?.flatten() {
         let full = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
+        let is_link = entry.file_type().is_ok_and(|t| t.is_symlink());
+        let real = if is_link { resolve(&full) } else { real_dir.join(entry.file_name()) };
         // What no client can read, such as the gcode cache, isn't listed: it would only answer
         // that it's forbidden. Moonraker's reserved paths aren't in the folders clients browse.
-        if fm.is_reserved(&full, false).is_some() {
+        if fm.is_reserved_real(&real, false).is_some() {
             continue;
         }
-        let Ok(mut info) = fm.path_info(&full, root) else { continue };
-        if full.is_dir() {
+        let Ok(meta) = std::fs::metadata(&full) else { continue };
+        let mut info = fm.info_from(&meta, &real, is_link, root);
+        if meta.is_dir() {
             info.insert("dirname".into(), json!(name));
             dirs.push(Value::Object(info));
-        } else if full.is_file() {
+        } else if meta.is_file() {
             info.insert("filename".into(), json!(name));
             let rel = fm.relative_path(root, &full);
             // Read once, for both.
             let stored = if root == "gcodes" && (extended || with_file_info) { fm.stored_metadata(&rel) } else { None };
+            // Built before the metadata is moved into `info`, and added after it, in
+            // Moonraker's order.
+            let file_info = with_file_info.then(|| fm.file_info_with(root, &rel, stored.as_ref()));
             if extended
                 && fm.is_printable(&name)
-                && let Some(md) = &stored
+                && let Some(md) = stored
             {
-                info.extend(client_metadata(md.clone()));
+                info.extend(client_metadata(md));
             }
-            if with_file_info {
-                info.insert("file_info".into(), fm.file_info_with(root, &rel, stored.as_ref()));
+            if let Some(fi) = file_info {
+                info.insert("file_info".into(), fi);
             }
             files.push(Value::Object(info));
         }
     }
-    Ok(json!({
-        "dirs": dirs,
-        "files": files,
-        "disk_usage": disk_usage(path),
-        "root_info": {"name": root, "permissions": if fm.full_access(root) { "rw" } else { "r" }},
-    }))
+    // Built from the lists themselves: `json!` would copy them.
+    let mut out = Map::new();
+    out.insert("dirs".into(), Value::Array(dirs));
+    out.insert("files".into(), Value::Array(files));
+    out.insert("disk_usage".into(), disk_usage(path));
+    out.insert("root_info".into(), json!({"name": root, "permissions": if fm.full_access(root) { "rw" } else { "r" }}));
+    Ok(Value::Object(out))
 }
 
 async fn directory(app: Arc<App>, req: Request) -> ApiResult {

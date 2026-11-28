@@ -167,6 +167,18 @@ printer = true   # false: only Orrery's own numbers
    `server.history.job`, in about five minutes. They took 27 ms each on average, waiting
    included. Worth a look with the listing (3).
 5. Listing (3): profile, benchmark, fix; then paging.
+
+   **Profiled** on bluev2 (750 files, 897 KB extended): 0.49 to 0.53 s for an extended listing,
+   0.13 s for a plain one. In the profile, resolving each file's path (`realpath`, a system
+   call for each part of the path) took 7%, and copying the answer (`json!` copies the file
+   lists) about 12%, with the frees after both. Most of the rest went to parsing each file's
+   stored metadata into JSON values, copying them, serializing them again, and freeing them.
+
+   **First fix (done):** the folder is resolved once and only symlinks one by one, each file's
+   metadata is read once, and nothing is copied. Extended listings take 0.33 s, plain ones
+   0.06 s. Left: the stored metadata is already JSON text, so it could go into the answer
+   as it is, without parsing and serializing it again. That changes how answers are built,
+   so it waits for the benchmark.
 6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.
 
 ## Decisions

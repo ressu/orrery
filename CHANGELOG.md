@@ -33,6 +33,9 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- Listing a folder of G-code files takes about a third less time: 0.33 s instead of 0.5 s for
+  750 files on a test printer, with their metadata.
+
 - Orrery handles Klipper's status updates with less copying: clients that subscribe to the same
   objects share one message, and temperature changes no longer wake Orrery's other tasks.
   With the network change below, an idle Orrery uses about 20% less CPU.
