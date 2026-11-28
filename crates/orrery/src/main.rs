@@ -15,7 +15,7 @@ use orrery::{agent_process, expand_home, history, job_queue, logfile, unix_socke
 #[command(version = orrery_build::LONG_VERSION, about = "Experimental Moonraker-compatible API server for Klipper")]
 struct Cli {
     /// The printer's data folder.
-    #[arg(short = 'd', long = "datapath", env = "ORRERY_DATA_PATH", value_name = "data path", global = true)]
+    #[arg(short = 'd', long = "data", env = "ORRERY_DATA_PATH", value_name = "data folder", global = true)]
     data_path: Option<PathBuf>,
     /// orrery's config, which wins over moonraker.conf. The default is config/orrery.toml in the
     /// data folder. It's optional, unless this option names it. moonraker.conf is
@@ -24,14 +24,14 @@ struct Cli {
     #[arg(short = 'c', long = "config", env = "ORRERY_CONFIG", value_name = "orrery.toml", global = true)]
     orrery_config: Option<PathBuf>,
     /// The log file. The default is logs/orrery.log in the data folder.
-    #[arg(short = 'l', long = "logfile", value_name = "log file")]
+    #[arg(short = 'l', long = "log", value_name = "log file")]
     log_file: Option<PathBuf>,
     /// The unix socket for local clients and agents. The default is comms/moonraker.sock in the
     /// data folder.
-    #[arg(short = 'u', long = "unixsocket", env = "ORRERY_SOCKET", value_name = "unix socket")]
+    #[arg(short = 'u', long = "socket", env = "ORRERY_SOCKET", value_name = "unix socket")]
     unix_socket: Option<PathBuf>,
     /// Log only to the terminal.
-    #[arg(short = 'n', long = "nologfile", conflicts_with = "log_file")]
+    #[arg(short = 'n', long = "no-log", conflicts_with = "log_file")]
     no_log_file: bool,
     /// Log more detail.
     #[arg(short = 'v', long)]

@@ -168,8 +168,9 @@ keeps the ones the service has, and its first line names the `orrery.toml` it re
 
 | Option | Or the variable | Default | What it sets |
 |---|---|---|---|
-| `-d <folder>` | `ORRERY_DATA_PATH` | `~/printer_data` | The printer's data folder |
-| `-c <file>`, `--config <file>` | `ORRERY_CONFIG` | `config/orrery.toml` in the data folder | Orrery's config file. `moonraker.conf` is in the same folder, unless [`moonraker_conf`](access.md#moonraker-compatibility) names another |
-| `-l <file>` | | `logs/orrery.log` in the data folder | The log file |
-| `-u <file>` | `ORRERY_SOCKET` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
-| `-v` | | off | More detail in the log |
+| `-d`, `--data <folder>` | `ORRERY_DATA_PATH` | `~/printer_data` | The printer's data folder |
+| `-c`, `--config <file>` | `ORRERY_CONFIG` | `config/orrery.toml` in the data folder | Orrery's config file. `moonraker.conf` is in the same folder, unless [`moonraker_conf`](access.md#moonraker-compatibility) names another |
+| `-l`, `--log <file>` | | `logs/orrery.log` in the data folder | The log file |
+| `-n`, `--no-log` | | off | Log only to the terminal |
+| `-u`, `--socket <file>` | `ORRERY_SOCKET` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
+| `-v`, `--verbose` | | off | More detail in the log |

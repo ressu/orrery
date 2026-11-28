@@ -80,7 +80,7 @@ start Moonraker for the import.
 | `--migrate`, `--no-migrate` | Asks, when Moonraker is installed; otherwise setup starts orrery |
 | `--no-alias-moonraker` | Setup's default: orrery takes the name `moonraker.service` |
 | `--version vX.Y.Z` | The script's own release |
-| `-d`, `--datapath <folder>` | `~/printer_data` |
+| `-d`, `--data <folder>` | `~/printer_data` |
 | `--no-setup` | Setup runs. With it, the script only installs the programs |
 
 The questions read from `/dev/tty`, since the script itself comes in on standard input. With no

@@ -19,6 +19,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
   `ORRERY_SOCKET` is also what agents get, as before. The socket is still
   `comms/moonraker.sock`.
 
+- The long options have Orrery's names: `--data`, `--socket`, `--log`, and `--no-log`, instead
+  of Moonraker's `--datapath`, `--unixsocket`, `--logfile`, and `--nologfile`. The short ones,
+  `-d`, `-u`, `-l`, and `-n`, are the same. The installer takes `-d` or `--data` too.
+
 ### Fixed
 
 - `orrery setup` names the `orrery.toml` it reads, which is the service's. When the service

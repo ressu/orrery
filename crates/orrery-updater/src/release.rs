@@ -90,7 +90,7 @@ pub fn orrery_args() -> Vec<String> {
 }
 
 /// orrery's options that take a path.
-const PATH_OPTIONS: [&str; 7] = ["-d", "--datapath", "-c", "--config", "-l", "--logfile", "-u"];
+const PATH_OPTIONS: [&str; 8] = ["-d", "--data", "-c", "--config", "-l", "--log", "-u", "--socket"];
 
 /// `words` with each path option's relative path joined to `cwd`. `~` paths stay, since
 /// orrery expands them itself.
@@ -113,7 +113,7 @@ fn absolute_paths(words: &[String], cwd: &Path) -> Vec<String> {
         {
             out.push(format!("{flag}={}", fix(path)));
         } else {
-            takes_path = PATH_OPTIONS.contains(&word.as_str()) || word == "--unixsocket";
+            takes_path = PATH_OPTIONS.contains(&word.as_str());
             out.push(word.clone());
         }
     }

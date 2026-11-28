@@ -30,7 +30,7 @@ Installs orrery into ~/orrery and sets up its service. Run it as the printer's u
   --no-alias-moonraker      Leave moonraker.service to Moonraker, as when you try orrery
                             beside it.
   --version <vX.Y.Z>        Install this release. The default is this script's release.
-  -d, --datapath <folder>   The printer's data folder. The default is ~/printer_data.
+  -d, --data <folder>       The printer's data folder. The default is ~/printer_data.
   --no-setup                Install the programs only, without the service.
   -h, --help                Show this text.
 EOF
@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
       version=$2
       shift
       ;;
-    -d | --datapath)
+    -d | --data)
       [ $# -ge 2 ] || fail "$1 needs the printer's data folder, such as $1 ~/printer_data."
       datapath=$2
       shift
