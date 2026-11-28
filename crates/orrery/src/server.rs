@@ -10,7 +10,9 @@ use anyhow::Result;
 use serde_json::{Map, Value, json};
 use tokio::sync::{broadcast, mpsc};
 
-use crate::api::{ApiError, ApiResult, Args, ConnId, Registry, Request, RequestType, Transport, Transports, handler};
+use crate::api::{
+    Answer, ApiError, ApiResult, Args, ConnId, Registry, Request, RequestType, Transport, Transports, handler,
+};
 use crate::auth::Access;
 use crate::config::Config;
 use crate::data_store::DataStore;
@@ -528,10 +530,10 @@ impl App {
     // *** Dispatch ***
 
     /// Runs a JSON-RPC message (one request or a batch) and returns the reply, if any.
-    pub async fn dispatch_jsonrpc(self: &Arc<Self>, text: &str, conn: Option<ConnId>) -> Option<Value> {
+    pub async fn dispatch_jsonrpc(self: &Arc<Self>, text: &str, conn: Option<ConnId>) -> Option<String> {
         let parsed: Value = match serde_json::from_str(text) {
             Ok(v) => v,
-            Err(_) => return Some(rpc_error(-32700, "Parse error", Value::Null)),
+            Err(_) => return Some(rpc_error(-32700, "Parse error", Value::Null).to_string()),
         };
         match parsed {
             Value::Array(items) => {
@@ -541,7 +543,7 @@ impl App {
                         out.push(r);
                     }
                 }
-                (!out.is_empty()).then_some(Value::Array(out))
+                (!out.is_empty()).then(|| format!("[{}]", out.join(",")))
             }
             obj => self.process_rpc(obj, conn).await,
         }
@@ -577,10 +579,11 @@ impl App {
         result
     }
 
-    async fn process_rpc(self: &Arc<Self>, obj: Value, conn: Option<ConnId>) -> Option<Value> {
+    /// Runs one JSON-RPC request, and returns the reply's text, if it has one.
+    async fn process_rpc(self: &Arc<Self>, obj: Value, conn: Option<ConnId>) -> Option<String> {
         let id = obj.get("id").cloned().unwrap_or(Value::Null);
         if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-            return Some(rpc_error(-32600, "Invalid Request", id));
+            return Some(rpc_error(-32600, "Invalid Request", id).to_string());
         }
         // A message without a method is a client's reply to a call orrery sent it.
         let Some(method) = obj.get("method") else {
@@ -590,18 +593,18 @@ impl App {
             return None;
         };
         let Some(method) = method.as_str() else {
-            return Some(rpc_error(-32600, "Invalid Request", id));
+            return Some(rpc_error(-32600, "Invalid Request", id).to_string());
         };
         let started = std::time::Instant::now();
         let found = self.find_method(method).await;
         let Some((endpoint, kind)) = found else {
             self.metrics.record_request("other", "other", "websocket", 404, started.elapsed());
-            return Some(rpc_error(-32601, "Method not found", id));
+            return Some(rpc_error(-32601, "Method not found", id).to_string());
         };
         let args = match obj.get("params") {
             None => Map::new(),
             Some(Value::Object(m)) => m.clone(),
-            Some(_) => return Some(rpc_error(-32602, "Invalid params:", id)),
+            Some(_) => return Some(rpc_error(-32602, "Invalid params:", id).to_string()),
         };
         let args = Args(args);
         let access = conn.map(|c| self.client_access(c)).unwrap_or_default();
@@ -617,7 +620,7 @@ impl App {
                     conn,
                     access: access.clone(),
                 };
-                let result = (endpoint.handler)(self.clone(), req).await;
+                let result = endpoint.answer(self.clone(), req).await;
                 if let Some(args) = audit_args {
                     let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.as_str());
                     crate::auth::audit(self, &access, &endpoint.endpoint, kind, &args, outcome);
@@ -636,14 +639,15 @@ impl App {
             return None;
         }
         Some(match result {
-            Ok(v) => {
+            Ok(Answer::Value(v)) => {
                 // Built from `v` itself: `json!` would copy it.
                 let mut reply = Map::new();
                 reply.insert("jsonrpc".into(), json!("2.0"));
                 reply.insert("result".into(), v);
                 reply.insert("id".into(), id);
-                Value::Object(reply)
+                Value::Object(reply).to_string()
             }
+            Ok(Answer::Json(text)) => format!(r#"{{"jsonrpc":"2.0","result":{text},"id":{id}}}"#),
             Err(e) => {
                 // A refusal is logged by log_refusal, once per client and reason, with the client
                 // named, and a failed login by the login. Logging each one here too would fill the
@@ -667,7 +671,7 @@ impl App {
                 if let Some(data) = e.data {
                     reply["error"]["data"] = data;
                 }
-                reply
+                reply.to_string()
             }
         })
     }

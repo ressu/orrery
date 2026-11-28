@@ -248,6 +248,29 @@ where
 }
 
 #[derive(Clone)]
+/// What a handler answered: a value, or JSON text it wrote itself.
+pub enum Answer {
+    Value(Value),
+    /// JSON text, sent as it is. For big answers made mostly of stored text, such as folder
+    /// listings with metadata: turning that text into values only to write it out again is
+    /// most of their cost.
+    Json(String),
+}
+
+pub type JsonFuture = Pin<Box<dyn Future<Output = Result<String, ApiError>> + Send>>;
+/// A handler that answers with JSON text, as [`Answer::Json`].
+pub type JsonHandler = Arc<dyn Fn(Arc<App>, Request) -> JsonFuture + Send + Sync>;
+
+/// Wraps an async function that answers with JSON text as a [`JsonHandler`].
+pub fn json_handler<F, Fut>(f: F) -> JsonHandler
+where
+    F: Fn(Arc<App>, Request) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<String, ApiError>> + Send + 'static,
+{
+    Arc::new(move |app, req| Box::pin(f(app, req)))
+}
+
+#[derive(Clone)]
 pub struct Endpoint {
     pub endpoint: String,
     pub types: Vec<RequestType>,
@@ -256,7 +279,21 @@ pub struct Endpoint {
     pub object_parser: bool,
     /// The answer is sent as it is, without Moonraker's `{"result": …}`: OctoPrint's paths.
     pub bare: bool,
+    /// Answers with a value. For an endpoint with [`json`](Self::json), it parses that text,
+    /// for callers that need a value, such as actions.
     pub handler: Handler,
+    /// Answers with JSON text, which HTTP and JSON-RPC answers use when it's there.
+    pub json: Option<JsonHandler>,
+}
+
+impl Endpoint {
+    /// Runs the request, with the JSON-text handler when there is one.
+    pub async fn answer(&self, app: Arc<App>, req: Request) -> Result<Answer, ApiError> {
+        match &self.json {
+            Some(json) if !self.bare => json(app, req).await.map(Answer::Json),
+            _ => (self.handler)(app, req).await.map(Answer::Value),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -309,6 +346,7 @@ fn agent_stub(path: &str, agent: &str) -> Endpoint {
         http: true,
         object_parser: false,
         bare: false,
+        json: None,
         handler: handler(move |app: Arc<App>, _req| {
             let agent = agent.clone();
             async move {
@@ -333,6 +371,20 @@ pub enum Transports {
 }
 
 impl Registry {
+    /// Registers an endpoint that answers with JSON text: see [`Answer::Json`].
+    pub fn register_json(&mut self, path: &str, types: &[RequestType], transports: Transports, json: JsonHandler) {
+        let parse = json.clone();
+        let value = handler(move |app, req| {
+            let parse = parse.clone();
+            async move {
+                let text = parse(app, req).await?;
+                serde_json::from_str(&text).map_err(|e| ApiError::new(500, e.to_string()))
+            }
+        });
+        self.register(path, types, transports, value);
+        self.by_path.get_mut(path).expect("just registered").json = Some(json);
+    }
+
     pub fn register(&mut self, path: &str, types: &[RequestType], transports: Transports, handler: Handler) {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let (last, prefix) = parts.split_last().expect("endpoint paths aren't empty");
@@ -356,6 +408,7 @@ impl Registry {
                 object_parser: false,
                 bare,
                 handler,
+                json: None,
             },
         );
     }
@@ -378,6 +431,7 @@ impl Registry {
                 object_parser: endpoint.starts_with("objects/"),
                 bare: false,
                 handler,
+                json: None,
             },
         );
         true

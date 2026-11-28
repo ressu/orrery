@@ -166,7 +166,7 @@ async fn read_messages(
         let tx = tx.clone();
         tokio::spawn(async move {
             if let Some(reply) = app.dispatch_jsonrpc(&text, Some(conn)).await {
-                let _ = tx.send(reply.to_string());
+                let _ = tx.send(reply);
             }
         });
     }

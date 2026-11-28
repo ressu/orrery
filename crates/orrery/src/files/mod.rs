@@ -24,7 +24,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 
-use crate::api::{ApiError, ApiResult, Request, RequestType, Transports, handler};
+use crate::api::{ApiError, ApiResult, Request, RequestType, Transports, handler, json_handler};
 use crate::config::Config;
 use crate::database::Database;
 use crate::klippy::KlippyState;
@@ -502,7 +502,8 @@ impl FileManager {
 
     fn store_metadata(&self, db: &Database, rel: &str, md: Map<String, Value>) {
         let stored = StoredMetadata::new(&md);
-        if let Err(e) = db.local_put_text(METADATA_NAMESPACE, rel, &stored.0) {
+        let text = serde_json::to_string(&md).expect("a JSON map serializes");
+        if let Err(e) = db.local_put_text(METADATA_NAMESPACE, rel, &text) {
             tracing::warn!("Can't store metadata for {rel}: {e:#}");
         }
         self.metadata.lock().expect("metadata lock").insert(rel.to_owned(), stored);
@@ -580,7 +581,7 @@ impl FileManager {
         if !moved.is_empty() {
             self.forget_metadata(db, &moved.iter().map(|m| m.0.clone()).collect::<Vec<_>>());
             for (_, n, v) in moved {
-                let _ = db.local_put_text(METADATA_NAMESPACE, &n, &v.0);
+                let _ = db.local_put_text(METADATA_NAMESPACE, &n, &v.text());
             }
         }
     }
@@ -621,37 +622,90 @@ impl FileManager {
     }
 }
 
-/// One file's metadata as its JSON text, the same text the store holds. As `serde_json`
-/// values, bluev2's 749 files took 7.9 MB; as text they take under 1 MB (2026-11-22). Each
-/// read parses a copy, as reads returned a copy before.
+/// One file's metadata, kept as JSON text: as `serde_json` values, bluev2's 749 files took
+/// 7.9 MB, and as text under 1 MB (2026-11-22). Each read parses a copy, as reads returned a
+/// copy before.
+///
+/// The text is the part clients see, so a listing copies it into its answer without parsing
+/// it (2026-11-28). The size and modified time, which a listing takes from the file, and
+/// Orrery's own keys, which start with `_`, are kept apart. The store holds the whole record.
 #[derive(Clone)]
-struct StoredMetadata(Box<str>);
+struct StoredMetadata {
+    size: Option<Value>,
+    modified: Option<Value>,
+    /// The other keys clients see, as a JSON object.
+    client: Box<str>,
+    /// Orrery's own keys, such as [`READ_ERROR`], as a JSON object, if there are any.
+    internal: Option<Box<str>>,
+}
 
 /// The fields that tell whether stored metadata is still current.
-#[derive(serde::Deserialize)]
 struct Stamp {
     size: Option<Value>,
     modified: Option<Value>,
 }
 
+/// Some of a map's entries, serialized as a JSON object without copying them.
+struct Entries<'a>(Vec<(&'a String, &'a Value)>);
+
+impl serde::Serialize for Entries<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(self.0.iter().copied())
+    }
+}
+
 impl StoredMetadata {
     fn new(md: &Map<String, Value>) -> Self {
-        Self(serde_json::to_string(md).expect("a JSON map serializes").into())
+        let (mut client, mut internal) = (Vec::new(), Vec::new());
+        for (k, v) in md {
+            match k.as_str() {
+                "size" | "modified" => {}
+                _ if k.starts_with('_') => internal.push((k, v)),
+                _ => client.push((k, v)),
+            }
+        }
+        let text = |e: Vec<_>| serde_json::to_string(&Entries(e)).expect("a JSON map serializes").into_boxed_str();
+        Self {
+            size: md.get("size").cloned(),
+            modified: md.get("modified").cloned(),
+            client: text(client),
+            internal: (!internal.is_empty()).then(|| text(internal)),
+        }
     }
 
-    /// Stored text, if it's a JSON object.
-    fn from_text(text: Box<str>) -> Option<Self> {
-        serde_json::from_str::<BTreeMap<String, serde::de::IgnoredAny>>(&text).ok()?;
-        Some(Self(text))
+    /// The stored text of a whole record, if it's a JSON object.
+    fn from_text(text: &str) -> Option<Self> {
+        Some(Self::new(&serde_json::from_str(text).ok()?))
     }
 
+    /// The whole record, as the store holds it.
     fn parse(&self) -> Map<String, Value> {
-        serde_json::from_str(&self.0).unwrap_or_default()
+        let mut md = Map::new();
+        for (k, v) in [("size", &self.size), ("modified", &self.modified)] {
+            if let Some(v) = v {
+                md.insert(k.into(), v.clone());
+            }
+        }
+        md.extend(serde_json::from_str::<Map<String, Value>>(&self.client).unwrap_or_default());
+        if let Some(internal) = &self.internal {
+            md.extend(serde_json::from_str::<Map<String, Value>>(internal).unwrap_or_default());
+        }
+        md
     }
 
-    /// The size and modified time, without parsing the rest.
+    /// The whole record's text, for the store.
+    fn text(&self) -> String {
+        serde_json::to_string(&self.parse()).expect("a JSON map serializes")
+    }
+
+    /// The keys clients see, other than the size and modified time, as the inside of a JSON
+    /// object: `"a":1,"b":2`, or nothing.
+    fn client_entries(&self) -> &str {
+        self.client.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or_default()
+    }
+
     fn stamp(&self) -> Stamp {
-        serde_json::from_str(&self.0).unwrap_or(Stamp { size: None, modified: None })
+        Stamp { size: self.size.clone(), modified: self.modified.clone() }
     }
 }
 
@@ -702,7 +756,7 @@ pub fn start(app: &Arc<App>) {
         Ok(items) => {
             let mut md = fm.metadata.lock().expect("metadata lock");
             for (k, text) in items {
-                if let Some(stored) = StoredMetadata::from_text(text) {
+                if let Some(stored) = StoredMetadata::from_text(&text) {
                     md.insert(k, stored);
                 }
             }
@@ -976,11 +1030,11 @@ pub fn register_endpoints(app: &Arc<App>) {
     r.register("/server/files/metascan", &[RequestType::Post], Transports::All, handler(metascan));
     r.register("/server/files/thumbnails", &[RequestType::Get], Transports::All, handler(thumbnails));
     r.register("/server/files/roots", &[RequestType::Get], Transports::All, handler(list_roots));
-    r.register(
+    r.register_json(
         "/server/files/directory",
         &[RequestType::Get, RequestType::Post, RequestType::Delete],
         Transports::All,
-        handler(directory),
+        json_handler(directory),
     );
     r.register("/server/files/move", &[RequestType::Post], Transports::All, handler(move_copy));
     r.register("/server/files/copy", &[RequestType::Post], Transports::All, handler(move_copy));
@@ -1129,7 +1183,15 @@ fn disk_usage(path: &Path) -> Value {
 /// A folder's listing. `with_file_info` adds each file's `file_info`, which a listing has only
 /// when the client asks: in a long folder it's much of the reply, and clients written for
 /// Moonraker don't read it (docs/design/2026-11-27-file-info.md).
-fn list_directory(app: &App, path: &Path, root: &str, extended: bool, with_file_info: bool) -> ApiResult {
+/// A folder's listing, as JSON text: each file's metadata goes in as the stored text, without
+/// being parsed. That was most of a listing's time (2026-11-28).
+fn list_directory(
+    app: &App,
+    path: &Path,
+    root: &str,
+    extended: bool,
+    with_file_info: bool,
+) -> Result<String, ApiError> {
     let fm = &app.files;
     if !path.is_dir() {
         return Err(ApiError::bad_request(format!("Directory does not exist ({})", path.display())));
@@ -1140,7 +1202,7 @@ fn list_directory(app: &App, path: &Path, root: &str, extended: bool, with_file_
     // each part of the path, and a listing can have hundreds of files.
     let real_dir = resolve(path);
     let mut dirs = Vec::new();
-    let mut files = Vec::new();
+    let mut files = String::from("[");
     for entry in std::fs::read_dir(path).map_err(io_error)?.flatten() {
         let full = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -1159,33 +1221,50 @@ fn list_directory(app: &App, path: &Path, root: &str, extended: bool, with_file_
         } else if meta.is_file() {
             info.insert("filename".into(), json!(name));
             let rel = fm.relative_path(root, &full);
-            // Read once, for both.
-            let stored = if root == "gcodes" && (extended || with_file_info) { fm.stored_metadata(&rel) } else { None };
-            // Built before the metadata is moved into `info`, and added after it, in
-            // Moonraker's order.
-            let file_info = with_file_info.then(|| fm.file_info_with(root, &rel, stored.as_ref()));
-            if extended
-                && fm.is_printable(&name)
-                && let Some(md) = stored
+            let file_info = with_file_info.then(|| {
+                let stored = if root == "gcodes" { fm.stored_metadata(&rel) } else { None };
+                fm.file_info_with(root, &rel, stored.as_ref())
+            });
+            if files.len() > 1 {
+                files.push(',');
+            }
+            let md = fm.metadata.lock().expect("metadata lock");
+            let stored = (root == "gcodes" && extended && fm.is_printable(&name)).then(|| md.get(&rel)).flatten();
+            // The metadata's own size and modified time win, as they did when the metadata was
+            // merged into the entry as values.
+            if let Some(stored) = stored {
+                for (k, v) in [("size", &stored.size), ("modified", &stored.modified)] {
+                    if let Some(v) = v {
+                        info.insert(k.into(), v.clone());
+                    }
+                }
+            }
+            let entry = Value::Object(info).to_string();
+            files.push_str(entry.strip_suffix('}').expect("an object's text ends with }"));
+            if let Some(stored) = stored
+                && !stored.client_entries().is_empty()
             {
-                info.extend(client_metadata(md));
+                files.push(',');
+                files.push_str(stored.client_entries());
             }
+            drop(md);
             if let Some(fi) = file_info {
-                info.insert("file_info".into(), fi);
+                files.push_str(r#","file_info":"#);
+                files.push_str(&fi.to_string());
             }
-            files.push(Value::Object(info));
+            files.push('}');
         }
     }
-    // Built from the lists themselves: `json!` would copy them.
-    let mut out = Map::new();
-    out.insert("dirs".into(), Value::Array(dirs));
-    out.insert("files".into(), Value::Array(files));
-    out.insert("disk_usage".into(), disk_usage(path));
-    out.insert("root_info".into(), json!({"name": root, "permissions": if fm.full_access(root) { "rw" } else { "r" }}));
-    Ok(Value::Object(out))
+    files.push(']');
+    let root_info = json!({"name": root, "permissions": if fm.full_access(root) { "rw" } else { "r" }});
+    Ok(format!(
+        r#"{{"dirs":{},"files":{files},"disk_usage":{},"root_info":{root_info}}}"#,
+        Value::Array(dirs),
+        disk_usage(path),
+    ))
 }
 
-async fn directory(app: Arc<App>, req: Request) -> ApiResult {
+async fn directory(app: Arc<App>, req: Request) -> Result<String, ApiError> {
     let directory = req.args.opt_str("path")?.unwrap_or_else(|| "gcodes".into());
     let (root, dir_path) = app.files.convert_request_path(&directory)?;
     if req.kind == RequestType::Get {
@@ -1224,7 +1303,7 @@ async fn directory(app: Arc<App>, req: Request) -> ApiResult {
         }
         _ => return Err(ApiError::new(405, "Operation Not Supported")),
     };
-    Ok(Value::Object(changed_event(&app, action, &root, &dir_path, None)))
+    Ok(Value::Object(changed_event(&app, action, &root, &dir_path, None)).to_string())
 }
 
 async fn move_copy(app: Arc<App>, req: Request) -> ApiResult {
@@ -1439,6 +1518,61 @@ mod tests {
         assert!(fm.check_reserved(&p, true).is_ok());
     }
 
+    /// The listing written as text gives what merging the metadata as values gave, in the
+    /// same order: the metadata's size and modified time win, Orrery's own keys stay out, and
+    /// `file_info` comes last.
+    #[tokio::test]
+    async fn listing_text_matches_listing_values() {
+        use crate::server::App;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let fm = &app.files;
+        let gcodes = fm.gcodes_dir().to_path_buf();
+        std::fs::create_dir_all(gcodes.join("sub")).unwrap();
+        for (name, body) in [("a.gcode", "G28\n"), ("b.gcode", "G1\n"), ("notes.txt", "x"), ("c.gcode", "")] {
+            std::fs::write(gcodes.join(name), body).unwrap();
+        }
+        let store = |rel: &str, md: Value| {
+            fm.metadata.lock().unwrap().insert(rel.into(), StoredMetadata::new(md.as_object().unwrap()));
+        };
+        store("a.gcode", json!({"size": 999, "modified": 1.5, "slicer": "X", "thumbnails": [], "_read_error": "no"}));
+        store("b.gcode", json!({"slicer": "Y", "estimated_time": 12}));
+        store("c.gcode", json!({"size": 0, "modified": 2.0}));
+        store("notes.txt", json!({"slicer": "never listed"}));
+        for (extended, with_file_info) in [(false, false), (true, false), (false, true), (true, true)] {
+            let text = list_directory(&app, &gcodes, "gcodes", extended, with_file_info).unwrap();
+            let got: Value = serde_json::from_str(&text).unwrap();
+            // The old way: values merged into each file's entry.
+            for f in got["files"].as_array().unwrap() {
+                let name = f["filename"].as_str().unwrap();
+                let full = gcodes.join(name);
+                let mut want = fm.path_info(&full, "gcodes").unwrap();
+                want.insert("filename".into(), json!(name));
+                let stored = fm.stored_metadata(name);
+                if extended
+                    && fm.is_printable(name)
+                    && let Some(md) = &stored
+                {
+                    want.extend(client_metadata(md.clone()));
+                }
+                if with_file_info {
+                    want.insert("file_info".into(), fm.file_info_with("gcodes", name, stored.as_ref()));
+                }
+                assert_eq!(f.to_string(), Value::Object(want).to_string(), "{name}, extended {extended}");
+            }
+            assert_eq!(got["files"].as_array().unwrap().len(), 4);
+            assert_eq!(got["dirs"][0]["dirname"], "sub");
+            assert_eq!(got["root_info"], json!({"name": "gcodes", "permissions": "rw"}));
+            let keys: Vec<&String> = got.as_object().unwrap().keys().collect();
+            assert_eq!(keys, ["dirs", "files", "disk_usage", "root_info"]);
+        }
+        // What the store keeps is the whole record, Orrery's keys included.
+        let a = fm.metadata.lock().unwrap().get("a.gcode").unwrap().text();
+        assert_eq!(a, r#"{"size":999,"modified":1.5,"slicer":"X","thumbnails":[],"_read_error":"no"}"#);
+        assert_eq!(StoredMetadata::from_text(&a).unwrap().text(), a);
+    }
+
     /// Times an extended listing of a folder like a real printer's: run with
     /// `just bench-listing`. `ORRERY_BENCH_FILES` sets the number of files (750 by default).
     #[test]
@@ -1491,7 +1625,7 @@ mod tests {
             let start = Instant::now();
             let result = list_directory(&app, &gcodes, "gcodes", true, false).unwrap();
             let listed = Instant::now();
-            bytes = crate::web::result_body(result).len();
+            bytes = crate::web::result_body(crate::api::Answer::Json(result)).len();
             list.push(listed - start);
             body.push(listed.elapsed());
         }

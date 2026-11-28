@@ -189,10 +189,25 @@ printer = true   # false: only Orrery's own numbers
    `json!({"result": result})` copies `result`. Moving the result in instead halved the
    answer's half on bluev2: 151 ms to 73 ms. The listing now takes 0.25 s there.
 
-   **Left:** 179 ms of the 251 is the listing itself, mostly parsing each file's stored
-   metadata into JSON values that are written out again at once. The stored metadata is
-   already JSON text, so it could go into the answer as it is. That needs a handler to be
-   able to answer with text, not only a value, over HTTP and the websocket.
+   **Third fix (done):** 179 ms of the 251 was the listing itself, mostly parsing each
+   file's stored metadata into JSON values only to write them out again. Each file's
+   metadata is now kept as the JSON text clients see, with the size, the modified time, and
+   Orrery's own `_` keys apart, and a listing copies that text into its answer. Handlers
+   can answer with JSON text (`Answer::Json`, `Registry::register_json`) over HTTP and the
+   websocket; the folder listing is the only one that does. The store still holds whole
+   records, as before, so nothing is converted.
+
+   Measured on bluev2: an extended listing takes 0.07 s (was 0.25 s, and 0.5 s this
+   morning), a plain one 0.05 s. Its answers were byte for byte the same as the build
+   before, for listings with metadata, with `file_info` too, and plain, disk usage left out.
+   Memory (14.0 MB) and the startup metadata check (148 ms, against 175 to 223 ms in earlier
+   restarts) didn't change. The benchmark gives 4.7 ms on a desktop, against 26 ms before.
+
+   Why JSON stays (2026-11-28): every listing ends as JSON, so the cheapest stored form is
+   the text that's sent. A binary format, with a schema (bincode, rkyv) or without
+   (MessagePack, CBOR), is smaller and faster to read field by field, but a listing would
+   still convert each file to JSON. Fields Orrery reads itself can sit beside the text, as
+   the size and modified time do; paging's sort keys can go there too.
 6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.
 
 ## Decisions

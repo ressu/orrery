@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-use crate::api::{ApiError, Args, Request, RequestType, Transport};
+use crate::api::{Answer, ApiError, Args, Request, RequestType, Transport};
 use crate::metrics::EndpointLabel;
 use crate::server::App;
 
@@ -291,7 +291,7 @@ async fn serve_socket(
         let tx = tx.clone();
         tokio::spawn(async move {
             if let Some(reply) = app.dispatch_jsonrpc(&text, Some(conn)).await {
-                let _ = tx.send(reply.to_string());
+                let _ = tx.send(reply);
             }
         });
     }
@@ -393,19 +393,19 @@ async fn http_request(
     let audit = (kind != RequestType::Get).then(|| (args.clone(), access.clone()));
     let req =
         Request { endpoint: endpoint.endpoint.clone(), kind, args, transport: Transport::Http, conn: None, access };
-    let result = (endpoint.handler)(app.clone(), req).await;
+    let result = endpoint.answer(app.clone(), req).await;
     if let Some((args, access)) = audit {
         let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.as_str());
         crate::auth::audit(&app, &access, &endpoint.endpoint, kind, &args, outcome);
     }
     let mut resp = match result {
         // As Moonraker's `wrap_result=False`: nothing is 204, and the rest is sent as it is.
-        Ok(Value::Null) if endpoint.bare => StatusCode::NO_CONTENT.into_response(),
-        Ok(result) if endpoint.bare => {
+        Ok(Answer::Value(Value::Null)) if endpoint.bare => StatusCode::NO_CONTENT.into_response(),
+        Ok(Answer::Value(result)) if endpoint.bare => {
             ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], result.to_string()).into_response()
         }
-        Ok(result) => {
-            ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], result_body(result)).into_response()
+        Ok(answer) => {
+            ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], result_body(answer)).into_response()
         }
         Err(ApiError { status, message, .. }) => error_response(status, &message),
     };
@@ -414,8 +414,11 @@ async fn http_request(
 }
 
 /// The body of a successful HTTP answer: `{"result": ...}`.
-pub(crate) fn result_body(result: Value) -> String {
-    wrap_result(result).to_string()
+pub(crate) fn result_body(answer: Answer) -> String {
+    match answer {
+        Answer::Value(result) => wrap_result(result).to_string(),
+        Answer::Json(text) => format!(r#"{{"result":{text}}}"#),
+    }
 }
 
 /// `{"result": result}`, with `result` moved in: `json!` would copy it, and a listing's answer

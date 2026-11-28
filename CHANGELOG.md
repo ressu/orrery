@@ -33,9 +33,9 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
-- Listing a folder of G-code files takes half the time: 0.25 s instead of 0.5 s for 750 files
-  on a test printer, with their metadata. Other big answers are also no longer copied before
-  they're sent.
+- Listing a folder of G-code files is several times faster: 0.07 s instead of 0.5 s for 750
+  files on a test printer, with their metadata. Other big answers are also no longer copied
+  before they're sent.
 
 - Orrery handles Klipper's status updates with less copying: clients that subscribe to the same
   objects share one message, and temperature changes no longer wake Orrery's other tasks.
