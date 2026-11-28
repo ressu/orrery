@@ -33,6 +33,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- Orrery's agents get only the notifications they use, so an idle agent no longer wakes every
+  second. Each used about 150 seconds of CPU a day doing nothing; now the Spoolman agent and the
+  update manager use about 10, and the GPIO agent none.
+
 - A gcode file's 32x32 thumbnail, for lists, is made from its thumbnail with the most pixels.
   It was made from the biggest file, as in Moonraker, which can be a small, detailed picture,
   so the list showed it at its own small size.

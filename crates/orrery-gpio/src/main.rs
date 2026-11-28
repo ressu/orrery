@@ -182,7 +182,8 @@ async fn main() {
     let cli = <Cli as clap::Parser>::parse();
     orrery_agent::init_logging();
     let gpio = Arc::new(Gpio { agent: Mutex::new(None), warnings: Mutex::new(None) });
-    let mut builder = AgentBuilder::new(NAME).version(orrery_build::VERSION);
+    // Buttons need no notifications from orrery.
+    let mut builder = AgentBuilder::new(NAME).version(orrery_build::VERSION).notifications(&[]);
     if let Some(socket) = cli.socket {
         builder = builder.socket(socket);
     }

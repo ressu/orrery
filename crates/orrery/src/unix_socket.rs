@@ -308,4 +308,48 @@ mod tests {
         drop(socket);
         assert!(!path.exists());
     }
+
+    async fn call(stream: &mut UnixStream, id: u64, method: &str, params: Value) -> Value {
+        let msg = serde_json::json!({"jsonrpc": "2.0", "method": method, "params": params, "id": id});
+        stream.write_all(format!("{msg}\x03").as_bytes()).await.unwrap();
+        loop {
+            let reply = read_reply(stream).await;
+            if reply["id"] == id {
+                return reply;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_gets_only_the_notifications_it_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = app(dir.path()).await;
+        let path = dir.path().join("moonraker.sock");
+        let _socket = start(&server, &path).await.unwrap().unwrap();
+        let mut agent = UnixStream::connect(&path).await.unwrap();
+        let mut frontend = UnixStream::connect(&path).await.unwrap();
+
+        let names = serde_json::json!({"notifications": ["notify_klippy_ready"]});
+        let reply = call(&mut frontend, 1, "orrery.agent.set_notifications", names.clone()).await;
+        assert!(reply["error"].is_object(), "only agents may ask: {reply}");
+
+        let identity = serde_json::json!({"client_name": "tester", "version": "1", "type": "agent", "url": ""});
+        assert!(call(&mut agent, 2, "server.connection.identify", identity).await["result"].is_object());
+        let bad = serde_json::json!({"notifications": ["klippy_ready"]});
+        assert!(call(&mut agent, 3, "orrery.agent.set_notifications", bad).await["error"].is_object());
+        assert_eq!(call(&mut agent, 4, "orrery.agent.set_notifications", names).await["result"], "ok");
+
+        server.notify("proc_stat_update", vec![serde_json::json!({})]);
+        server.notify("klippy_ready", vec![]);
+        // The agent skips proc_stat_update; the frontend, which asked for nothing, gets both.
+        assert_eq!(read_reply(&mut agent).await["method"], "notify_klippy_ready");
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            let method = read_reply(&mut frontend).await["method"].as_str().unwrap().to_owned();
+            if method != "notify_agent_event" {
+                got.push(method);
+            }
+        }
+        assert_eq!(got, ["notify_proc_stat_update", "notify_klippy_ready"]);
+    }
 }

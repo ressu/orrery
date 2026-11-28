@@ -127,7 +127,11 @@ printer = true   # false: only Orrery's own numbers
 2. The metrics endpoint (built: `crates/orrery/src/metrics.rs`, `docs/configuration/metrics.md`),
    released, and scraped from both printers, so the fixes below have a
    baseline.
-3. Agents' wakeups (1): the clearest cost, with a likely fix.
+3. Agents' wakeups (1): the clearest cost, with a likely fix. **Done (2026-11-28):** agents ask
+   for the notifications they use (`orrery.agent.set_notifications`). On pink-0, idle, over
+   two minutes: `orrery-spoolman` 8.1 ms of CPU a minute (was 130), `orrery-updater` 7.1 (was
+   113), `orrery-gpio` 0 (was 98), with 50, 4, and 0 wakeups a minute. Orrery's own CPU didn't
+   change.
 4. Orrery's idle CPU (2): profile, then decide.
 5. Listing (3): profile, benchmark, fix; then paging.
 6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.

@@ -115,11 +115,27 @@ pub struct AgentBuilder {
     url: String,
     socket: Option<PathBuf>,
     methods: HashMap<String, Method>,
+    notifications: Option<Vec<String>>,
 }
 
 impl AgentBuilder {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), version: "0.0.0".into(), url: String::new(), socket: None, methods: HashMap::new() }
+        Self {
+            name: name.into(),
+            version: "0.0.0".into(),
+            url: String::new(),
+            socket: None,
+            methods: HashMap::new(),
+            notifications: None,
+        }
+    }
+
+    /// The broadcast notifications the agent gets, such as `notify_klippy_ready`; the rest
+    /// aren't sent, so they don't wake it. Without this, it gets all of them. Updates for its own
+    /// printer object subscription and Klippy remote method calls come either way.
+    pub fn notifications(mut self, names: &[&str]) -> Self {
+        self.notifications = Some(names.iter().map(|n| (*n).to_owned()).collect());
+        self
     }
 
     /// The version clients see in `server.extensions.list`.
@@ -177,6 +193,16 @@ impl AgentBuilder {
             "url": self.url,
         });
         agent.call("server.connection.identify", identity).await?;
+        if let Some(names) = &self.notifications {
+            match agent.call("orrery.agent.set_notifications", json!({"notifications": names})).await {
+                Ok(_) => {}
+                // An older orrery sends every notification; the agent ignores the rest.
+                Err(Error::Rpc { code: -32601, .. }) => {
+                    tracing::debug!("orrery can't limit notifications; the agent gets all of them");
+                }
+                Err(e) => return Err(e),
+            }
+        }
         // orrery logs "Agent X connected".
         tracing::debug!("Connected to orrery at {} as agent {}", path.display(), self.name);
         Ok(agent)

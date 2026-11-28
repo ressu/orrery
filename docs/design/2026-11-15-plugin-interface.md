@@ -126,6 +126,16 @@ agent's list, so an agent that connects again doesn't repeat itself, and the lis
 when the agent disconnects. orrery logs each new warning once. An agent may list at most 50,
 of at most 1,000 characters each.
 
+**Notifications** (2026-11-28). An agent calls
+`orrery.agent.set_notifications {notifications: ["notify_klippy_ready", ...]}` to get only
+those broadcast notifications. Before it, every agent got every notification, so the
+once-a-second `notify_proc_stat_update` woke each idle agent for about 150 s of CPU a day (see
+`2026-11-28-performance-and-metrics.md`). An agent that never calls it gets all of them, as in
+Moonraker, so other agents are unchanged. Updates for the agent's own printer object
+subscription and Klippy remote method calls go to that connection only, so they always come.
+`AgentBuilder::notifications` makes the call after identifying, and an agent still connects to
+an older orrery that doesn't have the method.
+
 **Dangerous maps.** A map can also point a core name at an agent, such as `server.files.list`.
 That's the owner's choice, and sometimes a useful one. orrery logs it and adds a warning to
 `server.info`, which Fluidd shows. With no maps, the core answers every core name itself, and

@@ -547,6 +547,12 @@ pub fn register_endpoints(app: &Arc<App>) {
     r.register("/orrery/agent/history_field", &[RequestType::Post], Transports::WebsocketOnly, handler(history_field));
     r.register("/orrery/agent/config", &[RequestType::Get], Transports::WebsocketOnly, handler(agent_config));
     r.register("/orrery/agent/set_warnings", &[RequestType::Post], Transports::WebsocketOnly, handler(set_warnings));
+    r.register(
+        "/orrery/agent/set_notifications",
+        &[RequestType::Post],
+        Transports::WebsocketOnly,
+        handler(set_notifications),
+    );
 }
 
 /// Installs the configured maps, after every built-in endpoint is registered, and warns about
@@ -787,6 +793,32 @@ async fn set_warnings(app: Arc<App>, req: Request) -> ApiResult {
         )));
     }
     app.set_agent_warnings(&agent, warnings);
+    Ok(json!("ok"))
+}
+
+/// The most notification names an agent may list.
+const MAX_NOTIFICATIONS: usize = 100;
+
+/// Limits the broadcast notifications this connection gets to the ones listed, such as
+/// `notify_klippy_ready`, so an agent isn't woken for the rest. An agent that never calls it
+/// gets all of them, as in Moonraker. Updates for its own printer object subscription and
+/// Klippy remote method calls come either way.
+async fn set_notifications(app: Arc<App>, req: Request) -> ApiResult {
+    require_agent(&app, &req)?;
+    let conn = req.conn.ok_or_else(|| ApiError::bad_request("No connection detected"))?;
+    let list = req.args.require("notifications")?;
+    let names: Option<std::collections::HashSet<String>> =
+        list.as_array().and_then(|items| items.iter().map(|n| n.as_str().map(str::to_owned)).collect());
+    let Some(names) = names else {
+        return Err(ApiError::bad_request("notifications must be a list of notification names"));
+    };
+    if names.len() > MAX_NOTIFICATIONS {
+        return Err(ApiError::bad_request(format!("An agent may list at most {MAX_NOTIFICATIONS} notifications")));
+    }
+    if let Some(bad) = names.iter().find(|n| !n.starts_with("notify_")) {
+        return Err(ApiError::bad_request(format!("{bad} isn't a notification name, such as notify_klippy_ready")));
+    }
+    app.set_client_notifications(conn, names);
     Ok(json!("ok"))
 }
 

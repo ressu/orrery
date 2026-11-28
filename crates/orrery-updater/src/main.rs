@@ -102,7 +102,11 @@ fn main() -> ExitCode {
 async fn agent(socket: Option<String>) {
     orrery_agent::init_logging();
     let manager = Manager::new();
-    let mut builder = AgentBuilder::new(config::SECTION).version(orrery_build::VERSION);
+    let mut builder = AgentBuilder::new(config::SECTION).version(orrery_build::VERSION).notifications(&[
+        "notify_klippy_ready",
+        "notify_klippy_disconnected",
+        "notify_klippy_shutdown",
+    ]);
     if let Some(socket) = socket {
         builder = builder.socket(socket);
     }

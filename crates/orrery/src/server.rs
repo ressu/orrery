@@ -70,6 +70,15 @@ struct Client {
     access: crate::auth::Access,
     /// The access without a user logged in, which the connection goes back to on logout.
     base: crate::auth::Access,
+    /// The broadcast notifications an agent asked for with `orrery.agent.set_notifications`,
+    /// such as `notify_klippy_ready`. `None` is all of them, as in Moonraker.
+    notifications: Option<std::collections::HashSet<String>>,
+}
+
+impl Client {
+    fn wants(&self, method: &str) -> bool {
+        self.notifications.as_ref().is_none_or(|n| n.contains(method))
+    }
 }
 
 /// What orrery knows about the other end of a connection.
@@ -360,7 +369,7 @@ impl App {
         self.clients
             .lock()
             .expect("clients lock")
-            .insert(id, Client { tx, identity: None, peer, base: access.clone(), access });
+            .insert(id, Client { tx, identity: None, peer, base: access.clone(), access, notifications: None });
         id
     }
 
@@ -449,6 +458,14 @@ impl App {
         (clients.len() - agents, agents)
     }
 
+    /// Limits the broadcast notifications a connection gets to `methods`, such as
+    /// `notify_klippy_ready`. Its own subscription's updates and remote method calls still come.
+    pub fn set_client_notifications(&self, id: ConnId, methods: std::collections::HashSet<String>) {
+        if let Some(c) = self.clients.lock().expect("clients lock").get_mut(&id) {
+            c.notifications = Some(methods);
+        }
+    }
+
     /// Sends one client the notification `name`, counted for `/metrics`.
     pub fn notify_one(&self, id: ConnId, name: &str, message: &Value) {
         if let Some(c) = self.clients.lock().expect("clients lock").get(&id) {
@@ -468,14 +485,15 @@ impl App {
     /// Sends `notify_<name>` to every client. `params` is left out when it's empty, as in
     /// Moonraker.
     pub fn notify(&self, name: &str, params: Vec<Value>) {
-        let mut msg = json!({"jsonrpc": "2.0", "method": format!("notify_{name}")});
+        let method = format!("notify_{name}");
+        let mut msg = json!({"jsonrpc": "2.0", "method": method});
         if !params.is_empty() {
             msg["params"] = Value::Array(params);
         }
         let text = msg.to_string();
         let (mut frontends, mut agents) = (0, 0);
         for c in self.clients.lock().expect("clients lock").values() {
-            if c.tx.send(text.clone()).is_ok() {
+            if c.wants(&method) && c.tx.send(text.clone()).is_ok() {
                 if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
         }
@@ -485,14 +503,15 @@ impl App {
     /// Sends `notify_<name>` to every client except `except`, as Moonraker does for agent
     /// events.
     pub fn notify_except(&self, name: &str, params: Vec<Value>, except: ConnId) {
-        let mut msg = json!({"jsonrpc": "2.0", "method": format!("notify_{name}")});
+        let method = format!("notify_{name}");
+        let mut msg = json!({"jsonrpc": "2.0", "method": method});
         if !params.is_empty() {
             msg["params"] = Value::Array(params);
         }
         let text = msg.to_string();
         let (mut frontends, mut agents) = (0, 0);
         for (id, c) in self.clients.lock().expect("clients lock").iter() {
-            if *id != except && c.tx.send(text.clone()).is_ok() {
+            if *id != except && c.wants(&method) && c.tx.send(text.clone()).is_ok() {
                 if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
         }

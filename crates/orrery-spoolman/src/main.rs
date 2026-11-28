@@ -100,7 +100,9 @@ async fn main() {
         state: Mutex::new(State { extruder: "extruder".into(), ..State::default() }),
         attempted: tokio::sync::watch::Sender::new(false),
     });
-    let mut builder = AgentBuilder::new(NAME).version(orrery_build::VERSION);
+    let mut builder = AgentBuilder::new(NAME)
+        .version(orrery_build::VERSION)
+        .notifications(&["notify_klippy_ready", "notify_history_changed"]);
     if let Some(socket) = cli.socket {
         builder = builder.socket(socket);
     }
