@@ -317,7 +317,7 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
 
     if options.check {
         let mut report = Report { ok: true, ..Report::default() };
-        report.line(format!("orrery setup for the user {}:", account.name));
+        report_config(&mut report, &account, &args, true);
         match gid {
             Some(gid) => report.found(Status::Ok, format!("The group {GROUP} is there (gid {gid}).")),
             None => report.found(Status::Update, format!("The group {GROUP} is missing.")),
@@ -338,7 +338,16 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
         } else if cleanup_installed {
             report.found(Status::Update, format!("{} is there, but log cleanup is off.", cleanup.name));
         } else {
-            report.found(Status::Note, "Log cleanup is off.");
+            let toml = config_paths(&account, &args).1;
+            report.found(
+                Status::Note,
+                match cleanup_from_toml {
+                    Some(_) => format!("Log cleanup is off: [setup] log_cleanup = false in {}.", toml.display()),
+                    None => {
+                        format!("Log cleanup is off. [setup] log_cleanup = true in {} turns it on.", toml.display())
+                    }
+                },
+            );
         }
         let running = is_active(host, "orrery")?;
         let state = format!("{SERVICE} is {}.", unit_state(host, "orrery")?);
@@ -381,7 +390,7 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
     }
 
     let mut report = Report { ok: true, ..Report::default() };
-    report.line(format!("orrery setup for the user {}:", account.name));
+    report_config(&mut report, &account, &args, false);
     let gid = match gid {
         Some(gid) => {
             report.line(format!("  The group {GROUP} is already there (gid {gid})."));
@@ -987,14 +996,47 @@ fn data_folder(account: &Account, args: &[String]) -> PathBuf {
     arg_path(args, "-d").unwrap_or_else(|| account.home.join("printer_data"))
 }
 
-/// The config the service will read, as orrery reads it: `moonraker.conf`, then `orrery.toml`.
-fn load_config(account: &Account, args: &[String]) -> Result<crate::config::Config> {
+/// `moonraker.conf` and `orrery.toml` as the service will find them, and whether
+/// `orrery.toml` was named with `--orrery-config`, so it must exist.
+fn config_paths(account: &Account, args: &[String]) -> (PathBuf, PathBuf, bool) {
     let data = data_folder(account, args);
     let config_file = arg_path(args, "-c").unwrap_or_else(|| data.join("config/moonraker.conf"));
-    let (toml, required) = match arg_path(args, "--orrery-config") {
-        Some(path) => (path, true),
-        None => (config_file.with_file_name("orrery.toml"), false),
+    match arg_path(args, "--orrery-config") {
+        Some(path) => (config_file, path, true),
+        None => {
+            let toml = config_file.with_file_name("orrery.toml");
+            (config_file, toml, false)
+        }
+    }
+}
+
+/// The first line of setup's report, which names the `orrery.toml` it read, since that's where
+/// its settings come from, and the service's may not be the usual one. When the usual one is
+/// there but isn't read, a note says so: an edit to it would do nothing.
+fn report_config(report: &mut Report, account: &Account, args: &[String], check: bool) {
+    let (config_file, toml, named) = config_paths(account, args);
+    let read = if toml.exists() {
+        toml.display().to_string()
+    } else {
+        format!("no orrery.toml ({} isn't there)", toml.display())
     };
+    report.line(format!("orrery setup for the user {}, with {read}:", account.name));
+    let usual = config_file.with_file_name("orrery.toml");
+    if named && usual != toml && usual.exists() {
+        let text = format!(
+            "{} isn't read: {SERVICE} reads {} instead (--orrery-config). To read it, run: sudo orrery setup \
+             --orrery-config {}",
+            usual.display(),
+            toml.display(),
+            usual.display()
+        );
+        if check { report.found(Status::Note, text) } else { report.line(format!("  {text}")) }
+    }
+}
+
+/// The config the service will read, as orrery reads it: `moonraker.conf`, then `orrery.toml`.
+fn load_config(account: &Account, args: &[String]) -> Result<crate::config::Config> {
+    let (config_file, toml, required) = config_paths(account, args);
     let mut config = crate::config::Config::load(&config_file).with_context(|| {
         format!("setup reads the service's config, as orrery does, and can't read {}", config_file.display())
     })?;
@@ -1751,6 +1793,28 @@ mod tests {
     }
 
     #[test]
+    fn the_report_names_the_orrery_toml_it_read_and_one_it_didnt() {
+        let root = tempfile::tempdir().unwrap();
+        // The usual orrery.toml turns log cleanup on, but the service reads another.
+        let base = options_in(root.path(), &format!("{NO_ALIAS}[setup]\nlog_cleanup = true\n"));
+        let other = root.path().join("other.toml");
+        std::fs::write(&other, NO_ALIAS).unwrap();
+        let mut host = Fake::new();
+        let check = Options { check: true, orrery_config: Some(other.clone()), ..base.clone() };
+        let report = run(&check, root.path(), &mut host).unwrap();
+        let text = report.lines.join("\n");
+        let usual = root.path().join("printer_data/config/orrery.toml");
+        assert!(report.lines[0].ends_with(&format!(", with {}:", other.display())), "{text}");
+        assert!(text.contains(&format!("{} isn't read", usual.display())), "{text}");
+        assert!(text.contains(&format!("log_cleanup = true in {}", other.display())), "{text}");
+        // Reading the usual one, there's nothing to note.
+        let report = run(&Options { check: true, ..base }, root.path(), &mut host).unwrap();
+        let text = report.lines.join("\n");
+        assert!(report.lines[0].ends_with(&format!(", with {}:", usual.display())), "{text}");
+        assert!(!text.contains("isn't read"), "{text}");
+    }
+
+    #[test]
     fn log_cleanup_is_off_until_turned_on_and_later_runs_keep_the_choice() {
         let root = tempfile::tempdir().unwrap();
         let base = options_in(root.path(), NO_ALIAS);
@@ -1761,7 +1825,11 @@ mod tests {
         run(&base, root.path(), &mut host).unwrap();
         assert!(!cleanup.exists() && !host.linger && !host.timer);
         let report = run(&check, root.path(), &mut host).unwrap();
-        assert!(report.ok && report.lines.iter().any(|l| l.contains("Log cleanup is off.")), "{:#?}", report.lines);
+        assert!(
+            report.ok && report.lines.iter().any(|l| l.contains("Log cleanup is off. [setup] log_cleanup = true in")),
+            "{:#?}",
+            report.lines
+        );
 
         // The flag turns it on, and a run without it keeps it.
         run(&Options { log_cleanup: Some(true), ..base.clone() }, root.path(), &mut host).unwrap();

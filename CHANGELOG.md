@@ -4,6 +4,15 @@ What changes in each release of orrery. Read it before you update, so you know w
 
 Fluidd and Mainsail link to the release page on GitHub, which shows the same notes.
 
+## Unreleased
+
+### Fixed
+
+- `orrery setup` names the `orrery.toml` it reads, which is the service's. When the service
+  reads another one, given with `--orrery-config`, it says that the usual
+  `printer_data/config/orrery.toml` isn't read, and how to switch to it. Before, an edit to
+  the usual file, such as turning log cleanup on, seemed to be ignored.
+
 ## 0.3.0 (2026-11-27)
 
 ### New
