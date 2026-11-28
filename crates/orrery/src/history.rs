@@ -395,7 +395,9 @@ fn db_error(e: anyhow::Error) -> ApiError {
 }
 
 async fn job_request(app: Arc<App>, req: Request) -> ApiResult {
-    let _guard = app.history.state.lock().await;
+    // A read doesn't wait for the lock: a job is one row, read in one transaction, so it's never
+    // half written. Fluidd asks for the job of each file it lists, 50 at a time, and taking
+    // turns made each wait for the others: 30 ms each on bluev2 (2026-11-28).
     if req.kind == RequestType::Get {
         let uid = req.args.str("uid")?;
         let id = parse_uid(&uid)?;
@@ -406,6 +408,7 @@ async fn job_request(app: Arc<App>, req: Request) -> ApiResult {
         let file_info = app.files.file_info_map([filename.as_str()]);
         return Ok(json!({"job": job, "file_info": file_info}));
     }
+    let _guard = app.history.state.lock().await;
     if req.args.opt_bool("all")?.unwrap_or(false) {
         let ids = app.database.history_delete_all().map_err(db_error)?;
         return Ok(json!({"deleted_jobs": ids.into_iter().map(job_uid).collect::<Vec<_>>()}));

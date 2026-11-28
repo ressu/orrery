@@ -358,10 +358,18 @@ impl FileManager {
         self.metadata.lock().expect("metadata lock").get(rel).map(StoredMetadata::parse)
     }
 
+    /// The stored metadata's fields that [`content_streams`](Self::content_streams) reads, the
+    /// thumbnails and [`READ_ERROR`], without parsing the rest. Fluidd asks for the job of
+    /// each file it lists, each with its `file_info`, and parsing whole records was half of
+    /// that work (2026-11-28).
+    fn stream_metadata(&self, rel: &str) -> Option<Map<String, Value>> {
+        self.metadata.lock().expect("metadata lock").get(rel).map(StoredMetadata::stream_fields)
+    }
+
     /// What a download of `rel` in `root` can give, from what's known already: the readers
     /// and the stored metadata. The file isn't read.
     pub fn content_streams(&self, root: &str, rel: &str) -> Streams {
-        let stored = if root == "gcodes" { self.stored_metadata(rel) } else { None };
+        let stored = if root == "gcodes" { self.stream_metadata(rel) } else { None };
         self.content_streams_with(root, rel, stored.as_ref())
     }
 
@@ -417,7 +425,7 @@ impl FileManager {
     /// to resolve against the API's base URL, and its streams, each with a URL to resolve against
     /// the file's (docs/design/2026-11-27-file-info.md).
     pub fn file_info(&self, root: &str, rel: &str) -> Value {
-        let stored = if root == "gcodes" { self.stored_metadata(rel) } else { None };
+        let stored = if root == "gcodes" { self.stream_metadata(rel) } else { None };
         self.file_info_with(root, rel, stored.as_ref())
     }
 
@@ -702,6 +710,25 @@ impl StoredMetadata {
     /// object: `"a":1,"b":2`, or nothing.
     fn client_entries(&self) -> &str {
         self.client.strip_prefix('{').and_then(|t| t.strip_suffix('}')).unwrap_or_default()
+    }
+
+    /// Only the fields that a file's streams come from: `thumbnails` and [`READ_ERROR`].
+    fn stream_fields(&self) -> Map<String, Value> {
+        #[derive(serde::Deserialize)]
+        struct Thumbnails {
+            thumbnails: Option<Value>,
+        }
+        let mut md = Map::new();
+        if let Ok(Thumbnails { thumbnails: Some(t) }) = serde_json::from_str(&self.client) {
+            md.insert("thumbnails".into(), t);
+        }
+        if let Some(internal) = &self.internal
+            && let Ok(mut m) = serde_json::from_str::<Map<String, Value>>(internal)
+            && let Some(e) = m.remove(READ_ERROR)
+        {
+            md.insert(READ_ERROR.into(), e);
+        }
+        md
     }
 
     fn stamp(&self) -> Stamp {
@@ -1180,11 +1207,12 @@ fn disk_usage(path: &Path) -> Value {
     }
 }
 
-/// A folder's listing. `with_file_info` adds each file's `file_info`, which a listing has only
-/// when the client asks: in a long folder it's much of the reply, and clients written for
-/// Moonraker don't read it (docs/design/2026-11-27-file-info.md).
 /// A folder's listing, as JSON text: each file's metadata goes in as the stored text, without
 /// being parsed. That was most of a listing's time (2026-11-28).
+///
+/// `with_file_info` adds each file's `file_info`, which a listing has only when the client
+/// asks: in a long folder it's much of the reply, and clients written for Moonraker don't read
+/// it (docs/design/2026-11-27-file-info.md).
 fn list_directory(
     app: &App,
     path: &Path,
@@ -1222,7 +1250,7 @@ fn list_directory(
             info.insert("filename".into(), json!(name));
             let rel = fm.relative_path(root, &full);
             let file_info = with_file_info.then(|| {
-                let stored = if root == "gcodes" { fm.stored_metadata(&rel) } else { None };
+                let stored = if root == "gcodes" { fm.stream_metadata(&rel) } else { None };
                 fm.file_info_with(root, &rel, stored.as_ref())
             });
             if files.len() > 1 {
@@ -1567,6 +1595,22 @@ mod tests {
             let keys: Vec<&String> = got.as_object().unwrap().keys().collect();
             assert_eq!(keys, ["dirs", "files", "disk_usage", "root_info"]);
         }
+        // `file_info` reads only the thumbnails and the read error, without the rest.
+        std::fs::write(gcodes.join("d.ufp"), "x").unwrap();
+        store(
+            "d.ufp",
+            json!({"size": 1, "slicer": "Z", "_read_error": "not a zip file",
+                   "thumbnails": [{"width": 32, "height": 32, "size": 9, "relative_path": ".thumbs/d.png"}]}),
+        );
+        let info = fm.file_info("gcodes", "d.ufp");
+        assert_eq!(info["printable"], false);
+        assert_eq!(info["reason"], "not a zip file");
+        assert_eq!(
+            info["content"][1],
+            json!({"kind": "thumbnail", "name": "thumbnail-32x32", "width": 32, "height": 32, "size": 9, "url": "?content=thumbnail-32x32"})
+        );
+        assert_eq!(info, fm.file_info_with("gcodes", "d.ufp", fm.stored_metadata("d.ufp").as_ref()));
+
         // What the store keeps is the whole record, Orrery's keys included.
         let a = fm.metadata.lock().unwrap().get("a.gcode").unwrap().text();
         assert_eq!(a, r#"{"size":999,"modified":1.5,"slicer":"X","thumbnails":[],"_read_error":"no"}"#);

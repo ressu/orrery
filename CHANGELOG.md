@@ -33,6 +33,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- Requests for past jobs are answered side by side instead of one at a time, and with less
+  work. Fluidd asks for the job of each file it lists, and on a test printer each of those
+  requests now takes 3 ms instead of 30.
+
 - Listing a folder of G-code files is several times faster: 0.07 s instead of 0.5 s for 750
   files on a test printer, with their metadata. Other big answers are also no longer copied
   before they're sent.

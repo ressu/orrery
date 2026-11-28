@@ -166,6 +166,22 @@ printer = true   # false: only Orrery's own numbers
    **Found while measuring:** a client asked for 1022 history jobs one by one, with
    `server.history.job`, in about five minutes. They took 27 ms each on average, waiting
    included. Worth a look with the listing (3).
+
+   **Job history (done):** the client was Fluidd, which asks for the job of each file it
+   lists that has a `job_id`, 50 requests at a time, each with its `file_info`. One request
+   took Orrery about 2 ms, but every read of a job took the history lock, Moonraker's
+   `request_lock`, so the 50 waited for each other: 30.5 ms each on bluev2, by the metrics.
+   Reads no longer take it: a job is one row, read in one redb transaction, so it's never
+   half written. Writes still take turns. And `file_info` now reads only the thumbnails and
+   the read error from a file's stored metadata, not the whole record, which was half of
+   each request's work.
+
+   Measured on bluev2 with 500 jobs, 50 at a time over one websocket, as Fluidd sends them:
+   a chunk takes 33 to 70 ms (was 84 to 99 ms), and Orrery's metrics give 2.8 ms a request
+   (was 30.5 ms). The answers were byte for byte the same. What's left is about 1.5 ms of
+   CPU a request, mostly parsing each job's row and writing it out again; the test client,
+   in Python on the printer, used as much CPU as Orrery did. Fluidd asking once for all the
+   jobs it needs, instead of once each, would save more than making each request cheaper.
 5. Listing (3): profile, benchmark, fix; then paging.
 
    **Profiled** on bluev2 (750 files, 897 KB extended): 0.49 to 0.53 s for an extended listing,
