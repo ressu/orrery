@@ -405,13 +405,17 @@ async fn http_request(
             ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], result.to_string()).into_response()
         }
         Ok(result) => {
-            let body = json!({"result": result});
-            ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], body.to_string()).into_response()
+            ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], result_body(result)).into_response()
         }
         Err(ApiError { status, message, .. }) => error_response(status, &message),
     };
     resp.extensions_mut().insert(EndpointLabel(endpoint.endpoint.clone()));
     resp
+}
+
+/// The body of a successful HTTP answer: `{"result": ...}`.
+pub(crate) fn result_body(result: Value) -> String {
+    json!({"result": result}).to_string()
 }
 
 /// Query args as strings, with Moonraker's `name:type` hints (`int`, `float`, `bool`, `json`).

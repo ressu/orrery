@@ -22,6 +22,15 @@ conformance target="reference" *flags:
     cargo build -p conformance {{ if target == "orrery" { "-p orrery -p orrery-updater" } else { "" } }}
     cargo run -q -p conformance -- --target {{target}} {{flags}}
 
+# Time an extended listing of a folder with many G-code files, without a printer. musl by
+# default, as the release builds are: its allocator is much slower than glibc's.
+bench-listing files="750" target="x86_64-unknown-linux-musl":
+    ORRERY_BENCH_FILES={{files}} cargo test -q --release --target {{target}} -p orrery --lib listing_benchmark -- --ignored --nocapture
+
+# The same on a printer, over SSH. It uses a core for a few seconds: not while printing.
+bench-listing-on host files="750" target="aarch64-unknown-linux-musl":
+    scripts/bench-listing-on.sh {{host}} {{files}} {{target}}
+
 # Run the real-klippy cases against real Klipper in batch mode.
 conformance-real target="reference" *flags: (conformance target "--real-klipper" flags)
 

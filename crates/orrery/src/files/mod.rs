@@ -1438,4 +1438,72 @@ mod tests {
         assert!(fm.check_reserved(&dir.path().join("database/x"), false).is_err());
         assert!(fm.check_reserved(&p, true).is_ok());
     }
+
+    /// Times an extended listing of a folder like a real printer's: run with
+    /// `just bench-listing`. `ORRERY_BENCH_FILES` sets the number of files (750 by default).
+    #[test]
+    #[ignore = "a benchmark, run with `just bench-listing`"]
+    fn listing_benchmark() {
+        use crate::server::App;
+        use std::time::{Duration, Instant};
+
+        let count: usize = std::env::var("ORRERY_BENCH_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(750);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let gcodes = app.files.gcodes_dir().to_path_buf();
+        std::fs::create_dir_all(gcodes.join(".thumbs")).unwrap();
+        for i in 0..count {
+            let name = format!("part {i:04} 0.2mm PLA MK4 {}h{}m.gcode", i % 9, i % 60);
+            let size = 1_000_000 + i as u64 * 7919;
+            let f = std::fs::File::create(gcodes.join(&name)).unwrap();
+            f.set_len(size).unwrap();
+            // The shape of a PrusaSlicer or SuperSlicer file's metadata, as Orrery stores it.
+            let thumb = |w: u32, h: u32, size: u32| {
+                json!({"width": w, "height": h, "size": size,
+                       "relative_path": format!(".thumbs/{}-{w}x{h}.png", name.trim_end_matches(".gcode"))})
+            };
+            let md = json!({
+                "size": size, "modified": 1_700_000_000.123_456 + i as f64,
+                "uuid": format!("ae4ab71e-eb21-4a44-8fa0-{i:012x}"), "file_processors": [],
+                "slicer": "SuperSlicer", "slicer_version": "2.5.59",
+                "gcode_start_byte": 110_805 + i, "gcode_end_byte": size - 15_000,
+                "layer_count": 100 + i % 400, "object_height": 24.5, "estimated_time": 3_000 + i * 37,
+                "nozzle_diameter": 0.4, "layer_height": 0.15, "first_layer_height": 0.2,
+                "first_layer_extr_temp": 245.0, "first_layer_bed_temp": 100.0, "chamber_temp": 40.0,
+                "filament_name": "Generic PLA", "filament_type": "PLA",
+                "filament_colors": ["#3A80CA"], "extruder_colors": ["#FFE3CA"], "filament_temps": [0],
+                "referenced_tools": [], "mmu_print": 0, "filament_total": 42_845.38 + i as f64,
+                "filament_weight_total": 107.18, "filament_weights": [107.18],
+                "printer_vendor": "", "printer_model": "", "printer_variant": "0.4",
+                "thumbnails": [thumb(32, 24, 2_368), thumb(64, 64, 5_958), thumb(400, 300, 68_629)],
+                "print_start_time": 1_700_000_100.5 + i as f64, "job_id": format!("{i:06X}"),
+            });
+            let rel = app.files.relative_path("gcodes", &gcodes.join(&name));
+            let stored = StoredMetadata::new(md.as_object().unwrap());
+            app.files.metadata.lock().unwrap().insert(rel, stored);
+        }
+
+        let runs = 30;
+        let (mut list, mut body) = (Vec::new(), Vec::new());
+        let mut bytes = 0;
+        for _ in 0..runs {
+            let start = Instant::now();
+            let result = list_directory(&app, &gcodes, "gcodes", true, false).unwrap();
+            let listed = Instant::now();
+            bytes = crate::web::result_body(result).len();
+            list.push(listed - start);
+            body.push(listed.elapsed());
+        }
+        let median = |v: &mut Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2].as_secs_f64() * 1000.0
+        };
+        let (l, b) = (median(&mut list), median(&mut body));
+        println!(
+            "extended listing of {count} files, {bytes} bytes, median of {runs}: \
+             {:.1} ms = {l:.1} ms listing + {b:.1} ms answer",
+            l + b
+        );
+    }
 }
