@@ -163,14 +163,13 @@ These work only in `orrery.toml`:
 ## Command-line options
 
 You rarely need these, since the defaults fit a standard printer. When you give `-d` or `-c` to
-`sudo ~/orrery/orrery setup`, setup writes them into Orrery's service. Without
-them, setup keeps the ones the service has, and its first line names the `orrery.toml` it
-reads.
+`sudo ~/orrery/orrery setup`, setup writes them into Orrery's service. Without them, setup
+keeps the ones the service has, and its first line names the `orrery.toml` it reads.
 
-| Option | Default | What it sets |
-|---|---|---|
-| `-d <folder>` | `~/printer_data` | The printer's data folder |
-| `-c <file>`, `--config <file>` | `config/orrery.toml` in the data folder | Orrery's config file. `moonraker.conf` is in the same folder, unless [`moonraker_conf`](access.md#moonraker-compatibility) names another |
-| `-l <file>` | `logs/orrery.log` in the data folder | The log file |
-| `-u <file>` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
-| `-v` | off | More detail in the log |
+| Option | Or the variable | Default | What it sets |
+|---|---|---|---|
+| `-d <folder>` | `ORRERY_DATA_PATH` | `~/printer_data` | The printer's data folder |
+| `-c <file>`, `--config <file>` | `ORRERY_CONFIG` | `config/orrery.toml` in the data folder | Orrery's config file. `moonraker.conf` is in the same folder, unless [`moonraker_conf`](access.md#moonraker-compatibility) names another |
+| `-l <file>` | | `logs/orrery.log` in the data folder | The log file |
+| `-u <file>` | `ORRERY_SOCKET` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
+| `-v` | | off | More detail in the log |

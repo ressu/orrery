@@ -134,8 +134,8 @@ impl AgentBuilder {
         self
     }
 
-    /// orrery's unix socket. The default is `$ORRERY_SOCKET`, then `$MOONRAKER_UDS_PATH`, then
-    /// `~/printer_data/comms/moonraker.sock`.
+    /// orrery's unix socket. The default is `$ORRERY_SOCKET`, which orrery sets for the
+    /// agents it starts, then `~/printer_data/comms/moonraker.sock`.
     pub fn socket(mut self, path: impl Into<PathBuf>) -> Self {
         self.socket = Some(path.into());
         self
@@ -157,10 +157,8 @@ impl AgentBuilder {
         if let Some(path) = &self.socket {
             return path.clone();
         }
-        for var in ["ORRERY_SOCKET", "MOONRAKER_UDS_PATH"] {
-            if let Some(path) = std::env::var_os(var).filter(|p| !p.is_empty()) {
-                return path.into();
-            }
+        if let Some(path) = std::env::var_os("ORRERY_SOCKET").filter(|p| !p.is_empty()) {
+            return path.into();
         }
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         home.join("printer_data/comms/moonraker.sock")

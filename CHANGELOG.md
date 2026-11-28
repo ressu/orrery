@@ -14,6 +14,11 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
   `-c moonraker.conf` doesn't start, and an update to this version stops at its check: change
   the option in `/etc/systemd/system/orrery.service`, or run `sudo orrery setup -c <file>`.
 
+- The environment variables have Orrery's names: `ORRERY_DATA_PATH` for `-d`, instead of
+  `MOONRAKER_DATA_PATH`, and `ORRERY_SOCKET` for `-u`, instead of `MOONRAKER_UDS_PATH`.
+  `ORRERY_SOCKET` is also what agents get, as before. The socket is still
+  `comms/moonraker.sock`.
+
 ### Fixed
 
 - `orrery setup` names the `orrery.toml` it reads, which is the service's. When the service

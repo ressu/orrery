@@ -24,7 +24,7 @@ struct Cli {
     #[arg(value_name = "moonraker-sql.db")]
     source: PathBuf,
     /// The printer's data folder, where orrery keeps its store.
-    #[arg(short = 'd', long = "datapath", env = "MOONRAKER_DATA_PATH", value_name = "data path")]
+    #[arg(short = 'd', long = "datapath", env = "ORRERY_DATA_PATH", value_name = "data path")]
     data_path: Option<PathBuf>,
     /// Show what the import would change, without writing anything.
     #[arg(long)]
