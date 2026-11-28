@@ -25,6 +25,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- A gcode file's 32x32 thumbnail, for lists, is made from its thumbnail with the most pixels.
+  It was made from the biggest file, as in Moonraker, which can be a small, detailed picture,
+  so the list showed it at its own small size.
+
 - `orrery setup` names the `orrery.toml` it reads, which is the service's. When the service
   reads another one, given with `--config`, it says that the usual
   `printer_data/config/orrery.toml` isn't read, and how to switch to it. Before, an edit to
