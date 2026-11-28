@@ -407,6 +407,7 @@ fn need(app: &App, endpoint: &str, kind: RequestType, args: &Args) -> Need {
         | "/server/gcode_store"
         | "/machine/system_info"
         | "/machine/proc_stats"
+        | "/metrics"
         | "/server/extensions/list"
         | "/access/oneshot_token"
         | "/server/history/list"

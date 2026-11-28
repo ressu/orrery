@@ -50,6 +50,11 @@ impl DataStore {
         q.push_back(json!({"message": message, "time": time, "type": kind}));
     }
 
+    /// The sensors orrery follows: Klipper's `available_sensors` and `available_monitors`.
+    pub fn sensor_names(&self) -> Vec<String> {
+        self.temperatures.lock().expect("temperature store lock").iter().map(|(name, _)| name.clone()).collect()
+    }
+
     /// Appends one sample per field, from the latest Klippy status.
     fn sample(&self, app: &App) {
         let mut store = self.temperatures.lock().expect("temperature store lock");

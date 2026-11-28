@@ -41,6 +41,8 @@ pub struct Database {
     forbidden: BTreeSet<String>,
     /// Held while a write or a backup runs, so a backup copies a consistent file.
     write_lock: tokio::sync::Mutex<()>,
+    /// The time of each commit, for `/metrics`.
+    pub commit_time: crate::metrics::Histogram,
 }
 
 /// redb's page cache, in bytes. Half of it may also hold a write transaction's pages.
@@ -132,11 +134,20 @@ impl Database {
             protected: ["moonraker".to_owned()].into(),
             forbidden: ["database".to_owned()].into(),
             write_lock: tokio::sync::Mutex::new(()),
+            commit_time: crate::metrics::Histogram::new(),
         };
         if this.get_record("moonraker", "instance_id")?.is_none() {
             this.put_record("moonraker", "instance_id", &json!("default"))?;
         }
         Ok(this)
+    }
+
+    /// Commits a write, and records how long it took.
+    pub(crate) fn commit(&self, tx: redb::WriteTransaction) -> Result<()> {
+        let started = std::time::Instant::now();
+        tx.commit()?;
+        self.commit_time.observe(started.elapsed());
+        Ok(())
     }
 
     /// The store's file.
@@ -161,7 +172,7 @@ impl Database {
     fn put_record(&self, namespace: &str, key: &str, value: &Value) -> Result<()> {
         let tx = self.db.begin_write()?;
         tx.open_table(NAMESPACES)?.insert((namespace, key), serde_json::to_vec(value)?.as_slice())?;
-        tx.commit()?;
+        self.commit(tx)?;
         self.namespaces.lock().expect("namespaces lock").insert(namespace.to_owned());
         Ok(())
     }
@@ -169,7 +180,7 @@ impl Database {
     fn delete_record(&self, namespace: &str, key: &str) -> Result<()> {
         let tx = self.db.begin_write()?;
         tx.open_table(NAMESPACES)?.remove((namespace, key))?;
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(())
     }
 
@@ -309,7 +320,7 @@ impl Database {
     pub fn local_put_text(&self, namespace: &str, key: &str, json: &str) -> Result<()> {
         let tx = self.db.begin_write()?;
         tx.open_table(LOCAL)?.insert((namespace, key), json.as_bytes())?;
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(())
     }
 
@@ -321,7 +332,7 @@ impl Database {
                 table.remove((namespace, k.as_str()))?;
             }
         }
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(())
     }
 
@@ -338,7 +349,7 @@ impl Database {
     pub fn history_put(&self, job_id: u64, row: &Value) -> Result<()> {
         let tx = self.db.begin_write()?;
         tx.open_table(JOB_HISTORY)?.insert((INSTANCE, job_id), serde_json::to_vec(row)?.as_slice())?;
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(())
     }
 
@@ -370,7 +381,7 @@ impl Database {
     pub fn history_delete(&self, job_id: u64) -> Result<bool> {
         let tx = self.db.begin_write()?;
         let removed = tx.open_table(JOB_HISTORY)?.remove((INSTANCE, job_id))?.is_some();
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(removed)
     }
 
@@ -384,7 +395,7 @@ impl Database {
                 ids.push(entry?.0.value().1);
             }
         }
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(ids)
     }
 
@@ -405,7 +416,7 @@ impl Database {
                 table.insert((INSTANCE, *id), serde_json::to_vec(row)?.as_slice())?;
             }
         }
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(changed.into_iter().map(|(id, _)| id).collect())
     }
 
@@ -438,7 +449,7 @@ impl Database {
                 )?;
             }
         }
-        tx.commit()?;
+        self.commit(tx)?;
         Ok(())
     }
 

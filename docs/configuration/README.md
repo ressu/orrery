@@ -24,6 +24,7 @@ sudo systemctl restart orrery
 | [Actions](actions.md) | Named steps that buttons, macros, and clients run |
 | [Agents](agents.md) | Programs that add features to Orrery, and how Orrery starts them |
 | [Buttons](buttons.md) | Buttons on the printer computer's GPIO lines |
+| [Metrics](metrics.md) | Orrery's and the printer's numbers for Prometheus |
 | [OctoPrint's API](octoprint.md) | Uploading and printing from PrusaSlicer and other slicers |
 | [Readers](readers.md) | Printing Cura's UFP files, sliced 3MF files, PrusaSlicer's binary gcode, and other formats |
 | [Spoolman](spoolman.md) | Connecting Orrery to a Spoolman server |
@@ -158,6 +159,7 @@ These work only in `orrery.toml`:
 | `[agent.<name>]` | [Agents](agents.md) |
 | `[action.<name>]` | [Actions](actions.md) |
 | `[reader.<name>]` | [Readers](readers.md) |
+| `[metrics]` | [Metrics](metrics.md) |
 | `[setup]` | What `sudo orrery setup` sets up besides the service: [Removing old logs](../install.md#removing-old-logs) |
 
 ## Command-line options

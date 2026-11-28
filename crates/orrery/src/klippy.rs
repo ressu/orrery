@@ -83,6 +83,8 @@ struct Inner {
     sdcard_path: Option<String>,
     /// The `log_file` from Klippy's `info`, once known.
     log_file: Option<String>,
+    /// Klippy's process, from the socket's peer.
+    pid: Option<u32>,
 }
 
 pub struct Klippy {
@@ -108,6 +110,7 @@ impl Klippy {
                 cache: Map::new(),
                 sdcard_path: None,
                 log_file: None,
+                pid: None,
             }),
             subscription_lock: tokio::sync::Mutex::new(()),
         }
@@ -153,6 +156,11 @@ impl Klippy {
 
     pub fn missing_requirements(&self) -> Vec<String> {
         self.lock().missing_reqs.clone()
+    }
+
+    /// Klippy's process id, while connected.
+    pub fn pid(&self) -> Option<u32> {
+        self.lock().pid
     }
 
     /// A copy of the subscription cache for one object.
@@ -344,8 +352,9 @@ impl Klippy {
         }
         for (sub, status) in deliveries {
             match sub {
-                Subscriber::Conn(id) => app.send_to(
+                Subscriber::Conn(id) => app.notify_one(
                     id,
+                    "status_update",
                     &json!({"jsonrpc": "2.0", "method": "notify_status_update", "params": [status, eventtime]}),
                 ),
                 Subscriber::Host => app.send_event(Event::HostStatus(status)),
@@ -372,6 +381,7 @@ pub async fn run(app: Arc<App>) {
         {
             let mut i = app.klippy.lock();
             i.writer = Some(tx);
+            i.pid = pid;
             i.state = KlippyState::Startup;
             i.initializing = true;
         }
@@ -497,6 +507,7 @@ fn on_disconnect(app: &Arc<App>) {
     let pending = {
         let mut i = app.klippy.lock();
         i.writer = None;
+        i.pid = None;
         i.state = KlippyState::Disconnected;
         i.state_message = "Klippy Disconnected".into();
         i.initializing = false;

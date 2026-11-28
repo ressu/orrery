@@ -160,7 +160,7 @@ impl Users {
                 users.insert(name.value().to_owned(), user);
             }
         }
-        tx.commit()?;
+        db.commit(tx)?;
         Ok(Self {
             force_logins,
             max_logins,
@@ -294,7 +294,7 @@ impl Users {
     pub fn store(&self, db: &Database, user: User) -> Result<()> {
         let tx = db.raw().begin_write()?;
         tx.open_table(USERS)?.insert(user.username.as_str(), serde_json::to_string(&user)?.as_str())?;
-        tx.commit()?;
+        db.commit(tx)?;
         self.users.write().expect("users lock").insert(user.username.clone(), user);
         Ok(())
     }
@@ -302,7 +302,7 @@ impl Users {
     pub fn remove(&self, db: &Database, name: &str) -> Result<bool> {
         let tx = db.raw().begin_write()?;
         let found = tx.open_table(USERS)?.remove(name)?.is_some();
-        tx.commit()?;
+        db.commit(tx)?;
         self.users.write().expect("users lock").remove(name);
         Ok(found)
     }

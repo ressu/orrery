@@ -6,6 +6,14 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ## Unreleased
 
+### Added
+
+- Orrery reports its own numbers and the printer's to Prometheus at `/metrics`: CPU time and
+  memory of Orrery, its agents, and Klipper; requests and how long they took; notifications;
+  temperatures, fans, and the print. It needs the `viewer` role. `[metrics] enabled = false`
+  turns it off, and `printer = false` leaves the printer out. See
+  [Metrics](docs/configuration/metrics.md).
+
 ### Changed
 
 - `-c` or `--config` names Orrery's `orrery.toml`, instead of `--orrery-config`, which is gone.

@@ -25,6 +25,7 @@ mod keys;
 mod klippy;
 pub mod logfile;
 mod machine;
+pub mod metrics;
 mod octoprint;
 pub mod preflight;
 mod proc_stats;

@@ -111,6 +111,7 @@ pub struct App {
     pub agents: crate::agents::Agents,
     pub actions: crate::actions::Actions,
     pub buttons: Vec<crate::buttons::Button>,
+    pub metrics: crate::metrics::Metrics,
     warnings: Mutex<Vec<String>>,
     /// Each connected agent's own warnings, from `orrery.agent.set_warnings`.
     agent_warnings: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
@@ -203,6 +204,7 @@ impl App {
         let files = FileManager::new(&config, &paths)?;
         let machine = crate::machine::Machine::new(&config, &paths)?;
         let data_store = DataStore::new(&config)?;
+        let metrics = crate::metrics::Metrics::new(&config)?;
         let webcams = crate::webcam::Webcams::new(&config, &paths)?;
         let job_queue = crate::job_queue::JobQueue::new(&config)?;
         let (auth, mut warnings) = crate::auth::Auth::new(&config)?;
@@ -263,6 +265,7 @@ impl App {
             agents,
             actions,
             buttons,
+            metrics,
             warnings: Mutex::new(warnings),
             agent_warnings: Mutex::default(),
             version_warnings: Mutex::default(),
@@ -306,6 +309,7 @@ impl App {
         crate::machine::start(self);
         crate::proc_stats::start(self);
         crate::webcam::start(self);
+        crate::metrics::start(self);
     }
 
     pub fn add_warning(&self, message: impl Into<String>) {
@@ -438,6 +442,23 @@ impl App {
         self.clients.lock().expect("clients lock").len()
     }
 
+    /// Connections from frontends and other clients, and from agents.
+    pub fn client_counts(&self) -> (usize, usize) {
+        let clients = self.clients.lock().expect("clients lock");
+        let agents = clients.values().filter(|c| c.access.agent.is_some()).count();
+        (clients.len() - agents, agents)
+    }
+
+    /// Sends one client the notification `name`, counted for `/metrics`.
+    pub fn notify_one(&self, id: ConnId, name: &str, message: &Value) {
+        if let Some(c) = self.clients.lock().expect("clients lock").get(&id) {
+            let text = message.to_string();
+            let agent = c.access.agent.is_some();
+            self.metrics.record_notification(name, text.len(), usize::from(!agent), usize::from(agent));
+            let _ = c.tx.send(text);
+        }
+    }
+
     pub fn send_to(&self, id: ConnId, message: &Value) {
         if let Some(c) = self.clients.lock().expect("clients lock").get(&id) {
             let _ = c.tx.send(message.to_string());
@@ -452,9 +473,13 @@ impl App {
             msg["params"] = Value::Array(params);
         }
         let text = msg.to_string();
+        let (mut frontends, mut agents) = (0, 0);
         for c in self.clients.lock().expect("clients lock").values() {
-            let _ = c.tx.send(text.clone());
+            if c.tx.send(text.clone()).is_ok() {
+                if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
+            }
         }
+        self.metrics.record_notification(name, text.len(), frontends, agents);
     }
 
     /// Sends `notify_<name>` to every client except `except`, as Moonraker does for agent
@@ -465,11 +490,13 @@ impl App {
             msg["params"] = Value::Array(params);
         }
         let text = msg.to_string();
+        let (mut frontends, mut agents) = (0, 0);
         for (id, c) in self.clients.lock().expect("clients lock").iter() {
-            if *id != except {
-                let _ = c.tx.send(text.clone());
+            if *id != except && c.tx.send(text.clone()).is_ok() {
+                if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
         }
+        self.metrics.record_notification(name, text.len(), frontends, agents);
     }
 
     // *** Dispatch ***
@@ -539,8 +566,10 @@ impl App {
         let Some(method) = method.as_str() else {
             return Some(rpc_error(-32600, "Invalid Request", id));
         };
+        let started = std::time::Instant::now();
         let found = self.find_method(method).await;
         let Some((endpoint, kind)) = found else {
+            self.metrics.record_request("other", "other", "websocket", 404, started.elapsed());
             return Some(rpc_error(-32601, "Method not found", id));
         };
         let args = match obj.get("params") {
@@ -575,6 +604,8 @@ impl App {
                 Err(e)
             }
         };
+        let code = result.as_ref().map_or_else(|e| e.status, |_| 200);
+        self.metrics.record_request(&endpoint.endpoint, kind.as_str(), "websocket", code, started.elapsed());
         if id.is_null() {
             return None;
         }

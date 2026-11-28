@@ -201,6 +201,14 @@ impl Agents {
         started.into_iter().any(|s| started_by(pid, s))
     }
 
+    /// The agents orrery started and their process ids, by name.
+    pub fn started_processes(&self) -> Vec<(String, u32)> {
+        let mut all: Vec<_> =
+            self.processes.lock().expect("processes lock").iter().map(|(n, p)| (n.clone(), *p)).collect();
+        all.sort();
+        all
+    }
+
     pub fn set_process(&self, name: &str, pid: Option<u32>) {
         let mut processes = self.processes.lock().expect("processes lock");
         match pid {

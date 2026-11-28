@@ -94,7 +94,7 @@ impl Keys {
                 secrets.insert(spec.name.clone(), Secret::new(secret));
             }
         }
-        tx.commit()?;
+        db.commit(tx)?;
         Ok(Self { specs, secrets: RwLock::new(secrets) })
     }
 
@@ -159,7 +159,7 @@ impl Keys {
         let secret = new_secret()?;
         let tx = db.raw().begin_write()?;
         tx.open_table(CREDENTIALS)?.insert(name, secret.as_str())?;
-        tx.commit()?;
+        db.commit(tx)?;
         self.secrets.write().expect("secrets lock").insert(name.to_owned(), Secret::new(secret.clone()));
         Ok(secret)
     }

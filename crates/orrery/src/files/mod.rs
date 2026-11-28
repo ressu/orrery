@@ -751,7 +751,9 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     let mut md = Map::new();
     md.insert("size".into(), info.get("size").cloned().unwrap_or(json!(0)));
     md.insert("modified".into(), info.get("modified").cloned().unwrap_or(json!(0)));
+    let started = std::time::Instant::now();
     let result = read_and_place(app, full, &rel, &folder).await;
+    app.metrics.metadata_reads.observe(started.elapsed());
     let outcome = match result {
         Ok(found) => {
             md.insert("uuid".into(), json!(uuid::Uuid::new_v4().to_string()));

@@ -109,6 +109,10 @@ scrape_configs:
 A Prometheus host on a network that has `viewer` needs no key. `Authorization: Bearer <key>`
 is the more standard way, and may come later, with its own look in the authorization note.
 
+The path is `/metrics`, Prometheus's usual one, not under `/server/` (user, 2026-11-28). A
+reverse proxy that forwards only some paths must forward it too; the docs don't name proxy
+software.
+
 ### Config
 
 ```toml

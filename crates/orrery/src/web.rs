@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::api::{ApiError, Args, Request, RequestType, Transport};
+use crate::metrics::EndpointLabel;
 use crate::server::App;
 
 pub fn router(app: Arc<App>) -> Router {
@@ -31,7 +32,56 @@ pub fn router(app: Arc<App>) -> Router {
             post(crate::files::http::octoprint_upload).layer(DefaultBodyLimit::max(upload_limit)),
         );
     }
-    router.fallback(http_request).layer(axum::middleware::from_fn_with_state(app.clone(), cors)).with_state(app)
+    if app.metrics.enabled {
+        router = router.route("/metrics", get(metrics));
+    }
+    router
+        .fallback(http_request)
+        .layer(axum::middleware::from_fn_with_state(app.clone(), measure))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), cors))
+        .with_state(app)
+}
+
+/// Counts each HTTP request for `/metrics`, under the endpoint that answered it. The websocket
+/// is left out: its requests are counted one by one.
+async fn measure(State(app): State<Arc<App>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if !app.metrics.enabled || req.uri().path() == "/websocket" {
+        return next.run(req).await;
+    }
+    let started = Instant::now();
+    let method = RequestType::from_http(req.method().as_str()).map_or("other", RequestType::as_str);
+    let path = req.uri().path();
+    let fixed = match path {
+        "/metrics" | "/server/files/upload" | "/api/files/local" => Some(path.to_owned()),
+        _ => None,
+    };
+    let resp = next.run(req).await;
+    let endpoint = resp.extensions().get::<EndpointLabel>().map(|l| l.0.clone()).or(fixed);
+    let code = resp.status().as_u16();
+    app.metrics.record_request(endpoint.as_deref().unwrap_or("other"), method, "http", code, started.elapsed());
+    resp
+}
+
+/// `GET /metrics`, in Prometheus's text format. It needs `viewer`, as `machine.proc_stats` does.
+async fn metrics(
+    State(app): State<Arc<App>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let access = match request_access(&app, peer, &headers, query.as_deref()) {
+        Ok(a) => a,
+        Err(e) => {
+            let access = refused_access(&app, peer, &headers);
+            app.auth.log_refusal(&access, "GET /metrics", &e);
+            return error_response(e.status, &e.message);
+        }
+    };
+    if let Err(e) = crate::auth::authorize(&app, &access, "/metrics", RequestType::Get, &Args::default()) {
+        app.auth.log_refusal(&access, "GET /metrics", &e);
+        return error_response(e.status, &e.message);
+    }
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], crate::metrics::render(&app)).into_response()
 }
 
 /// Adds CORS headers for allowed origins and answers their preflight requests, as Moonraker's
@@ -295,7 +345,9 @@ async fn http_request(
                 return error_response(e.status, &e.message);
             }
         }
-        if let Some(resp) = crate::files::http::file_request(&app, &method, uri.path(), uri.query(), &headers).await {
+        if let Some(mut resp) = crate::files::http::file_request(&app, &method, uri.path(), uri.query(), &headers).await
+        {
+            resp.extensions_mut().insert(EndpointLabel("/server/files/*".to_owned()));
             if method == Method::DELETE
                 && let Some(rest) = uri.path().strip_prefix("/server/files/")
             {
@@ -346,7 +398,7 @@ async fn http_request(
         let outcome = result.as_ref().map(|_| ()).map_err(|e| e.message.as_str());
         crate::auth::audit(&app, &access, &endpoint.endpoint, kind, &args, outcome);
     }
-    match result {
+    let mut resp = match result {
         // As Moonraker's `wrap_result=False`: nothing is 204, and the rest is sent as it is.
         Ok(Value::Null) if endpoint.bare => StatusCode::NO_CONTENT.into_response(),
         Ok(result) if endpoint.bare => {
@@ -357,7 +409,9 @@ async fn http_request(
             ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], body.to_string()).into_response()
         }
         Err(ApiError { status, message, .. }) => error_response(status, &message),
-    }
+    };
+    resp.extensions_mut().insert(EndpointLabel(endpoint.endpoint.clone()));
+    resp
 }
 
 /// Query args as strings, with Moonraker's `name:type` hints (`int`, `float`, `bool`, `json`).
