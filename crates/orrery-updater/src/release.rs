@@ -90,7 +90,7 @@ pub fn orrery_args() -> Vec<String> {
 }
 
 /// orrery's options that take a path.
-const PATH_OPTIONS: [&str; 8] = ["-d", "--datapath", "-c", "--configfile", "--orrery-config", "-l", "--logfile", "-u"];
+const PATH_OPTIONS: [&str; 7] = ["-d", "--datapath", "-c", "--config", "-l", "--logfile", "-u"];
 
 /// `words` with each path option's relative path joined to `cwd`. `~` paths stay, since
 /// orrery expands them itself.
@@ -252,23 +252,14 @@ mod tests {
 
     #[test]
     fn paths_made_absolute() {
-        let words = [
-            "-c",
-            "config/moonraker.conf",
-            "--orrery-config=o.toml",
-            "-d",
-            "~/printer_data",
-            "-n",
-            "-u",
-            "/run/m.sock",
-        ]
-        .map(str::to_owned);
+        let words = ["-c", "config/orrery.toml", "--config=o.toml", "-d", "~/printer_data", "-n", "-u", "/run/m.sock"]
+            .map(str::to_owned);
         assert_eq!(
             absolute_paths(&words, Path::new("/home/pi")),
             [
                 "-c",
-                "/home/pi/config/moonraker.conf",
-                "--orrery-config=/home/pi/o.toml",
+                "/home/pi/config/orrery.toml",
+                "--config=/home/pi/o.toml",
                 "-d",
                 "~/printer_data",
                 "-n",

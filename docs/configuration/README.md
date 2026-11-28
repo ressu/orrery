@@ -63,7 +63,7 @@ Values have TOML's types:
 A value of the wrong type stops Orrery, with an error that names the option. For example,
 `port = "7125"` is an error, because Orrery expects a number there.
 
-To read `orrery.toml` from another place, start Orrery with `--orrery-config <path>`, or set
+To read `orrery.toml` from another place, start Orrery with `-c <path>`, or set
 `ORRERY_CONFIG`. Orrery then stops if the file isn't there.
 
 ## Moonraker's sections
@@ -162,14 +162,15 @@ These work only in `orrery.toml`:
 
 ## Command-line options
 
-You rarely need these, since the defaults fit a standard printer. When you give `-d`, `-c`, or
-`--orrery-config` to `sudo ~/orrery/orrery setup`, setup writes them into Orrery's service.
+You rarely need these, since the defaults fit a standard printer. When you give `-d` or `-c` to
+`sudo ~/orrery/orrery setup`, setup writes them into Orrery's service. Without
+them, setup keeps the ones the service has, and its first line names the `orrery.toml` it
+reads.
 
 | Option | Default | What it sets |
 |---|---|---|
 | `-d <folder>` | `~/printer_data` | The printer's data folder |
-| `-c <file>` | `config/moonraker.conf` in the data folder | Moonraker's config file |
-| `--orrery-config <file>` | `orrery.toml` next to `moonraker.conf` | Orrery's config file |
+| `-c <file>`, `--config <file>` | `config/orrery.toml` in the data folder | Orrery's config file. `moonraker.conf` is in the same folder, unless [`moonraker_conf`](access.md#moonraker-compatibility) names another |
 | `-l <file>` | `logs/orrery.log` in the data folder | The log file |
 | `-u <file>` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
 | `-v` | off | More detail in the log |

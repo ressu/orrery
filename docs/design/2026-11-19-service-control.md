@@ -103,7 +103,7 @@ Moonraker does. To test without writing a unit file, a transient unit works:
 ```
 sudo systemd-run --unit=orrery-test --uid=printer --gid=printer \
   -p SupplementaryGroups=moonraker-admin -p WorkingDirectory=/home/printer/orrery-test/bin \
-  /home/printer/orrery-test/bin/orrery --orrery-config /home/printer/orrery-test/orrery.toml
+  /home/printer/orrery-test/bin/orrery --config /home/printer/orrery-test/orrery.toml
 ```
 
 The log is then in `journalctl -u orrery-test`, as well as in `orrery.log`.
@@ -175,8 +175,8 @@ call the same command, so the files have one source. It writes:
 - **`/etc/systemd/system/orrery.service`,** which runs orrery as the user who ran sudo, with
   `SupplementaryGroups=orrery-admin`, `Restart=always`, and `Conflicts=moonraker.service`, since
   both listen on port 7125. With `[moonraker_compat] service_alias`, `Alias=moonraker.service` takes the
-  place of `Conflicts=` (below). `ExecStart` runs the binary setup ran from, with the `-d`, `-c`,
-  and `--orrery-config` options it was given. Without them, setup keeps the installed unit's
+  place of `Conflicts=` (below). `ExecStart` runs the binary setup ran from, with the `-d` and
+  `-c` options it was given. Without them, setup keeps the installed unit's
   options, so an upgrade doesn't lose them.
 - **`/etc/polkit-1/rules.d/orrery.rules`,** in the local admin's folder. Like Moonraker's rule,
   it checks the user and the group's id in `/proc/<pid>/status`. It covers managing units and

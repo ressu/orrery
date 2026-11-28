@@ -26,9 +26,6 @@ struct Cli {
     /// The printer's data folder, where orrery keeps its store.
     #[arg(short = 'd', long = "datapath", env = "MOONRAKER_DATA_PATH", value_name = "data path")]
     data_path: Option<PathBuf>,
-    /// The config file. The default is config/moonraker.conf in the data folder.
-    #[arg(short = 'c', long = "configfile", env = "MOONRAKER_CONFIG_PATH", value_name = "config file")]
-    config_file: Option<PathBuf>,
     /// Show what the import would change, without writing anything.
     #[arg(long)]
     dry_run: bool,
@@ -49,10 +46,11 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let data = orrery::expand_home(cli.data_path.as_deref().unwrap_or(Path::new("~/printer_data")))?;
-    let config_file = match &cli.config_file {
-        Some(path) => orrery::expand_home(path)?,
-        None => data.join("config/moonraker.conf"),
-    };
+    let config_file = orrery::config::moonraker_conf_path(
+        &data,
+        &data.join("config/orrery.toml"),
+        &orrery::expand_home(Path::new("~"))?,
+    )?;
     let source = orrery::expand_home(&cli.source)?;
     let config = if config_file.exists() { Config::load(&config_file)? } else { Config::default() };
     let paths = Paths { data, config_file, log_file: None };

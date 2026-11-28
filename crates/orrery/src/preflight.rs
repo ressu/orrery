@@ -130,7 +130,7 @@ mod tests {
         std::fs::write(&toml, "server = [").unwrap();
         let r = run(&p, (&toml, false));
         assert!(!r.ok && r.lines[1].starts_with("orrery.toml doesn't parse: "), "{:?}", r.lines);
-        // --orrery-config names a file that must be there.
+        // --config names a file that must be there.
         let r = run(&p, (&dir.path().join("missing.toml"), true));
         assert!(!r.ok && r.lines[1].starts_with("orrery.toml doesn't parse: "), "{:?}", r.lines);
     }

@@ -6,10 +6,18 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ## Unreleased
 
+### Changed
+
+- `-c` or `--config` names Orrery's `orrery.toml`, instead of `--orrery-config`, which is gone.
+  `-c` named `moonraker.conf`; `[moonraker_compat] moonraker_conf` in `orrery.toml` does that
+  now, for a printer that keeps it elsewhere. A service started with `--orrery-config` or
+  `-c moonraker.conf` doesn't start, and an update to this version stops at its check: change
+  the option in `/etc/systemd/system/orrery.service`, or run `sudo orrery setup -c <file>`.
+
 ### Fixed
 
 - `orrery setup` names the `orrery.toml` it reads, which is the service's. When the service
-  reads another one, given with `--orrery-config`, it says that the usual
+  reads another one, given with `--config`, it says that the usual
   `printer_data/config/orrery.toml` isn't read, and how to switch to it. Before, an edit to
   the usual file, such as turning log cleanup on, seemed to be ignored.
 

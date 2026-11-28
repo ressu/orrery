@@ -154,7 +154,6 @@ pub struct Options {
     pub force: bool,
     /// The server's path options, as given. They go into `ExecStart`.
     pub data_path: Option<PathBuf>,
-    pub config_file: Option<PathBuf>,
     pub orrery_config: Option<PathBuf>,
     /// `SUDO_USER`: who orrery runs as.
     pub sudo_user: Option<String>,
@@ -317,7 +316,7 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
 
     if options.check {
         let mut report = Report { ok: true, ..Report::default() };
-        report_config(&mut report, &account, &args, true);
+        report_config(&mut report, &account, &args, true)?;
         match gid {
             Some(gid) => report.found(Status::Ok, format!("The group {GROUP} is there (gid {gid}).")),
             None => report.found(Status::Update, format!("The group {GROUP} is missing.")),
@@ -338,7 +337,7 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
         } else if cleanup_installed {
             report.found(Status::Update, format!("{} is there, but log cleanup is off.", cleanup.name));
         } else {
-            let toml = config_paths(&account, &args).1;
+            let toml = config_paths(&account, &args)?.1;
             report.found(
                 Status::Note,
                 match cleanup_from_toml {
@@ -390,7 +389,7 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
     }
 
     let mut report = Report { ok: true, ..Report::default() };
-    report_config(&mut report, &account, &args, false);
+    report_config(&mut report, &account, &args, false)?;
     let gid = match gid {
         Some(gid) => {
             report.line(format!("  The group {GROUP} is already there (gid {gid})."));
@@ -666,7 +665,7 @@ pub fn parse_polkit_version(text: &str) -> Option<(u32, u32)> {
 /// The options `ExecStart` passes to orrery: the ones given, made absolute, or else the ones in
 /// the installed unit, so an upgrade keeps them.
 fn server_args(options: &Options, account: &Account, installed: Option<&str>) -> Result<Vec<String>> {
-    let given = [("-d", &options.data_path), ("-c", &options.config_file), ("--orrery-config", &options.orrery_config)];
+    let given = [("-d", &options.data_path), ("--config", &options.orrery_config)];
     if given.iter().all(|(_, v)| v.is_none()) {
         return Ok(installed.and_then(installed_args).unwrap_or_default());
     }
@@ -997,46 +996,45 @@ fn data_folder(account: &Account, args: &[String]) -> PathBuf {
 }
 
 /// `moonraker.conf` and `orrery.toml` as the service will find them, and whether
-/// `orrery.toml` was named with `--orrery-config`, so it must exist.
-fn config_paths(account: &Account, args: &[String]) -> (PathBuf, PathBuf, bool) {
+/// `orrery.toml` was named with `--config`, so it must exist.
+fn config_paths(account: &Account, args: &[String]) -> Result<(PathBuf, PathBuf, bool)> {
     let data = data_folder(account, args);
-    let config_file = arg_path(args, "-c").unwrap_or_else(|| data.join("config/moonraker.conf"));
-    match arg_path(args, "--orrery-config") {
-        Some(path) => (config_file, path, true),
-        None => {
-            let toml = config_file.with_file_name("orrery.toml");
-            (config_file, toml, false)
-        }
-    }
+    let (toml, named) = match arg_path(args, "--config") {
+        Some(path) => (path, true),
+        None => (data.join("config/orrery.toml"), false),
+    };
+    let config_file = crate::config::moonraker_conf_path(&data, &toml, &account.home)?;
+    Ok((config_file, toml, named))
 }
 
 /// The first line of setup's report, which names the `orrery.toml` it read, since that's where
 /// its settings come from, and the service's may not be the usual one. When the usual one is
 /// there but isn't read, a note says so: an edit to it would do nothing.
-fn report_config(report: &mut Report, account: &Account, args: &[String], check: bool) {
-    let (config_file, toml, named) = config_paths(account, args);
+fn report_config(report: &mut Report, account: &Account, args: &[String], check: bool) -> Result<()> {
+    let (_, toml, named) = config_paths(account, args)?;
     let read = if toml.exists() {
         toml.display().to_string()
     } else {
         format!("no orrery.toml ({} isn't there)", toml.display())
     };
     report.line(format!("orrery setup for the user {}, with {read}:", account.name));
-    let usual = config_file.with_file_name("orrery.toml");
+    let usual = data_folder(account, args).join("config/orrery.toml");
     if named && usual != toml && usual.exists() {
         let text = format!(
-            "{} isn't read: {SERVICE} reads {} instead (--orrery-config). To read it, run: sudo orrery setup \
-             --orrery-config {}",
+            "{} isn't read: {SERVICE} reads {} instead (--config). To read it, run: sudo orrery setup \
+             --config {}",
             usual.display(),
             toml.display(),
             usual.display()
         );
         if check { report.found(Status::Note, text) } else { report.line(format!("  {text}")) }
     }
+    Ok(())
 }
 
 /// The config the service will read, as orrery reads it: `moonraker.conf`, then `orrery.toml`.
 fn load_config(account: &Account, args: &[String]) -> Result<crate::config::Config> {
-    let (config_file, toml, required) = config_paths(account, args);
+    let (config_file, toml, required) = config_paths(account, args)?;
     let mut config = crate::config::Config::load(&config_file).with_context(|| {
         format!("setup reads the service's config, as orrery does, and can't read {}", config_file.display())
     })?;
@@ -1339,12 +1337,10 @@ mod tests {
 
     #[test]
     fn units_quote_their_words_and_keep_options_on_upgrade() {
-        let args = vec!["--orrery-config".to_owned(), "/home/printer/my 100% \"x\".toml".to_owned()];
+        let args = vec!["--config".to_owned(), "/home/printer/my 100% \"x\".toml".to_owned()];
         let unit = unit_file("printer", Path::new("/opt/orrery/orrery"), &args, false, false);
         assert!(unit.contains("User=printer\nSupplementaryGroups=orrery-admin\n"));
-        assert!(
-            unit.contains(r#"ExecStart="/opt/orrery/orrery" "--orrery-config" "/home/printer/my 100%% \"x\".toml""#)
-        );
+        assert!(unit.contains(r#"ExecStart="/opt/orrery/orrery" "--config" "/home/printer/my 100%% \"x\".toml""#));
         assert!(unit.contains("Conflicts=moonraker.service\n"));
         assert_eq!(installed_args(&unit).unwrap(), args);
         let tmpfiles = tmpfiles_conf(Path::new("/home/printer/100% \"logs\""));
@@ -1355,7 +1351,7 @@ mod tests {
         let given = Options { orrery_config: Some("~/o.toml".into()), data_path: Some("pd".into()), ..options() };
         assert_eq!(
             server_args(&given, &account, Some(&unit)).unwrap(),
-            ["-d", "/home/printer/pd", "--orrery-config", "/home/printer/o.toml"]
+            ["-d", "/home/printer/pd", "--config", "/home/printer/o.toml"]
         );
     }
 

@@ -1224,7 +1224,7 @@ mod tests {
     fn orrery_entry_options() {
         let g = global(&Map::new(), &mut Vec::new());
         let toml = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
-        let args = ["-c".to_owned(), "/x/moonraker.conf".to_owned()];
+        let args = ["-c".to_owned(), "/x/orrery.toml".to_owned()];
         let orrery = |m: Value, from: &[&str], w: &mut Vec<String>| {
             orrery_entry("/o".into(), &map(m), &toml(from), &args, &g, w)
         };
@@ -1249,7 +1249,7 @@ mod tests {
         );
         assert!(o.orrery && !o.repo_pinned);
         assert_eq!(repo(&e), orrery_build::REPO);
-        assert_eq!(e.preflight, command::words(&["orrery", "-c", "/x/moonraker.conf", "preflight"]));
+        assert_eq!(e.preflight, command::words(&["orrery", "-c", "/x/orrery.toml", "preflight"]));
         assert!(w.is_empty());
         // A fork, from orrery.toml, wins over release_info.json.
         let e = orrery(json!({"repo": "someone/orrery/"}), &["repo"], &mut w).unwrap().unwrap();

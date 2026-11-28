@@ -117,7 +117,7 @@ that now handles Moonraker's text: the Spoolman agent's `sync_rate`
 orrery config upgrade [--dry-run]
 ```
 
-It takes the same `-d`, `-c`, and `--orrery-config` options as the server, to find the files.
+It takes the same `-d` and `-c` options as the server, to find the files.
 It:
 
 1. reads `orrery.toml` and its version, and `moonraker.conf` when there is one;

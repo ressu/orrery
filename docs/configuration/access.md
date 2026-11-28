@@ -198,7 +198,8 @@ moonraker_version = "v0.9.0-0-orrery"
 
 | Option | Default | What it does |
 |---|---|---|
-| `enabled` | `true` | With `false`, all of the options below are off |
+| `enabled` | `true` | With `false`, all of the options below are off, except `moonraker_conf` |
+| `moonraker_conf` | `config/moonraker.conf` in the data folder | Where `moonraker.conf` is, for a printer that keeps it elsewhere. A relative path is relative to `orrery.toml`'s folder |
 | `legacy_api_key` | `"admin"` | The role of Fluidd's API key, `moonraker`. With `false`, there's no such key |
 | `user_source_fix` | `true` | Shows local users as Moonraker's, so Fluidd offers to delete them and change their passwords |
 | `service_alias` | `true` | Makes `sudo orrery setup` make `moonraker.service` another name for Orrery's service |

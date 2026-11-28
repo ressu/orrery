@@ -102,7 +102,7 @@ start)
   done
   args=()
   if [ -f "$dir/orrery.toml" ]; then
-    args+=(--orrery-config "$dir/orrery.toml")
+    args+=(--config "$dir/orrery.toml")
   fi
   # orrery-admin comes from sudo orrery setup, moonraker-admin from Moonraker'"'"'s installer.
   # orrery-test gets each one that exists, so either polkit rule lets it manage services.

@@ -17,12 +17,11 @@ struct Cli {
     /// The printer's data folder.
     #[arg(short = 'd', long = "datapath", env = "MOONRAKER_DATA_PATH", value_name = "data path", global = true)]
     data_path: Option<PathBuf>,
-    /// The config file. The default is config/moonraker.conf in the data folder.
-    #[arg(short = 'c', long = "configfile", env = "MOONRAKER_CONFIG_PATH", value_name = "config file", global = true)]
-    config_file: Option<PathBuf>,
-    /// orrery's own config, which wins over the config file. The default is orrery.toml next to
-    /// the config file. It's optional, unless this option names it.
-    #[arg(long = "orrery-config", env = "ORRERY_CONFIG", value_name = "orrery.toml", global = true)]
+    /// orrery's config, which wins over moonraker.conf. The default is config/orrery.toml in the
+    /// data folder. It's optional, unless this option names it. moonraker.conf is
+    /// config/moonraker.conf in the data folder, unless [moonraker_compat] moonraker_conf names
+    /// another.
+    #[arg(short = 'c', long = "config", env = "ORRERY_CONFIG", value_name = "orrery.toml", global = true)]
     orrery_config: Option<PathBuf>,
     /// The log file. The default is logs/orrery.log in the data folder.
     #[arg(short = 'l', long = "logfile", value_name = "log file")]
@@ -74,7 +73,7 @@ enum Command {
     Rollback,
     /// Run with sudo. Writes orrery.service, the orrery-admin group, and a polkit rule that lets
     /// orrery.service manage services, reboot, and shut down. Run it again after an upgrade.
-    /// -d, -c, and --orrery-config go into the service; without them, the installed ones stay.
+    /// -d and --config go into the service; without them, the installed ones stay.
     Setup(SetupArgs),
 }
 
@@ -146,10 +145,8 @@ enum KeyAction {
 
 fn resolve_paths(cli: &Cli) -> Result<Paths> {
     let data = expand_home(cli.data_path.as_deref().unwrap_or(Path::new("~/printer_data")))?;
-    let config_file = match &cli.config_file {
-        Some(path) => expand_home(path)?,
-        None => data.join("config/moonraker.conf"),
-    };
+    let (toml, _) = orrery_config_path(cli, &data)?;
+    let config_file = orrery::config::moonraker_conf_path(&data, &toml, &expand_home(Path::new("~"))?)?;
     let log_file = match &cli.log_file {
         _ if cli.no_log_file => None,
         Some(path) => Some(expand_home(path)?),
@@ -255,10 +252,10 @@ fn stdout_is_journal() -> bool {
 }
 
 /// Where `orrery.toml` is, and whether it must exist.
-fn orrery_config_path(cli: &Cli, paths: &Paths) -> Result<(PathBuf, bool)> {
+fn orrery_config_path(cli: &Cli, data: &Path) -> Result<(PathBuf, bool)> {
     match &cli.orrery_config {
         Some(path) => Ok((expand_home(path)?, true)),
-        None => Ok((paths.config_file.with_file_name("orrery.toml"), false)),
+        None => Ok((data.join("config/orrery.toml"), false)),
     }
 }
 
@@ -289,7 +286,6 @@ fn setup_command(cli: &Cli, args: &SetupArgs) -> ExitCode {
         },
         force: args.force || args.migrate,
         data_path: cli.data_path.clone(),
-        config_file: cli.config_file.clone(),
         orrery_config: cli.orrery_config.clone(),
         sudo_user: std::env::var("SUDO_USER").ok(),
         is_root: euid.is_root(),
@@ -391,7 +387,7 @@ fn main() -> ExitCode {
         Some(path) => expand_home(path),
         None => Ok(paths.data.join("comms/moonraker.sock")),
     };
-    let toml = match orrery_config_path(&cli, &paths) {
+    let toml = match orrery_config_path(&cli, &paths.data) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("orrery can't start: {e:#}");
@@ -510,7 +506,7 @@ fn self_update_command(cli: &Cli, socket: &Path, rollback: bool, tag: Option<&st
     command.arg("--");
     // orrery's own options, for the preflight, which runs in another folder.
     let cwd = std::env::current_dir().unwrap_or_default();
-    for (flag, path) in [("-d", &cli.data_path), ("-c", &cli.config_file), ("--orrery-config", &cli.orrery_config)] {
+    for (flag, path) in [("-d", &cli.data_path), ("--config", &cli.orrery_config)] {
         if let Some(path) = path {
             let path = expand_home(path).unwrap_or_else(|_| path.clone());
             command.arg(flag).arg(cwd.join(path));
