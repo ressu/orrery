@@ -226,9 +226,6 @@ async fn update_loop(app: Arc<App>) {
                 app.notify("cpu_throttled", vec![ts]);
             }
         }
-        if sequence.is_multiple_of(crate::machine::NETWORK_UPDATE_SEQUENCE) && sequence > 0 {
-            crate::machine::update_network(&app).await;
-        }
         last_update = now;
         last_proc = proc_time;
         sequence += 1;

@@ -33,6 +33,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Fixed
 
+- Orrery reads the network interfaces only when a client asks for them and they're more than
+  10 seconds old, instead of running `ip` every 10 seconds. That was about a tenth of an idle
+  Orrery's CPU.
+
 - Orrery's agents get only the notifications they use, so an idle agent no longer wakes every
   second. Each used about 150 seconds of CPU a day doing nothing; now the Spoolman agent and the
   update manager use about 10, and the GPIO agent none.

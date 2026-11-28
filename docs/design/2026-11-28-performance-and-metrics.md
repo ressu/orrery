@@ -132,7 +132,29 @@ printer = true   # false: only Orrery's own numbers
    two minutes: `orrery-spoolman` 8.1 ms of CPU a minute (was 130), `orrery-updater` 7.1 (was
    113), `orrery-gpio` 0 (was 98), with 50, 4, and 0 wakeups a minute. Orrery's own CPU didn't
    change.
-4. Orrery's idle CPU (2): profile, then decide.
+4. Orrery's idle CPU (2): profile, then decide. **Profiled (2026-11-28),** bluev2, idle, 4
+   frontends through the local proxy, 676 ms of CPU a minute, `perf record --call-graph dwarf`
+   for two minutes on the `profiling` build:
+
+   | Share | What | Avoidable |
+   |---|---|---|
+   | 25% | `sendto` to frontends. Over loopback TCP the kernel runs the receiving side in the sender's call | No: the messages Moonraker sends |
+   | 15% | Klipper's status updates: merging, cloning, and serializing for each subscriber | Partly: less cloning |
+   | 12% | `ip -json -det address` every 10 s: the program, and the fork, exec, and exit | Yes: done, below |
+   | 6% | The once-a-second `proc_stats` sample | No: Moonraker's `notify_proc_stat_update` |
+   | 4% | Each Klipper status event wakes about 6 tasks that ignore it | Yes |
+   | 6% | Tokio's scheduler: futex and epoll | A little |
+   | 10% | musl's malloc and free, inside the rows above | Only with another allocator, which costs memory |
+
+   **Network interfaces on demand (done):** `machine.system_info` and the webcam address check
+   read them again when they're older than 10 seconds, so no answer is staler than Moonraker's,
+   and an idle Orrery runs no `ip`. Moonraker reads them every 10 seconds for zeroconf, which
+   Orrery doesn't have. A clean before and after needs a quiet printer; the metrics show it over
+   a day.
+
+   **Found while measuring:** a client asked for 1022 history jobs one by one, with
+   `server.history.job`, in about five minutes. They took 27 ms each on average, waiting
+   included. Worth a look with the listing (3).
 5. Listing (3): profile, benchmark, fix; then paging.
 6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.
 

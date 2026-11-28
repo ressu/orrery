@@ -17,8 +17,10 @@ use crate::services::Services;
 const PROVIDERS: &[&str] = &["none", "systemd_cli", "systemd_dbus", "supervisord_cli"];
 const SD_CID_PATH: &str = "/sys/block/mmcblk0/device/cid";
 const SD_CSD_PATH: &str = "/sys/block/mmcblk0/device/csd";
-/// Network interfaces are read on every tenth process stats update.
-pub const NETWORK_UPDATE_SEQUENCE: u64 = 10;
+/// How old the network interfaces may be when a client asks for them. Moonraker reads them every
+/// 10 seconds; orrery reads them only when someone asks and they're older than this, since
+/// running `ip` is about a tenth of an idle orrery's CPU.
+const NETWORK_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10);
 /// The `systemd` virtualization ids that are containers.
 const CONTAINER_TYPES: &[&str] =
     &["openvz", "lxc", "lxc-libvirt", "systemd-nspawn", "docker", "podman", "rkt", "wsl", "proot", "pouch"];
@@ -27,6 +29,9 @@ pub struct Machine {
     provider: String,
     inside_container: bool,
     system_info: Mutex<Map<String, Value>>,
+    /// When the network interfaces were last read; held while they're read again, so callers
+    /// that come at once share one read.
+    network_read: tokio::sync::Mutex<Option<std::time::Instant>>,
     pub services: Services,
 }
 
@@ -51,7 +56,13 @@ impl Machine {
             bail!("[machine] shutdown_action: {shutdown_action} isn't a valid choice. It must be halt or poweroff.");
         }
         let services = Services::new(&provider, shutdown_action, paths, config);
-        Ok(Self { provider, inside_container, system_info: Mutex::new(info), services })
+        Ok(Self {
+            provider,
+            inside_container,
+            system_info: Mutex::new(info),
+            network_read: tokio::sync::Mutex::new(None),
+            services,
+        })
     }
 
     /// The kind of container orrery runs in, such as `docker`, or `None` outside one.
@@ -84,11 +95,12 @@ pub fn start(app: &Arc<App>) {
             let virt = check_virt_status(&app.machine.provider).await;
             app.machine.info().insert("virtualization".into(), virt);
         }
-        update_network(&app).await;
+        fresh_network(&app).await;
     });
 }
 
 async fn system_info(app: Arc<App>) -> ApiResult {
+    fresh_network(&app).await;
     let mut info = app.machine.info().clone();
     let (names, states) = app.machine.services.system_info();
     info.insert("available_services".into(), names);
@@ -377,7 +389,17 @@ pub fn public_ip() -> Option<std::net::IpAddr> {
     })
 }
 
-/// Every address of this host's network interfaces.
+/// Reads the network interfaces again if they're older than [`NETWORK_MAX_AGE`].
+pub async fn fresh_network(app: &Arc<App>) {
+    let mut read = app.machine.network_read.lock().await;
+    if read.is_some_and(|at| at.elapsed() < NETWORK_MAX_AGE) {
+        return;
+    }
+    update_network(app).await;
+    *read = Some(std::time::Instant::now());
+}
+
+/// Every address of this host's network interfaces, as last read; call [`fresh_network`] first.
 pub fn local_ips(app: &App) -> Vec<String> {
     let info = app.machine.info();
     info["network"]
@@ -390,7 +412,7 @@ pub fn local_ips(app: &App) -> Vec<String> {
 }
 
 /// Moonraker's `_parse_network_interfaces`: reads `ip -json -det address`.
-pub async fn update_network(app: &Arc<App>) {
+async fn update_network(app: &Arc<App>) {
     let output = tokio::process::Command::new("ip").args(["-json", "-det", "address"]).output().await;
     let interfaces: Vec<Value> = match output {
         Ok(out) if out.status.success() => match serde_json::from_slice(&out.stdout) {

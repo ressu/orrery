@@ -455,6 +455,9 @@ async fn convert_local(app: &Arc<App>, url: &str) -> String {
         Err(_) => host.parse().ok(),
     };
     let Some(ip) = resolved else { return url.to_owned() };
+    if !ip.is_loopback() {
+        crate::machine::fresh_network(app).await;
+    }
     if ip.is_loopback() || !crate::machine::local_ips(app).contains(&ip.to_string()) {
         return url.to_owned();
     }
