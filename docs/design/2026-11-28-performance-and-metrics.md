@@ -176,9 +176,23 @@ printer = true   # false: only Orrery's own numbers
 
    **First fix (done):** the folder is resolved once and only symlinks one by one, each file's
    metadata is read once, and nothing is copied. Extended listings take 0.33 s, plain ones
-   0.06 s. Left: the stored metadata is already JSON text, so it could go into the answer
-   as it is, without parsing and serializing it again. That changes how answers are built,
-   so it waits for the benchmark.
+   0.06 s.
+
+   **The benchmark (done):** `just bench-listing` builds a folder of 750 empty files with
+   stored metadata shaped like bluev2's (888 KB, against bluev2's 897 KB), and times the
+   listing and the answer's text apart, for musl as the release builds are. `just
+   bench-listing-on <host>` runs the same on a printer: on bluev2 it gave 330 ms, as the
+   real listing did. A musl build on a desktop is about ten times faster, in the same
+   proportions.
+
+   **Second fix (done):** answers were copied whole before being written out, because
+   `json!({"result": result})` copies `result`. Moving the result in instead halved the
+   answer's half on bluev2: 151 ms to 73 ms. The listing now takes 0.25 s there.
+
+   **Left:** 179 ms of the 251 is the listing itself, mostly parsing each file's stored
+   metadata into JSON values that are written out again at once. The stored metadata is
+   already JSON text, so it could go into the answer as it is. That needs a handler to be
+   able to answer with text, not only a value, over HTTP and the websocket.
 6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.
 
 ## Decisions

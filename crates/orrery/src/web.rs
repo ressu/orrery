@@ -415,7 +415,15 @@ async fn http_request(
 
 /// The body of a successful HTTP answer: `{"result": ...}`.
 pub(crate) fn result_body(result: Value) -> String {
-    json!({"result": result}).to_string()
+    wrap_result(result).to_string()
+}
+
+/// `{"result": result}`, with `result` moved in: `json!` would copy it, and a listing's answer
+/// can be a megabyte of values.
+pub(crate) fn wrap_result(result: Value) -> Value {
+    let mut body = Map::new();
+    body.insert("result".into(), result);
+    Value::Object(body)
 }
 
 /// Query args as strings, with Moonraker's `name:type` hints (`int`, `float`, `bool`, `json`).

@@ -636,7 +636,14 @@ impl App {
             return None;
         }
         Some(match result {
-            Ok(v) => json!({"jsonrpc": "2.0", "result": v, "id": id}),
+            Ok(v) => {
+                // Built from `v` itself: `json!` would copy it.
+                let mut reply = Map::new();
+                reply.insert("jsonrpc".into(), json!("2.0"));
+                reply.insert("result".into(), v);
+                reply.insert("id".into(), id);
+                Value::Object(reply)
+            }
             Err(e) => {
                 // A refusal is logged by log_refusal, once per client and reason, with the client
                 // named, and a failed login by the login. Logging each one here too would fill the
