@@ -114,3 +114,7 @@ disconnect-printer host:
 # Run orrery on a printer as a temporary systemd unit, orrery-test: start, stop, status, or log.
 printer-test command host *args:
     scripts/printer-test.sh {{command}} {{host}} {{args}}
+
+# Measure the CPU time, wakeups, and memory of Orrery and its agents on a printer.
+idle-cost host seconds="60":
+    scripts/idle-cost.sh {{host}} {{seconds}}

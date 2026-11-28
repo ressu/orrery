@@ -40,3 +40,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [profile.release]
 strip = true
 lto = "thin"
+
+# The release build with symbols and line tables, for perf on a printer.
+[profile.profiling]
+inherits = "release"
+strip = false
+debug = "line-tables-only"

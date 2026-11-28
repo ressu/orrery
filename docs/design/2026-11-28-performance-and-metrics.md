@@ -1,0 +1,142 @@
+# Performance and metrics
+
+**Status (2026-11-28):** decided with the user (see [Decisions](#decisions)). The metrics
+endpoint is being built.
+
+The notes record several costs that are worth fixing, but most numbers are one-off
+measurements. This note collects them, says what to measure for each, and proposes a Prometheus
+endpoint so the printers report the same numbers all the time, before and after each fix.
+
+## Known costs
+
+| # | Cost | Measured | Where it was noted |
+|---|---|---|---|
+| 1 | Each idle agent uses about 150 s of CPU a day | 2026-11-28, both printers: 97 to 131 ms of CPU and 79 to 170 wakeups a minute for `orrery-spoolman`, `orrery-updater`, and `orrery-gpio` | `2026-11-23-buttons-and-actions.md` |
+| 2 | An idle Orrery uses about 1.2% of a core | 2026-11-28: 704 ms (pink-0) and 770 ms (bluev2) of CPU a minute, 27 to 38 wakeups a second. Moonraker idles at about 1% | `2026-11-15-plugin-interface.md`, `2026-11-23-buttons-and-actions.md` |
+| 3 | `server.files.get_directory` costs about 0.6 ms of CPU per file | bluev2, 752 files: extended 0.57 s (532 ms CPU), plain 0.14 to 0.18 s, with `file_info` 0.9 s | memory `fluidd-jobs-list-lag` |
+| 4 | An upload with metadata takes 0.4 to 0.9 s and about 9 MB for under a second | 2026-11-22, synthetic worst-case thumbnails | `2026-11-15-plugin-interface.md` |
+| 5 | Memory over a long run or a print is unknown | Orrery 15.4 MB and `orrery-spoolman` 4.9 MB after a restart; the agent was once 8.9 MB. 2026-11-28: Orrery 13 to 17 MB after 10 hours | `2026-11-01-orrery-plan.md`, "Open work" 1 |
+| 6 | redb on an SD card is unmeasured | The spike measured NVMe only | `2026-11-01-datastore-spike.md` |
+
+The 2026-11-28 numbers come from `scripts/idle-cost.sh`, which reads each process's
+`/proc/<pid>/task/*/schedstat` twice, a minute apart.
+
+### What each needs
+
+1. **Agents' wakeups.** `App::notify` (`crates/orrery/src/server.rs`) sends every
+   notification to every client, agents too, so the once-a-second `notify_proc_stat_update`
+   wakes each agent, which parses and drops it. That is about 2 ms of CPU each time. The likely
+   fix: agents get only the notifications they ask for. Agents are Orrery's own, so this changes
+   nothing for Moonraker's clients. Check: `idle-cost.sh` before and after; the goal is an idle
+   agent that doesn't wake.
+2. **Orrery's idle CPU.** The suspects are the once-a-second `proc_stats` sample (it reads
+   several `/proc` and `/sys` files), Klipper's status updates, and the multi-threaded tokio
+   runtime's wakeups. Check: `perf record` on bluev2 with the `profiling` build (below), idle,
+   for a few minutes. No goal yet: first see where it goes.
+3. **Listing.** Profile one extended listing of bluev2's 752 files with `perf`, then make a
+   benchmark that builds a database with as many files, so changes can be tried without the
+   printer. This comes before paging (memory `file-list-paging-backlog`), which needs
+   sorting by metadata and history and would make the same work slower.
+4. **Uploads.** Metrics give the time of each metadata read; nothing to do unless they show a
+   problem.
+5. **Memory.** Metrics record it all the time, so a print and a week of idling answer it.
+6. **redb.** Metrics record each commit's time on the printers' real cards.
+
+### Profiling builds
+
+The release build is stripped (`[profile.release] strip = true`), so `perf` shows no function
+names. A `profiling` profile inherits `release`, keeps symbols, and adds line tables:
+
+```sh
+cargo build --profile profiling --target aarch64-unknown-linux-musl -p orrery
+```
+
+It runs on a printer as a development build, through `orrery-test`.
+
+## Metrics
+
+Orrery answers `GET /metrics` with the Prometheus text format. Prometheus pulls it, so a
+printer that nobody scrapes pays only for counting.
+
+### What it reports
+
+- **Processes:** for Orrery and each agent it started, CPU seconds, resident and private memory,
+  threads, and voluntary and involuntary context switches, read from `/proc` when the scrape
+  comes. The label `process` is `orrery`, `klippy`, or the agent's name, such as
+  `spoolman`.
+- **Requests:** a count for each endpoint, transport, and status, and a duration histogram for
+  each endpoint and transport. The endpoint label is the registered path, such as
+  `/server/files/directory`, which `server.files.get_directory` calls too; a path that isn't registered is `other`, so a client can't make
+  new labels.
+- **Connections:** clients connected, frontends and agents apart; notifications sent, by name,
+  with the messages and bytes they took, frontends and agents apart.
+- **Klipper:** its state, and its process's CPU and memory, as for an agent. Orrery finds its
+  process id from the socket's peer.
+- **Files and the database:** the time of each metadata read, and of each redb commit.
+- **The printer,** unless `printer = false`: each sensor's temperature, target, and power or
+  speed; the print's state, durations, filament used, and progress. They come from Orrery's own
+  subscription to Klipper, read when the scrape comes.
+
+The host's CPU, memory, temperatures, disks, and network are out of scope: Orrery isn't general
+monitoring software (user, 2026-11-28), and `node_exporter` does that.
+
+### What it costs
+
+Counting is one or two atomic adds per request or notification. A histogram is a dozen
+counters, made the first time its endpoint is called, so about a hundred endpoints cost tens of
+KB. The text format is simple, so Orrery writes it itself, without a crate. A scrape reads
+`/proc` for each process and writes a few hundred lines; `/metrics` reports its own time like
+any other request, so the cost is measured, not guessed. Each change checks the binary size and
+idle numbers with `idle-cost.sh`.
+
+### Access
+
+`/metrics` needs `viewer`, as `machine.proc_stats` does. Prometheus can send a key in
+`X-Api-Key` with `http_headers` in its scrape config (Prometheus 2.55 and later), so Orrery
+needs no new way to authenticate:
+
+```yaml
+scrape_configs:
+  - job_name: orrery
+    scheme: https
+    static_configs:
+      - targets: [bluev2.home.ressukka.net, pink-0.home.ressukka.net]
+    http_headers:
+      X-Api-Key:
+        files: [/etc/prometheus/orrery.key]
+```
+
+A Prometheus host on a network that has `viewer` needs no key. `Authorization: Bearer <key>`
+is the more standard way, and may come later, with its own look in the authorization note.
+
+### Config
+
+```toml
+[metrics]
+enabled = true   # false: no /metrics, and requests aren't counted
+printer = true   # false: only Orrery's own numbers
+```
+
+## Order
+
+1. A `profiling` build profile and `scripts/idle-cost.sh`. (Done with this note.)
+2. The metrics endpoint (built: `crates/orrery/src/metrics.rs`, `docs/configuration/metrics.md`),
+   released, and scraped from both printers, so the fixes below have a
+   baseline.
+3. Agents' wakeups (1): the clearest cost, with a likely fix.
+4. Orrery's idle CPU (2): profile, then decide.
+5. Listing (3): profile, benchmark, fix; then paging.
+6. Uploads, memory, and redb (4 to 6) from the metrics, once they have a week of data.
+
+## Decisions
+
+User, 2026-11-28:
+
+- **`/metrics` is on by default,** with `[metrics] enabled = false` to turn it off.
+- **Design for Prometheus 2.55 or later:** the key goes in `X-Api-Key` with `http_headers`.
+  Bearer keys are postponed.
+- **No host numbers.** The printers don't run `node_exporter` yet, but Orrery's metrics are
+  about Orrery and Klipper only.
+- **The printer's basic data is reported,** with an option to leave it out.
+- **The goal for idle CPU is Moonraker's or lower,** without clever tricks such as sleeping
+  longer: just no cycles spent on work nobody needs.
