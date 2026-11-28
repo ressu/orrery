@@ -412,3 +412,16 @@ checks is described there only.
     `enable_auto_refresh` is on, and then only between midnight and 5 am.
 - **Why:** docs/design/2026-11-22-update-manager.md, "Differences from Moonraker".
 - **Cases:** `update/agent` (orrery only); the refusals while printing are covered there.
+
+### no-zeroconf: Orrery doesn't announce itself on the local network
+
+- **Area:** API
+- **Moonraker:** with a `[zeroconf]` section, announces itself over mDNS as `_moonraker._tcp`,
+  under `mdns_hostname` (the host name by default), so apps on the network can find the printer
+  without its address. With `enable_ssdp: True` it also answers UPnP/SSDP searches, and serves
+  the device description at `/server/zeroconf/ssdp`.
+- **orrery:** has no zeroconf, and ignores the section. Clients must be given the printer's
+  address or name.
+- **Why:** not built yet. Users who don't run their own DNS want it (user, 2026-11-28), so it's
+  planned, with a design note first.
+- **Cases:** none.
