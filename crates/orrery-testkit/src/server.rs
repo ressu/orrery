@@ -85,7 +85,7 @@ impl ServerProcess {
 
     async fn wait_listening(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
-        let client = reqwest::Client::new();
+        let client = crate::http_client();
         loop {
             if let Some(status) = self.child.try_wait()? {
                 bail!("{} exited during startup ({status})", self.name);

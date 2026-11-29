@@ -155,6 +155,14 @@ fn check_pattern(pattern: &str, actual: Option<&Value>, path: &str, out: &mut Ve
     out.push(format!("{path}: unknown pattern ${pattern} (write $$ for a literal $)"));
 }
 
+/// Panics unless `actual` matches `expected` as [`mismatches`] compares them, and names each
+/// difference.
+#[track_caller]
+pub fn assert_includes(actual: &Value, expected: Value) {
+    let problems = mismatches(&expected, actual);
+    assert!(problems.is_empty(), "{}\nin {actual:#}", problems.join("\n"));
+}
+
 /// A compact rendering of a value for error messages.
 pub fn short(v: &Value) -> String {
     let s = v.to_string();

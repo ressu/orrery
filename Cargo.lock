@@ -1579,6 +1579,8 @@ dependencies = [
  "orrery-proto",
  "regex",
  "reqwest",
+ "rustls",
+ "rustls-rustcrypto",
  "serde",
  "serde_json",
  "tempfile",

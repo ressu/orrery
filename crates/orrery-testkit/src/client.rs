@@ -141,6 +141,16 @@ impl RpcClient {
         }
     }
 
+    /// Calls `method` and returns its result. Panics if the call fails or returns an error: for
+    /// tests that expect it to succeed.
+    pub async fn call_ok(&self, method: &str, params: Option<Value>) -> Value {
+        match self.call(method, params).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) => panic!("{method} returned error {}: {}", e.code, e.message),
+            Err(e) => panic!("{method}: {e:#}"),
+        }
+    }
+
     /// Sends a raw text frame and returns the next message that isn't a notification or a reply
     /// to another call.
     pub async fn raw(&self, text: &str, timeout: Duration) -> Result<Value> {
@@ -250,7 +260,7 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(base: String, routes: HashMap<String, Route>) -> Self {
-        Self { base, routes, client: reqwest::Client::new() }
+        Self { base, routes, client: crate::http_client() }
     }
 
     /// Resolves a method to its HTTP verb and path. Methods Klippy provides aren't in the table;

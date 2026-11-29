@@ -4,15 +4,32 @@
 //!
 //! See `docs/design/2026-11-25-conformance-and-integration-tests.md`.
 
-pub mod client;
-pub mod matcher;
-pub mod server;
-
-pub use fake_klippy;
-
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+pub mod client;
+pub mod matcher;
+pub mod orrery;
+pub mod server;
+
+pub use fake_klippy;
+pub use matcher::assert_includes;
+pub use orrery::Orrery;
+
+/// An HTTP client for talking to a server under test.
+///
+/// A test talks plain HTTP, but when Cargo builds a whole workspace at once, reqwest gets the
+/// agents' `rustls-no-provider` feature, and building a client panics until a TLS crypto
+/// provider is installed. So the first call installs the pure-Rust one the agents use.
+pub fn http_client() -> reqwest::Client {
+    static PROVIDER: std::sync::Once = std::sync::Once::new();
+    PROVIDER.call_once(|| {
+        // Err means another provider is installed already, which is as good.
+        let _ = rustls::crypto::CryptoProvider::install_default(rustls_rustcrypto::provider());
+    });
+    reqwest::Client::new()
+}
 
 /// Writes an executable file, such as a script that a test then runs, with permissions `mode`.
 ///

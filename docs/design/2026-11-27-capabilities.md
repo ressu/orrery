@@ -1,7 +1,7 @@
 # Capabilities
 
 **Status (2026-11-27):** decided with the user, and built: `crates/orrery/src/capabilities.rs`,
-with the case `conformance/cases/server/capabilities.yaml`. The reference for clients is
+with the tests in `crates/orrery/tests/server.rs`. The reference for clients is
 `docs/capabilities.md`. No client uses it yet.
 
 Clients find out what the server can do by comparing `moonraker_version` with the version that
