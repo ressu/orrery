@@ -170,6 +170,35 @@ impl Running {
         self.klippy.as_ref().expect("the test starts Orrery with a fake Klippy")
     }
 
+    /// Uploads `content` as `name` to `/server/files/upload`, with the form fields `form`, such
+    /// as `{"path": "a b"}`.
+    pub async fn upload(&self, name: &str, content: &[u8], form: Value) -> crate::client::Outcome {
+        let Value::Object(form) = form else { panic!("the form is an object") };
+        self.http().upload("/server/files/upload", name, content.to_vec(), &form).await.expect("uploading")
+    }
+
+    /// Downloads `path` from `/server/files/`, such as `gcodes/cube.gcode?content=original`.
+    pub async fn download(&self, path: &str) -> crate::client::Download {
+        self.http().download(path, &[]).await.expect("downloading")
+    }
+
+    /// Waits up to `within` until the fake Klippy has received a request matching `expected`,
+    /// such as `{"method": "gcode/script", "params": {"script": "G28"}}`.
+    pub async fn expect_klippy_request(&self, expected: Value, within: Duration) {
+        let deadline = Instant::now() + within;
+        loop {
+            let requests = self.klippy().requests();
+            if requests.iter().any(|r| crate::matcher::mismatches(&expected, r).is_empty()) {
+                return;
+            }
+            if Instant::now() > deadline {
+                let methods: Vec<&str> = requests.iter().map(|r| r["method"].as_str().unwrap_or("?")).collect();
+                panic!("Klippy never got {} (got: {})", crate::matcher::short(&expected), methods.join(", "));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     async fn wait_klippy_ready(&self) {
         let ws = self.ws().await;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -205,6 +234,12 @@ impl Drop for Running {
 /// The repository, for the fixtures the conformance suite and these tests share.
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// A file from `conformance/fixtures/files`, such as `cura_cube.ufp`.
+pub fn fixture(name: &str) -> Vec<u8> {
+    let path = repo_root().join("conformance/fixtures/files").join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
 }
 
 /// Moonraker's HTTP routes, by method name.

@@ -193,6 +193,40 @@ impl RpcClient {
         }
     }
 
+    /// Waits up to `within` for a `method` notification whose params match `matches`, as
+    /// [`wait_notification`](Self::wait_notification) does, and returns it. Panics if none
+    /// comes, naming the ones that did.
+    pub async fn expect_notification(&self, method: &str, matches: Value, within: Duration) -> Received {
+        let found = self
+            .wait_notification(within, |r| {
+                r.method == method && crate::matcher::mismatches(&matches, &r.params).is_empty()
+            })
+            .await;
+        found.unwrap_or_else(|| {
+            let seen: Vec<String> = self
+                .notifications()
+                .iter()
+                .filter(|r| r.method == method)
+                .map(|r| crate::matcher::short(&r.params))
+                .collect();
+            let seen = if seen.is_empty() { "none".to_owned() } else { seen.join(", ") };
+            panic!("no {method} matching {} within {within:?} (got {seen})", crate::matcher::short(&matches))
+        })
+    }
+
+    /// Panics if a `method` notification whose params match `matches` (any, when `null`) comes
+    /// within `within`.
+    pub async fn expect_no_notification(&self, method: &str, matches: Value, within: Duration) {
+        let found = self
+            .wait_notification(within, |r| {
+                r.method == method && (matches.is_null() || crate::matcher::mismatches(&matches, &r.params).is_empty())
+            })
+            .await;
+        if let Some(r) = found {
+            panic!("unexpected {method}: {}", crate::matcher::short(&r.params));
+        }
+    }
+
     /// Answers calls from the server with these replies, by method name.
     pub fn set_replies(&self, replies: Map<String, Value>) {
         self.inbox.lock().unwrap().replies = Some(replies);
@@ -469,6 +503,14 @@ pub enum Client {
 }
 
 impl Client {
+    /// The websocket or unix socket connection. Panics over HTTP, which has no notifications.
+    pub fn rpc(&self) -> &RpcClient {
+        match self {
+            Self::Ws(c) | Self::Unix(c) => c,
+            Self::Http(_) => panic!("HTTP has no notifications"),
+        }
+    }
+
     pub fn transport(&self) -> Transport {
         match self {
             Self::Ws(_) => Transport::Ws,
@@ -485,6 +527,27 @@ impl Client {
             Self::Http(c) => c.call(method, params.as_ref()).await,
         };
         outcome.unwrap_or_else(|e| panic!("{method} over {:?}: {e:#}", self.transport()))
+    }
+
+    /// Calls `method` until its result matches `expected`, for up to `within`, and returns the
+    /// result. For what the server does in the background, such as reading a file's metadata.
+    /// Panics with the last differences if it never matches.
+    pub async fn call_until(&self, method: &str, params: Value, expected: Value, within: Duration) -> Value {
+        let deadline = Instant::now() + within;
+        loop {
+            let outcome = self.call(method, params.clone()).await;
+            let problems = match &outcome {
+                Ok(result) => crate::matcher::mismatches(&expected, result),
+                Err(e) => vec![format!("error {}: {}", e.code, e.message)],
+            };
+            match outcome {
+                Ok(result) if problems.is_empty() => return result,
+                _ if Instant::now() > deadline => {
+                    panic!("{method} didn't match within {within:?}:\n{}", problems.join("\n"))
+                }
+                _ => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
     }
 
     /// Calls `method` and returns its result. Panics if it returns an error.

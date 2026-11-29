@@ -3,8 +3,8 @@
 **Status (2026-11-27):** decided with the user, and built for readers: the UFP reader inside
 Orrery, programs as readers, the placing routine, the gcode cache, the name mapping, `content`
 on downloads, and work folders in the data folder (`crates/orrery/src/files/readers.rs`,
-`place.rs`, `work.rs`, `map_printed_names` in `crates/orrery/src/klippy.rs`, and the case
-`files/ufp`). Sliced 3MF files are built too, as the user's way to try it on a printer, without Cura
+`place.rs`, `work.rs`, `map_printed_names` in `crates/orrery/src/klippy.rs`, and the tests in
+`crates/orrery/tests/files.rs`). Sliced 3MF files are built too, as the user's way to try it on a printer, without Cura
 (user, 2026-11-27); the 3MF layout is OrcaSlicer's (`src/libslic3r/Format/bbs_3mf.cpp`).
 Binary gcode is built (user, 2026-11-27): the reader writes the text libbgcode's
 `from_binary_to_ascii` writes, at the commit PrusaSlicer 2.9 builds with, so the gcode reader
@@ -227,7 +227,7 @@ a byte offset, so it needs the bytes Klipper prints: the cached gcode, after any
   it. Fluidd's Download button is a link with `download="cube.ufp"`
   (`fluidd/src/util/download-url.ts`), and the header's name wins over the link's, as the HTML
   spec says. `content=original` is named `cube.ufp`. `files/upload_download` checks the name
-  on both servers, and `files/ufp` on Orrery.
+  on both servers, and `crates/orrery/tests/files.rs` on Orrery.
 
 ### Thumbnails, later
 

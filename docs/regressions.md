@@ -148,7 +148,8 @@ checks is described there only.
   - `file_system_observer: none` turns the watcher off, as in Moonraker.
 - **Why:** clients need to know what's in the folders, not each step that got there. Fewer
   wakeups matter on a printer's small computer.
-- **Cases:** `files/watch` (both servers), `files/watch_orrery` (orrery only).
+- **Cases:** `files/watch` (both servers). Orrery's own tests, in `crates/orrery/tests/files.rs`,
+  check what the watcher leaves out.
 
 ### partial-metadata: some slicers get only basic metadata
 
@@ -179,7 +180,8 @@ checks is described there only.
   A macro that prints a file by name, not through orrery, is rare enough to leave (user,
   2026-11-27).
   See docs/design/2026-11-27-file-tools.md.
-- **Cases:** `files/ufp` (orrery only).
+- **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/tests/files.rs`, check
+  UFP files.
 
 ### log-file: orrery's log is `orrery.log`
 
