@@ -1,0 +1,261 @@
+//! The update manager agent: Orrery starts orrery-updater, which answers Moonraker's update
+//! methods (docs/configuration/update-manager.md).
+
+use std::time::Duration;
+
+use orrery_testkit::client::Outcome;
+use orrery_testkit::orrery::orrery_bin;
+use orrery_testkit::{Orrery, Transport, assert_error, assert_includes};
+use serde_json::{Value, json};
+
+/// How long a notification may take.
+const WAIT: Duration = Duration::from_secs(3);
+
+const NO_REPO: &str = "Update aborted, repo not valid: No git repo detected at configured path";
+
+/// Panics unless `outcome` is the error `code` with a message that matches the regular
+/// expression `pattern`.
+#[track_caller]
+fn assert_error_like(outcome: &Outcome, code: i64, pattern: &str) {
+    assert_error(outcome, code, None);
+    assert_includes(&json!(outcome.as_ref().unwrap_err().message), json!(format!("$regex:{pattern}")));
+}
+
+fn object(value: Value) -> serde_json::Map<String, Value> {
+    let Value::Object(map) = value else { panic!("{value} isn't an object") };
+    map
+}
+
+/// Orrery starts orrery-updater from its own folder. The git entry points at a folder that isn't
+/// a repo, so no network is needed; the git refresh itself is in orrery-updater's unit tests.
+/// The fake Klippy reports /opt/klipper, which isn't a repo either, for Klipper's entry.
+#[tokio::test]
+async fn orrery_starts_the_update_manager_agent_which_answers_moonrakers_update_methods() {
+    let updater = orrery_bin().with_file_name("orrery-updater");
+    assert!(updater.exists(), "{} not found; run `cargo build -p orrery-updater`", updater.display());
+    let orrery = Orrery::new()
+        .moonraker_conf(
+            r#"
+[update_manager]
+refresh_interval: 24
+# The system entry would ask this machine's PackageKit for updates.
+enable_system_updates: False
+
+[update_manager missing]
+type: git_repo
+path: /nonexistent/orrery-updater-case
+origin: https://example.invalid/missing.git
+
+[update_manager tool]
+type: executable
+path: /nonexistent/orrery-updater-tool
+repo: example/tool
+channel: dev
+is_system_service: False
+
+[update_manager site]
+type: web
+repo: fluidd-core/fluidd
+"#,
+        )
+        .klippy("ready")
+        .start()
+        .await;
+    let ws = orrery.client(Transport::Ws).await;
+    let call = |method: &'static str, params: Value| ws.call(method, params);
+    let no_repo_warning = json!(["No git repo detected at configured path"]);
+
+    // The agent connects after Orrery starts.
+    let status = json!({
+        "busy": false,
+        "github_rate_limit": null,
+        "version_info": {
+            "$exact": true,
+            // From printer.info, once Klippy is ready. The fake Klippy sends no app name, so it's
+            // Klipper.
+            "klipper": {
+                "name": "klipper",
+                "configured_type": "git_repo",
+                "is_valid": false,
+                "repo_detected": false,
+                "warnings": no_repo_warning,
+            },
+            "missing": {
+                "name": "missing",
+                "configured_type": "git_repo",
+                "is_valid": false,
+                "repo_detected": false,
+                "warnings": no_repo_warning,
+            },
+            // Orrery's own entry, an executable entry for Orrery's folder. A development build
+            // doesn't update itself, and the build folder has no release_info.json.
+            "orrery": {
+                "name": "orrery",
+                "configured_type": "archive",
+                "channel": "stable",
+                "is_valid": false,
+                "remote_version": "?",
+                // The test build is for this machine's target, which Orrery doesn't release for.
+                "warnings": {"$contains": [
+                    "$regex:^orrery has no releases for this computer's CPU, ",
+                    "This is a development build, so orrery doesn't update itself.",
+                ]},
+            },
+            "tool": {
+                "name": "tool",
+                "configured_type": "executable",
+                "channel": "stable",
+                "channel_invalid": true,
+                "is_valid": false,
+                "owner": "example",
+                "repo_name": "tool",
+                // Its folder is missing, and it has no install option: the update manager can't
+                // fix it.
+                "version": "?",
+                "remote_version": "?",
+                "warnings": [
+                    "Location at option 'path: /nonexistent/orrery-updater-tool' is not a directory.",
+                    "Failed to validate installation",
+                ],
+            },
+        },
+    });
+    ws.call_until("machine.update.status", json!(null), status, Duration::from_secs(10)).await;
+
+    // An entry it can't use is a warning, and the others keep working.
+    assert_includes(
+        &ws.call_ok("server.info", json!(null)).await,
+        json!({
+            "components": {"$contains": ["update_manager"]},
+            "warnings": [
+                "[update_manager tool]: Invalid value 'dev' for option 'channel'. Type 'executable' supports the following channels: ['stable', 'beta'].  Falling back to channel 'stable'",
+                "[update_manager site]: orrery doesn't update web entries yet, so this entry is left out",
+            ],
+        }),
+    );
+    assert_error(
+        &call("machine.update.refresh", json!({"name": "site"})).await,
+        400,
+        Some("No updater registered for 'site'"),
+    );
+    assert_error(&call("machine.update.klipper", json!(null)).await, 400, Some(NO_REPO));
+    let response = |application: &str, complete: bool, message: String| json!([{"application": application, "complete": complete, "message": message}]);
+    ws.rpc()
+        .expect_notification(
+            "notify_update_response",
+            response("klipper", true, format!("Error updating klipper: {NO_REPO}")),
+            WAIT,
+        )
+        .await;
+    assert_error(&call("machine.update.moonraker", json!(null)).await, 400, Some("orrery doesn't update Moonraker."));
+
+    // Updates, recovers, and rollbacks, with Moonraker's messages.
+    assert_error(
+        &call("machine.update.client", json!({"name": "site"})).await,
+        -32601,
+        Some("Updater site not available"),
+    );
+    assert_error(&call("machine.update.system", json!(null)).await, -32601, Some("Updater system not available"));
+    assert_error(&call("machine.update.client", json!({"name": "missing"})).await, 400, Some(NO_REPO));
+    ws.rpc()
+        .expect_notification(
+            "notify_update_response",
+            response("missing", true, format!("Error updating missing: {NO_REPO}")),
+            WAIT,
+        )
+        .await;
+    // Klipper's entry comes first, and stops the update.
+    assert_error(&call("machine.update.full", json!(null)).await, 400, Some(NO_REPO));
+    ws.rpc()
+        .expect_notification(
+            "notify_update_response",
+            response("full", false, "Preparing full software update...".into()),
+            WAIT,
+        )
+        .await;
+    ws.rpc()
+        .expect_notification(
+            "notify_update_response",
+            response("full", true, format!("Error updating klipper: {NO_REPO}")),
+            WAIT,
+        )
+        .await;
+    // The folder above the repo isn't there either, so the clone fails.
+    assert_error_like(
+        &call("machine.update.recover", json!({"name": "missing", "hard": true})).await,
+        500,
+        "^Git Clone Error: ",
+    );
+    ws.rpc()
+        .expect_notification(
+            "notify_update_response",
+            response("recover_missing", false, "Git Repo missing: Attempting Repo Recovery...".into()),
+            WAIT,
+        )
+        .await;
+    assert_error(
+        &call("machine.update.rollback", json!({"name": "missing"})).await,
+        400,
+        Some("Incomplete rollback data stored, cannot rollback"),
+    );
+    assert_error(
+        &call("machine.update.recover", json!({"name": "tool"})).await,
+        400,
+        Some("Updater tool is not a Git Repo Type"),
+    );
+    assert_error(
+        &call("machine.update.client", json!({"name": "tool"})).await,
+        400,
+        Some("Executable tool: Invalid install detected, aborting update"),
+    );
+    assert_error(&call("machine.update.recover", json!(null)).await, 400, Some("No data for argument: name"));
+
+    // Orrery's own entry, by name: a development build doesn't update itself, or roll back. A
+    // full update skips it.
+    let development = "This is a development build, so orrery doesn't update itself.";
+    assert_error(&call("machine.update.client", json!({"name": "orrery"})).await, 400, Some(development));
+    assert_error(&call("machine.update.rollback", json!({"name": "orrery"})).await, 400, Some(development));
+    assert_error(
+        &call("machine.update.recover", json!({"name": "orrery"})).await,
+        400,
+        Some("Updater orrery is not a Git Repo Type"),
+    );
+    // The check is saved in the agent's namespace.
+    assert_includes(
+        &ws.call_ok("server.database.get_item", json!({"namespace": "update_manager", "key": "missing"})).await,
+        json!({"value": {"config_hash": "$regex:^[0-9a-f]{16}$", "status": {"is_valid": false}}}),
+    );
+
+    // No checks while a print runs.
+    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "printing"}})));
+    let busy = || ws.call("machine.update.refresh", json!(null));
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut refused = busy().await;
+    while !matches!(&refused, Err(e) if e.code == 503) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        refused = busy().await;
+    }
+    assert_error(&refused, 503, Some("Server is busy, cannot perform refresh"));
+    let printing = "Update Refused: Klippy is printing";
+    assert_error(&call("machine.update.client", json!({"name": "missing"})).await, 503, Some(printing));
+    assert_error(&call("machine.update.full", json!(null)).await, 503, Some(printing));
+    assert_error(
+        &call("machine.update.recover", json!({"name": "missing"})).await,
+        400,
+        Some("Recovery Attempt Refused: Klippy is printing"),
+    );
+    assert_error(
+        &call("machine.update.rollback", json!({"name": "missing"})).await,
+        400,
+        Some("Rollback Attempt Refused: Klippy is printing"),
+    );
+    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "standby"}})));
+    ws.call_until(
+        "machine.update.refresh",
+        json!(null),
+        json!({"busy": false, "version_info": {"missing": {"is_valid": false}}}),
+        Duration::from_secs(2),
+    )
+    .await;
+    ws.rpc().expect_notification("notify_update_refreshed", json!([{"busy": false}]), WAIT).await;
+}

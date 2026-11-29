@@ -35,10 +35,10 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-      # The cases start orrery and its update agent, so both are built first.
+      # The cases start orrery, so it's built first.
       - name: Conformance cases against orrery
         run: |
-          cargo build -p conformance -p orrery -p orrery-updater
+          cargo build -p conformance -p orrery
           cargo run -q -p conformance -- --target orrery
 
       # shellcheck is installed on the GitHub runners.

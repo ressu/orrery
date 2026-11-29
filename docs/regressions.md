@@ -359,8 +359,9 @@ checks is described there only.
     `orrery-import` doesn't bring Moonraker's over; the first check makes it again.
 - **Why:** plugins are separate programs (docs/design/2026-11-15-plugin-interface.md), and the
   update manager design note (docs/design/2026-11-22-update-manager.md) decides the scope.
-- **Cases:** `update/agent` (orrery only), and Orrery's own tests in
-  `crates/orrery/tests/agents.rs` check that `[update_manager]` turns on the agent. The agent's unit
+- **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/tests/update.rs` and
+  `crates/orrery/tests/agents.rs`, check the agent's answers and that `[update_manager]` turns it
+  on. The agent's unit
   tests check git, pip, GitHub releases, and PackageKit's message format against local stand-ins.
 
 ### update-safety: updates check more first, and restart less
@@ -417,7 +418,8 @@ checks is described there only.
     no `refresh_window` unless one is set. Moonraker checks only at startup unless
     `enable_auto_refresh` is on, and then only between midnight and 5 am.
 - **Why:** docs/design/2026-11-22-update-manager.md, "Differences from Moonraker".
-- **Cases:** `update/agent` (orrery only); the refusals while printing are covered there.
+- **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/tests/update.rs`,
+  check the refusals while printing.
 
 ### no-zeroconf: Orrery doesn't announce itself on the local network
 

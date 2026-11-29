@@ -165,24 +165,24 @@ The runner sends API keys as headers. Logins wait for orrery's user logins (`no-
 ## Update manager
 
 The `orrery-updater` agent answers these (`update-agent` and `update-safety` in
-`docs/regressions.md`). The cases are orrery only: they check the agent's answers and
-refusals, without network access. Real updates are checked on a printer, and in the agent's
-unit tests against local git repos and a stand-in for GitHub. Those tests also cover Klipper's
-entry: Klipper or Kalico, its sections, the source from `orrery.toml`, plugin links,
-collisions, and unencrypted remotes.
+`docs/regressions.md`). No case checks them against Moonraker: Orrery's own tests, in
+`crates/orrery/tests/update.rs`, check the agent's answers and refusals, without network
+access. Real updates are checked on a printer, and in the agent's unit tests against local git
+repos and a stand-in for GitHub. Those tests also cover Klipper's entry: Klipper or Kalico, its
+sections, the source from `orrery.toml`, plugin links, collisions, and unencrypted remotes.
 
 | Method | Status | Cases |
 |---|---|---|
-| `machine.update.status`, `.refresh` | Covered | `update/agent`; also Orrery's own tests in `crates/orrery/tests/agents.rs` |
-| `machine.update.client`, `.full`, `.system` | Covered: refusals and errors (`update/agent`); updates checked by hand |
-| `machine.update.recover`, `.rollback` | Covered: refusals and errors (`update/agent`); actions checked by hand |
-| `machine.update.klipper` | Covered | `update/agent`: Klipper's entry from fake Klippy's paths; updates checked by hand |
-| `machine.update.moonraker` | Covered | `update/agent`: refused |
+| `machine.update.status`, `.refresh` | To do | Orrery's own tests in `update.rs` and `agents.rs` |
+| `machine.update.client`, `.full`, `.system` | To do | Orrery's own tests check refusals and errors; updates checked by hand |
+| `machine.update.recover`, `.rollback` | To do | Orrery's own tests check refusals and errors; actions checked by hand |
+| `machine.update.klipper` | To do | Orrery's own tests: Klipper's entry from fake Klippy's paths; updates checked by hand |
+| `machine.update.moonraker` | To do | Orrery's own tests: refused |
 
 | Notification | Status | Cases |
 |---|---|---|
-| `notify_update_response` | Covered | `update/agent` |
-| `notify_update_refreshed` | Covered | `update/agent` |
+| `notify_update_response` | To do | Orrery's own tests |
+| `notify_update_refreshed` | To do | Orrery's own tests |
 
 ## Spoolman
 

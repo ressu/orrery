@@ -104,8 +104,8 @@ of `update/agent` may become unit tests of the updater.
 
 1. **`orrery-testkit`:** the code moves out of the conformance crate, which then uses it. The
    conformance cases run as before. *Done.*
-2. **One change for each area,** `server`, `auth`, `files`, `actions`, `agents` (*done*), and
-   `update`: the tests are added and the YAML cases removed in the same change, with
+2. **One change for each area,** `server`, `auth`, `files`, `actions`, `agents`, and `update`
+   (*all done*): the tests are added and the YAML cases removed in the same change, with
    `conformance/coverage.md` and `docs/regressions.md` pointing at the tests.
 3. **The runner drops `targets`** and what only Orrery-only cases used, such as `via` on agent
    steps. `conformance/README.md` says that a case runs against Moonraker.
