@@ -25,6 +25,8 @@ steps:
     as_agent: true
     params: {warnings: "second"}
     expect_error: {code: 400, message: warnings must be a list of strings}
+  # Orrery notices the closed connection a moment later.
   - agent: disconnect
   - call: server.info
+    retry_ms: 2000
     expect: {warnings: []}
