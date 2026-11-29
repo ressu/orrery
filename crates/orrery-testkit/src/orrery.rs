@@ -156,6 +156,13 @@ impl Running {
         self.klippy.as_ref().expect("the test starts Orrery with a fake Klippy")
     }
 
+    /// Changes the fake Klippy's objects, such as `{"print_stats": {"state": "printing"}}`, and
+    /// sends the change to the subscribers.
+    pub fn klippy_update(&self, patch: Value) {
+        let Value::Object(patch) = patch else { panic!("{patch} isn't an object") };
+        self.klippy().update_objects(&patch);
+    }
+
     /// Uploads `content` as `name` to `/server/files/upload`, with the form fields `form`, such
     /// as `{"path": "a b"}`.
     pub async fn upload(&self, name: &str, content: &[u8], form: Value) -> crate::client::Outcome {

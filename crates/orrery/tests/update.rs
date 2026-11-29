@@ -3,28 +3,11 @@
 
 use std::time::Duration;
 
-use orrery_testkit::client::Outcome;
 use orrery_testkit::orrery::orrery_bin;
-use orrery_testkit::{Orrery, Transport, assert_error, assert_includes};
+use orrery_testkit::{Orrery, Transport, WAIT, assert_error, assert_error_like, assert_includes, until_error};
 use serde_json::{Value, json};
 
-/// How long a notification may take.
-const WAIT: Duration = Duration::from_secs(3);
-
 const NO_REPO: &str = "Update aborted, repo not valid: No git repo detected at configured path";
-
-/// Panics unless `outcome` is the error `code` with a message that matches the regular
-/// expression `pattern`.
-#[track_caller]
-fn assert_error_like(outcome: &Outcome, code: i64, pattern: &str) {
-    assert_error(outcome, code, None);
-    assert_includes(&json!(outcome.as_ref().unwrap_err().message), json!(format!("$regex:{pattern}")));
-}
-
-fn object(value: Value) -> serde_json::Map<String, Value> {
-    let Value::Object(map) = value else { panic!("{value} isn't an object") };
-    map
-}
 
 /// Orrery starts orrery-updater from its own folder. The git entry points at a folder that isn't
 /// a repo, so no network is needed; the git refresh itself is in orrery-updater's unit tests.
@@ -227,15 +210,13 @@ repo: fluidd-core/fluidd
     );
 
     // No checks while a print runs.
-    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "printing"}})));
-    let busy = || ws.call("machine.update.refresh", json!(null));
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let mut refused = busy().await;
-    while !matches!(&refused, Err(e) if e.code == 503) && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        refused = busy().await;
-    }
-    assert_error(&refused, 503, Some("Server is busy, cannot perform refresh"));
+    orrery.klippy_update(json!({"print_stats": {"state": "printing"}}));
+    until_error(|| ws.call("machine.update.refresh", json!(null)), 503, Duration::from_secs(2)).await;
+    assert_error(
+        &ws.call("machine.update.refresh", json!(null)).await,
+        503,
+        Some("Server is busy, cannot perform refresh"),
+    );
     let printing = "Update Refused: Klippy is printing";
     assert_error(&call("machine.update.client", json!({"name": "missing"})).await, 503, Some(printing));
     assert_error(&call("machine.update.full", json!(null)).await, 503, Some(printing));
@@ -249,7 +230,7 @@ repo: fluidd-core/fluidd
         400,
         Some("Rollback Attempt Refused: Klippy is printing"),
     );
-    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "standby"}})));
+    orrery.klippy_update(json!({"print_stats": {"state": "standby"}}));
     ws.call_until(
         "machine.update.refresh",
         json!(null),

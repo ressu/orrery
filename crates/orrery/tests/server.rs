@@ -47,7 +47,7 @@ command = ["/bin/false"]
 
     let info = orrery.ws().await.call_ok("server.info", None).await;
     assert_includes(&info, expected.clone());
-    let info = orrery.http().request("GET", "/server/info", None, None, &[]).await.unwrap().unwrap();
+    let info = orrery.http().get("/server/info").send().await.unwrap();
     assert_includes(&info, expected);
 }
 
@@ -70,7 +70,7 @@ async fn without_config_edits_api_keys_list_only_the_methods_that_leave_orrery_t
 
     let info = orrery.ws().await.call_ok("server.info", None).await;
     assert_includes(&info, expected.clone());
-    let info = orrery.http().request("GET", "/server/info", None, None, &[]).await.unwrap().unwrap();
+    let info = orrery.http().get("/server/info").send().await.unwrap();
     assert_includes(&info, expected);
 }
 

@@ -632,3 +632,26 @@ pub fn assert_error(outcome: &Outcome, code: i64, message: Option<&str>) {
         }
     }
 }
+
+/// Panics unless `outcome` is the error `code` with a message that matches the regular
+/// expression `pattern`, such as `"^Invalid endpoint path"`.
+#[track_caller]
+pub fn assert_error_like(outcome: &Outcome, code: i64, pattern: &str) {
+    assert_error(outcome, code, None);
+    let message = &outcome.as_ref().unwrap_err().message;
+    crate::matcher::assert_includes(&json!(message), json!(format!("$regex:{pattern}")));
+}
+
+/// Calls `call` until it returns the error `code`, for up to `within`, then checks that it did.
+/// For what the server does a moment later, such as noticing that an agent disconnected.
+pub async fn until_error<F: Future<Output = Outcome>>(call: impl Fn() -> F, code: i64, within: Duration) {
+    let deadline = Instant::now() + within;
+    loop {
+        let outcome = call().await;
+        if matches!(&outcome, Err(e) if e.code == code) || Instant::now() > deadline {
+            assert_error(&outcome, code, None);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

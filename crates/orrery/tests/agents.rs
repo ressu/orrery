@@ -1,43 +1,17 @@
 //! Agents: programs that connect to Orrery and add to its API, started by Orrery or not
 //! (docs/configuration/agents.md).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use orrery_testkit::client::Outcome;
-use orrery_testkit::{Orrery, Transport, assert_error, assert_includes};
+use orrery_testkit::{
+    Orrery, Transport, WAIT, agent_identify, assert_error, assert_error_like, assert_includes, until_error,
+};
 use serde_json::{Value, json};
-
-/// How long a notification or a relayed call may take.
-const WAIT: Duration = Duration::from_secs(3);
-
-/// The params of a test agent's `server.connection.identify`.
-fn identify(name: &str) -> Value {
-    json!({"client_name": name, "version": "0.1", "type": "agent", "url": "https://example.invalid"})
-}
 
 /// The transport a test agent uses for a test on `transport`: the same one, but the websocket
 /// for HTTP.
 fn agent_transport(transport: Transport) -> Transport {
     if transport == Transport::Http { Transport::Ws } else { transport }
-}
-
-/// Calls `call` until it returns the error `code`, for up to `within`. For what Orrery does a
-/// moment later, such as noticing that an agent disconnected.
-async fn until_error<F: Future<Output = Outcome>>(call: impl Fn() -> F, code: i64, within: Duration) {
-    let deadline = Instant::now() + within;
-    loop {
-        let outcome = call().await;
-        if matches!(&outcome, Err(e) if e.code == code) || Instant::now() > deadline {
-            assert_error(&outcome, code, None);
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-fn object(value: Value) -> serde_json::Map<String, Value> {
-    let Value::Object(map) = value else { panic!("{value} isn't an object") };
-    map
 }
 
 /// A server in `[spoolman]` turns on the built-in Spoolman agent. With no `[agent.spoolman]`
@@ -175,7 +149,7 @@ async fn only_the_process_orrery_started_can_claim_the_name_of_an_agent_with_a_c
     let orrery = Orrery::new().orrery_toml("[agent.sleeper]\ncommand = [\"sleep\", \"60\"]\n").start().await;
     let unix = orrery.client(Transport::Unix).await;
     assert_error(
-        &unix.call("server.connection.identify", identify("sleeper")).await,
+        &unix.call("server.connection.identify", agent_identify("sleeper")).await,
         400,
         Some("Agent 'sleeper' is one orrery starts, so it must connect from the process orrery started"),
     );
@@ -194,7 +168,7 @@ async fn only_the_unix_socket_and_the_configured_user_can_claim_a_configured_age
             }
             _ => "Agent 'spoolman' must connect as user 0",
         };
-        assert_error(&client.call("server.connection.identify", identify("spoolman")).await, 400, Some(message));
+        assert_error(&client.call("server.connection.identify", agent_identify("spoolman")).await, 400, Some(message));
         assert_includes(&client.call_ok("server.extensions.list", json!(null)).await, json!({"agents": []}));
     }
 }
@@ -361,9 +335,7 @@ async fn an_agent_registers_endpoints_under_its_own_prefix() {
             400,
             Some("Endpoint /agent/test-agent/spool_id already registered"),
         );
-        let outside = register("../server", json!(["GET"])).await.unwrap();
-        assert_error(&outside, 400, None);
-        assert!(outside.unwrap_err().message.starts_with("Invalid endpoint path"));
+        assert_error_like(&register("../server", json!(["GET"])).await.unwrap(), 400, "^Invalid endpoint path");
         if transport != Transport::Http {
             let other = json!({"path": "other", "request_methods": ["GET"]});
             assert_error(
@@ -398,13 +370,12 @@ async fn an_agent_adds_a_field_to_the_job_history_records() {
         400,
         Some("No print job is being recorded"),
     );
-    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "printing", "filename": "cube.gcode"}})));
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": "cube.gcode"}}));
     ws.rpc().expect_notification("notify_history_changed", json!([{"action": "added"}]), WAIT).await;
     let set = field(json!({"name": "spool_ids", "value": [3], "description": "Spool IDs used"})).await;
     assert_eq!(set.unwrap().unwrap(), json!("ok"));
     let other = field(json!({"name": "weight", "value": 12})).await.unwrap();
-    assert_error(&other, 400, None);
-    assert!(other.unwrap_err().message.contains("may not set the history field weight"));
+    assert_error_like(&other, 400, "may not set the history field weight");
 
     ws.call_ok("printer.print.cancel", json!(null)).await;
     let aux = json!([{"provider": "spoolman", "name": "spool_ids", "value": [3], "description": "Spool IDs used", "units": null}]);

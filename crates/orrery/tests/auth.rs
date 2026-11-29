@@ -2,7 +2,7 @@
 //! logins, lockouts, and one-shot tokens work (docs/configuration/access.md).
 
 use orrery_testkit::client::{Download, HttpClient};
-use orrery_testkit::{Orrery, Transport, assert_error, assert_includes};
+use orrery_testkit::{Orrery, Transport, agent_identify, assert_error, assert_includes};
 use serde_json::{Value, json};
 
 /// The string `field` of a result, such as a key or a token.
@@ -28,13 +28,8 @@ async fn an_agents_key_lets_it_claim_its_name_with_the_agent_role() {
     assert_includes(&posted, json!({"namespace": "other"}));
 
     // Identifying with the key gives this connection the agent's permissions, and its name.
-    let identify = json!({
-        "client_name": "helper",
-        "version": "0.1",
-        "type": "agent",
-        "url": "https://example.invalid",
-        "api_key": key,
-    });
+    let mut identify = agent_identify("helper");
+    identify["api_key"] = json!(key);
     assert_includes(
         &ws.call_ok("server.connection.identify", identify).await,
         json!({"connection_id": "$type:number"}),

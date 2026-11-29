@@ -7,6 +7,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub mod client;
 pub mod klippy;
@@ -14,10 +15,14 @@ pub mod matcher;
 pub mod orrery;
 pub mod server;
 
-pub use client::{Transport, agent_identify, assert_error};
+pub use client::{Transport, agent_identify, assert_error, assert_error_like, until_error};
 pub use fake_klippy;
 pub use matcher::assert_includes;
 pub use orrery::{Orrery, fixture};
+
+/// How long a notification, a call the server relays, or a request to Klippy may take, as in the
+/// conformance cases.
+pub const WAIT: Duration = Duration::from_secs(3);
 
 /// An HTTP client for talking to a server under test.
 ///

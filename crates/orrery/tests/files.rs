@@ -4,28 +4,13 @@
 
 use std::time::Duration;
 
-use orrery_testkit::{Orrery, Transport, assert_error, assert_includes, fixture};
-use serde_json::{Value, json};
+use orrery_testkit::{Orrery, Transport, WAIT, assert_error, assert_error_like, assert_includes, fixture};
+use serde_json::json;
 
-/// How long a notification or a request to Klippy may take, as in the conformance cases.
-const WAIT: Duration = Duration::from_secs(3);
 /// How long reading a file's metadata in the background may take.
 const METADATA: Duration = Duration::from_secs(5);
 /// How long the watcher may take to announce a file written to disk.
 const WATCH: Duration = Duration::from_secs(10);
-
-/// Panics unless `outcome` is a 400 whose message matches the regular expression `pattern`.
-#[track_caller]
-fn assert_refused(outcome: &orrery_testkit::client::Outcome, pattern: &str) {
-    assert_error(outcome, 400, None);
-    let message = &outcome.as_ref().unwrap_err().message;
-    assert_includes(&json!(message), json!(format!("$regex:{pattern}")));
-}
-
-fn object(value: Value) -> serde_json::Map<String, Value> {
-    let Value::Object(map) = value else { panic!("{value} isn't an object") };
-    map
-}
 
 /// PrusaSlicer's binary G-code is kept as it was, and printed as text G-code. Moonraker can't
 /// print a .bgcode file. Orrery keeps cube.bgcode, and its reader writes the G-code text
@@ -59,8 +44,9 @@ async fn binary_gcode_is_kept_as_it_was_and_printed_as_text_gcode() {
     let download = orrery.download("gcodes/cube.bgcode?content=original").await;
     assert_eq!((download.body, download.filename.as_deref()), (original.clone(), Some("cube.bgcode")));
     // Fluidd's editor Save sends text under the same name: refused, and the file is unchanged.
-    assert_refused(
+    assert_error_like(
         &orrery.upload("cube.bgcode", b"G28\n", json!({})).await,
+        400,
         r"^cube.bgcode can't be replaced with what was sent: it isn't a binary gcode file\. The file is unchanged\.$",
     );
     assert_eq!(orrery.download("gcodes/cube.bgcode?content=original").await.body, original);
@@ -202,7 +188,7 @@ async fn history_and_the_job_queue_give_file_info_once_for_each_file_they_name()
     );
 
     // History: a print of a.gcode, which the notifications and the list carry.
-    orrery.klippy().update_objects(&object(json!({"print_stats": {"state": "printing", "filename": "a.gcode"}})));
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": "a.gcode"}}));
     ws.rpc()
         .expect_notification(
             "notify_history_changed",
@@ -210,9 +196,7 @@ async fn history_and_the_job_queue_give_file_info_once_for_each_file_they_name()
             WAIT,
         )
         .await;
-    orrery.klippy().update_objects(&object(
-        json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}),
-    ));
+    orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
     // Until Orrery sees the print finish, a.gcode is in use and can't be deleted.
     ws.rpc()
         .expect_notification(
@@ -275,8 +259,9 @@ async fn a_sliced_3mf_file_is_kept_as_it_was_and_printed_from_its_plates_gcode()
 
     // Fluidd's editor shows the G-code, and its Save uploads that text under the file's name.
     // It's refused, and the 3MF file is unchanged.
-    assert_refused(
+    assert_error_like(
         &orrery.upload("cube.gcode.3mf", b"G28\n", json!({})).await,
+        400,
         r"^cube.gcode.3mf can't be replaced with what was sent: .*The file is unchanged\.$",
     );
     assert_eq!(orrery.download("gcodes/cube.gcode.3mf?content=original").await.body, original);
@@ -358,9 +343,7 @@ async fn a_ufp_file_is_kept_as_it_was_and_printed_from_its_gcode() {
             WAIT,
         )
         .await;
-    orrery
-        .klippy()
-        .update_objects(&object(json!({"print_stats": {"state": "printing", "filename": ".cache/cube.ufp.gcode"}})));
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": ".cache/cube.ufp.gcode"}}));
     ws.call_until(
         "printer.objects.query",
         json!({"objects": {"print_stats": ["filename"]}}),

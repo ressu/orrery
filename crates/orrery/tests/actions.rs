@@ -1,13 +1,8 @@
 //! Actions: named things to do, run by clients, Klipper's macros, and buttons
 //! (docs/design/2026-11-23-buttons-and-actions.md).
 
-use std::time::Duration;
-
-use orrery_testkit::{Orrery, Transport, assert_error, assert_includes};
+use orrery_testkit::{Orrery, Transport, WAIT, assert_error, assert_includes};
 use serde_json::json;
-
-/// How long a notification, a relayed call, or a request to Klippy may take.
-const WAIT: Duration = Duration::from_secs(3);
 
 /// Actions run for clients and Klipper's macros, with the caller's role. The client is an
 /// operator. An action's role decides who may run it, and each call is checked as if the
