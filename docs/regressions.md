@@ -1,13 +1,13 @@
 # Regressions
 
-Every difference from Moonraker that a conformance case checks, so each one is deliberate and
-tracked. Each entry has an id. A case that fails against Moonraker because of an entry is marked
-`known_regression: <id>`; the entry lists all its cases under **Cases:**. To fix a difference,
-remove its entry and the marks together.
+Everything Moonraker does that Orrery doesn't do, or does worse, whether on purpose or not. Each
+entry says why, and whether it's planned. Each entry has an id. A conformance case that shows
+it is marked `known_regression: <id>`, and the entry lists its cases under **Cases:**; an entry
+may have none. To fix a regression, remove its entry and the marks together.
 
-For an overview of what you lose, gain, and should look out for when you switch from
-Moonraker, see [Orrery compared with Moonraker](comparison.md). A difference that no case
-checks is described there only.
+Other kinds of entries go elsewhere (see the words in [Developing Orrery](development.md#words)):
+a difference that loses nothing goes in [Orrery compared with Moonraker](comparison.md), and
+something that works but less well than it should is a [known issue](known-issues.md).
 
 ## Entry format
 
@@ -433,20 +433,3 @@ checks is described there only.
 - **Why:** not built yet. Users who don't run their own DNS want it (user, 2026-11-28), so it's
   planned, with a design note first.
 - **Cases:** none.
-
-### agent-start-wait: a call to an agent that isn't there waits up to 10 seconds
-
-- **Area:** API
-- **Moonraker:** Spoolman and the update manager are built in, so a call to them answers at
-  once.
-- **orrery:** they are agents. A call to a configured agent that hasn't connected, or hasn't
-  registered the method it calls, waits until the agent registers it, for up to 10 seconds
-  from the call or from when the agent connected, whichever ends first (`AGENT_START_WAIT` in
-  `crates/orrery/src/server.rs`). Then it answers "Agent <name> not connected", or that the
-  method doesn't exist. A method the agent never registers waits out the window too. The tests
-  wait as clients do, so `crates/orrery/tests/agents.rs` takes about 20 seconds.
-- **Why:** a client that calls while Orrery or the agent is still starting gets its answer,
-  not an error. It's to be made better later, for clients and for the tests (user,
-  2026-11-29).
-- **Cases:** none against Moonraker. Orrery's own tests in `crates/orrery/tests/agents.rs` wait
-  it out.

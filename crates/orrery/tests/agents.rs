@@ -46,7 +46,7 @@ fn object(value: Value) -> serde_json::Map<String, Value> {
 #[tokio::test]
 async fn a_server_in_spoolman_turns_on_the_builtin_spoolman_agent() {
     // A call to an agent that isn't there yet waits up to 10 s, in case it's still starting
-    // (agent-start-wait in docs/regressions.md), so the transports run at once.
+    // (agent-start-wait in docs/known-issues.md), so the transports run at once.
     async fn run(transport: Transport) {
         let orrery = Orrery::new()
             .moonraker_conf("[spoolman]\nserver: http://spoolman.invalid:7912\n")
@@ -82,7 +82,7 @@ async fn a_server_in_spoolman_turns_on_the_builtin_spoolman_agent() {
 #[tokio::test]
 async fn an_update_manager_section_turns_on_the_builtin_update_manager_agent() {
     // A call to an agent that isn't there yet waits up to 10 s, in case it's still starting
-    // (agent-start-wait in docs/regressions.md), so the transports run at once.
+    // (agent-start-wait in docs/known-issues.md), so the transports run at once.
     async fn run(transport: Transport) {
         let orrery = Orrery::new()
         .moonraker_conf(
@@ -424,7 +424,7 @@ async fn an_agent_adds_a_field_to_the_job_history_records() {
 #[tokio::test]
 async fn orrery_toml_gives_an_agent_moonrakers_builtin_names() {
     // A call to an agent that isn't there yet waits up to 10 s, in case it's still starting
-    // (agent-start-wait in docs/regressions.md), so the transports run at once.
+    // (agent-start-wait in docs/known-issues.md), so the transports run at once.
     async fn run(transport: Transport) {
         let orrery = Orrery::new()
             .orrery_toml(

@@ -13,6 +13,23 @@ For the plan and the decisions made so far, see
 [the Orrery plan](design/2026-11-01-orrery-plan.md). The design notes in `docs/design/` explain
 the larger features.
 
+## Words
+
+Each kind of shortfall has one name and one place, so none is filed as another:
+
+- **Regression:** something Moonraker does that Orrery doesn't do, or does worse, on purpose or
+  not. Listed in [regressions.md](regressions.md), with or without a conformance case.
+- **Breakage:** an Orrery feature that used to work and stopped. It's a bug: it gets fixed, and
+  the `fix:` commit's note in `CHANGELOG.md` is its record. It isn't listed anywhere.
+- **Known issue:** Orrery works, but less well than it should: slow, wasteful, or awkward. This
+  includes Moonraker behaviour that Orrery copies on purpose. Listed in
+  [known-issues.md](known-issues.md).
+- **Difference:** Orrery does something another way, and nothing is lost. Described in
+  [comparison.md](comparison.md).
+
+A feature Orrery adds, which Moonraker doesn't have, is none of these: it's described in the
+configuration docs. Planned work is on the backlog, whatever kind it is.
+
 ## Layout
 
 | Path | Contents |
@@ -31,8 +48,8 @@ the larger features.
 | `conformance/` | Test cases, fixtures, and recorded snapshots |
 | `scripts/` | The installer, release archives, and copying builds to a printer |
 | `docs/comparison.md` | What you lose, gain, and should look out for, compared with Moonraker |
-| `docs/regressions.md` | Each difference from Moonraker that a conformance case checks |
-| `docs/oddities.md` | Moonraker behaviour that looks odd but that Orrery keeps on purpose |
+| `docs/regressions.md` | What Moonraker does that Orrery doesn't, or does worse |
+| `docs/known-issues.md` | Where Orrery works, but less well than it should |
 | `docs/design/` | The plan, its decision log, and design notes |
 | `spikes/` | Throwaway experiments, each a standalone crate outside the workspace |
 
