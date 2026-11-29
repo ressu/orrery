@@ -5,3 +5,7 @@
 /conformance/.work
 /spikes/*/target
 /dist
+
+# MemPalace per-project files
+mempalace.yaml
+entities.json
