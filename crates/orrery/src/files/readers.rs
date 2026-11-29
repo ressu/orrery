@@ -507,12 +507,11 @@ mod tests {
     async fn a_program_gets_its_input_and_folder_and_prints_its_result() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("reader");
-        std::fs::write(
+        orrery_testkit::write_executable(
             &script,
             "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"slicer\": \"X\"}}'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            0o755,
+        );
         let reader = Reader {
             name: "x".into(),
             extension: ".x".into(),

@@ -417,11 +417,9 @@ mod tests {
     }
 
     fn venv_opts(dir: &Path, script: &str) -> DepFiles {
-        use std::os::unix::fs::PermissionsExt;
         let python = dir.join("env/bin/python");
         std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-        std::fs::write(&python, script).unwrap();
-        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        orrery_testkit::write_executable(&python, script, 0o755);
         DepFiles {
             path: dir.to_path_buf(),
             virtualenv: Some(dir.join("env")),

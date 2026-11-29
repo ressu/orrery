@@ -1140,7 +1140,6 @@ pub(crate) mod tests {
     /// the one with a preflight: `tool <args> check` passes when `tag` isn't "broken", the
     /// first argument is `-c`, and `tool-helper` is beside it.
     fn programs(dir: &Path, tag: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir).unwrap();
         for program in ["tool-helper", "tool"] {
             let body = if program == "tool" {
@@ -1150,9 +1149,7 @@ pub(crate) mod tests {
             } else {
                 format!("#!/bin/sh\necho {program} {tag}\n")
             };
-            let path = dir.join(program);
-            std::fs::write(&path, body).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+            orrery_testkit::write_executable(&dir.join(program), &body, 0o750);
         }
     }
 
