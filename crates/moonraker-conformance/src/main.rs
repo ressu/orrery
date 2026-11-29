@@ -2,13 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use clap::Parser;
 use moonraker_conformance::case::{self, Case, Transport};
 use moonraker_conformance::runner::{RunResult, Settings, run_case};
 use moonraker_conformance::snapshot;
 use moonraker_conformance::target::{Paths, TargetKind};
-use orrery_testkit::client::Route;
 use tokio::sync::Semaphore;
 
 #[derive(Parser)]
@@ -65,10 +64,7 @@ async fn run(cli: Cli) -> Result<bool> {
         bail!("--record only works with --target reference and the fake Klippy");
     }
     let paths = Paths::discover();
-    let routes_path = paths.conformance().join("http_routes.json");
-    let routes: HashMap<String, Route> = serde_json::from_str(
-        &std::fs::read_to_string(&routes_path).with_context(|| format!("reading {}", routes_path.display()))?,
-    )?;
+    let routes = orrery_testkit::server::routes()?;
     let cases: Vec<Case> = case::load_all(&paths.conformance().join("cases"))?
         .into_iter()
         .filter(|c| cli.filter.as_ref().is_none_or(|f| c.id.contains(f.as_str())))

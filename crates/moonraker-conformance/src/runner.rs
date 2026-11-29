@@ -5,14 +5,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use fake_klippy::{FakeKlippy, Script};
+use fake_klippy::FakeKlippy;
 use orrery_testkit::client::{HttpClient, Outcome, Route, RpcClient};
 use orrery_testkit::matcher::{mismatches, short};
-use orrery_testkit::server::{DataDir, free_port};
+use orrery_testkit::server::{DataDir, free_port, write_moonraker_conf};
 use serde_json::{Map, Value, json};
 
 use crate::case::{AgentAction, Case, DiskOp, KlippyAction, Step, Transport};
-use crate::target::{Paths, RealKlippy, TargetKind, data_dir, start_server, write_config};
+use crate::target::{Paths, RealKlippy, TargetKind, data_dir, start_server};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -93,7 +93,7 @@ async fn run_steps(
     result: &mut RunResult,
 ) -> Result<()> {
     let port = free_port()?;
-    write_config(data, &settings.paths, port, case.config.as_deref())?;
+    write_moonraker_conf(data, port, case.config.as_deref())?;
     data.write_files(&case.files)?;
     let real = if case.uses_klippy() && settings.real_klipper {
         Some(RealKlippy::start(&settings.paths, data).await?)
@@ -101,10 +101,7 @@ async fn run_steps(
         None
     };
     let fake = if case.uses_klippy() && !settings.real_klipper {
-        let script_path = settings.paths.conformance().join(format!("klippy-scripts/{}.yaml", case.klippy));
-        let mut script = Script::from_file(&script_path)?;
-        script.set_sdcard_path(&data.path().join("gcodes").to_string_lossy());
-        Some(FakeKlippy::start(data.klippy_socket(), script).await.context("starting fake klippy")?)
+        Some(orrery_testkit::klippy::start(data, &case.klippy).await?)
     } else {
         None
     };
@@ -146,31 +143,14 @@ async fn run_steps(
     Ok(())
 }
 
-/// Objects the server must subscribe to before a case starts: `webhooks` for Klippy's state and
-/// `print_stats` for job tracking (history, job queue).
-const READY_SUBSCRIPTIONS: &[&str] = &["webhooks", "print_stats"];
-
-/// Waits until the server reports Klippy ready and has subscribed to [`READY_SUBSCRIPTIONS`].
-/// Moonraker reports `ready` slightly before it subscribes, and until then a change in Klippy
-/// reaches nobody. With real Klipper the subscription can't be seen, so a short pause
-/// stands in for it.
+/// Waits until the server reports Klippy ready and has subscribed to what cases need. With real
+/// Klipper the subscription can't be seen, so a short pause stands in for it.
 async fn wait_klippy_ready(ctx: &Ctx) -> Result<()> {
-    let deadline = Instant::now() + READY_TIMEOUT;
-    loop {
-        if let Ok(Ok(info)) = ctx.ws.call("server.info", None).await {
-            let subscribed = ctx.fake.as_ref().is_none_or(|f| READY_SUBSCRIPTIONS.iter().all(|o| f.is_subscribed(o)));
-            if info["klippy_state"] == "ready" && subscribed {
-                if ctx.real.is_some() {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                return Ok(());
-            }
-        }
-        if Instant::now() > deadline {
-            return Err(anyhow!("klippy not ready within {READY_TIMEOUT:?}"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    orrery_testkit::klippy::wait_ready(&ctx.ws, ctx.fake.as_ref(), READY_TIMEOUT).await?;
+    if ctx.real.is_some() {
+        tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    Ok(())
 }
 
 async fn run_step(ctx: &mut Ctx, step: &Step, index: usize, result: &mut RunResult) -> Result<()> {
@@ -208,42 +188,12 @@ async fn run_step(ctx: &mut Ctx, step: &Step, index: usize, result: &mut RunResu
         }
         Step::Notification(n) => {
             let matcher = n.matches.as_ref().map(|m| substitute(m, &ctx.vars));
-            let found = ctx
-                .ws
-                .wait_notification(Duration::from_millis(n.within_ms), |r| {
-                    r.method == n.expect_notification
-                        && matcher.as_ref().is_none_or(|m| mismatches(m, &r.params).is_empty())
-                })
-                .await;
-            if found.is_none() {
-                let seen: Vec<String> = ctx
-                    .ws
-                    .notifications()
-                    .iter()
-                    .filter(|r| r.method == n.expect_notification)
-                    .map(|r| short(&r.params))
-                    .collect();
-                return Err(anyhow!(
-                    "no matching {} within {}ms (got {})",
-                    n.expect_notification,
-                    n.within_ms,
-                    if seen.is_empty() { "none".into() } else { seen.join(", ") }
-                ));
-            }
-            Ok(())
+            let within = Duration::from_millis(n.within_ms);
+            ctx.ws.find_notification(&n.expect_notification, matcher.as_ref(), within).await.map(drop)
         }
         Step::NoNotification(n) => {
-            let found = ctx
-                .ws
-                .wait_notification(Duration::from_millis(n.within_ms), |r| {
-                    r.method == n.expect_no_notification
-                        && n.matches.as_ref().is_none_or(|m| mismatches(m, &r.params).is_empty())
-                })
-                .await;
-            match found {
-                Some(r) => Err(anyhow!("unexpected {}: {}", r.method, short(&r.params))),
-                None => Ok(()),
-            }
+            let within = Duration::from_millis(n.within_ms);
+            ctx.ws.find_no_notification(&n.expect_no_notification, n.matches.as_ref(), within).await
         }
         Step::Klippy(k) => {
             let fake = fake(ctx)?;
@@ -266,18 +216,7 @@ async fn run_step(ctx: &mut Ctx, step: &Step, index: usize, result: &mut RunResu
             }
             let fake = fake(ctx)?;
             let expected = substitute(&k.expect_klippy_request, &ctx.vars);
-            let deadline = Instant::now() + Duration::from_millis(k.within_ms);
-            loop {
-                if fake.requests().iter().any(|r| mismatches(&expected, r).is_empty()) {
-                    return Ok(());
-                }
-                if Instant::now() > deadline {
-                    let methods: Vec<String> =
-                        fake.requests().iter().map(|r| r["method"].as_str().unwrap_or("?").to_owned()).collect();
-                    return Err(anyhow!("klippy never got {} (got: {})", short(&expected), methods.join(", ")));
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            orrery_testkit::klippy::wait_request(fake, &expected, Duration::from_millis(k.within_ms)).await
         }
         Step::Raw(r) => {
             let client = match ctx.transport {
@@ -358,12 +297,7 @@ async fn run_step(ctx: &mut Ctx, step: &Step, index: usize, result: &mut RunResu
                     Transport::Unix => RpcClient::connect_unix(&ctx.unix_path).await?,
                     _ => RpcClient::connect(&ctx.ws_url).await?,
                 };
-                agent.set_replies(replies.clone());
-                let params =
-                    json!({"client_name": name, "version": "0.1", "type": "agent", "url": "https://example.invalid"});
-                if let Err(e) = agent.call("server.connection.identify", Some(params)).await? {
-                    return Err(anyhow!("the test agent couldn't identify: {}", e.message));
-                }
+                agent.identify_as_agent(name, replies.clone()).await?;
                 ctx.agent = Some(agent);
                 Ok(())
             }

@@ -9,11 +9,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 pub mod client;
+pub mod klippy;
 pub mod matcher;
 pub mod orrery;
 pub mod server;
 
-pub use client::{Transport, assert_error};
+pub use client::{Transport, agent_identify, assert_error};
 pub use fake_klippy;
 pub use matcher::assert_includes;
 pub use orrery::{Orrery, fixture};

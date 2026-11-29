@@ -1,11 +1,11 @@
 //! Starting the server under test, Moonraker or Orrery, in a fresh data directory.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use orrery_testkit::server::{DataDir, ServerProcess, merge_conf};
+use orrery_testkit::server::{DataDir, ServerProcess, repo_root};
 use tokio::process::{Child, Command};
 
 /// Which server to test.
@@ -35,8 +35,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn discover() -> Self {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        Self { root: root.canonicalize().unwrap_or(root) }
+        Self { root: repo_root() }
     }
 
     pub fn conformance(&self) -> PathBuf {
@@ -51,22 +50,6 @@ impl Paths {
 /// A fresh data folder for one run, in `conformance/.work/runs`, so a kept one is easy to find.
 pub fn data_dir(paths: &Paths, label: &str) -> Result<DataDir> {
     DataDir::create_in(&paths.work().join("runs"), label)
-}
-
-/// Writes `moonraker.conf` from the base template plus a case's extra config.
-pub fn write_config(data: &DataDir, paths: &Paths, port: u16, extra: Option<&str>) -> Result<()> {
-    let template_path = paths.conformance().join("fixtures/moonraker/base.conf");
-    let template =
-        std::fs::read_to_string(&template_path).with_context(|| format!("reading {}", template_path.display()))?;
-    let mut conf = template
-        .replace("${port}", &port.to_string())
-        .replace("${klippy_socket}", &data.klippy_socket().to_string_lossy())
-        .replace("${data_path}", &data.path().to_string_lossy());
-    if let Some(extra) = extra {
-        conf = merge_conf(&conf, extra);
-    }
-    std::fs::write(data.path().join("config/moonraker.conf"), conf)?;
-    Ok(())
 }
 
 /// Starts the server under test on `port`, with its output in `logs/stdout.log`. Killed on drop.

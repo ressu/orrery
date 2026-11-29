@@ -5,36 +5,16 @@
 //! let info = orrery.ws().await.call_ok("server.info", None).await;
 //! ```
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use fake_klippy::{FakeKlippy, Script};
+use fake_klippy::FakeKlippy;
 use serde_json::{Map, Value};
 use tokio::process::Command;
 
-use crate::client::{Client, HttpClient, Route, RpcClient, Transport};
-use crate::server::{DataDir, ServerProcess, free_port, merge_conf};
-
-/// The `moonraker.conf` every test starts from: a port, the Klippy socket, and trust for the
-/// test's own connections. Tests about authorization set `[authorization]` in `orrery.toml`.
-const BASE_CONF: &str = "\
-[server]
-host: 127.0.0.1
-port: ${port}
-klippy_uds_address: ${klippy_socket}
-
-[machine]
-provider: none
-
-[authorization]
-trusted_clients:
-  127.0.0.0/8
-
-[announcements]
-enable_moonlight: False
-";
+use crate::client::{Client, HttpClient, RpcClient, Transport};
+use crate::server::{DataDir, ServerProcess, conformance_dir, free_port, routes, write_moonraker_conf};
 
 /// What Orrery starts with. [`start`](Self::start) runs it.
 #[derive(Default)]
@@ -56,8 +36,9 @@ impl Orrery {
         self
     }
 
-    /// Sections for `moonraker.conf`. A section replaces the base config's section of the same
-    /// name, such as `[authorization]`.
+    /// Sections for `moonraker.conf`, merged into `conformance/fixtures/moonraker/base.conf`,
+    /// which sets the port, the Klippy socket, and trust for the test's own connections. A
+    /// section replaces the base config's section of the same name, such as `[authorization]`.
     pub fn moonraker_conf(mut self, conf: &str) -> Self {
         self.moonraker_conf = Some(conf.to_owned());
         self
@@ -80,25 +61,13 @@ impl Orrery {
     pub async fn start(self) -> Running {
         let data = DataDir::create_in(&std::env::temp_dir(), "orrery test").expect("making a data folder");
         let port = free_port().expect("finding a free port");
-        let mut conf = BASE_CONF
-            .replace("${port}", &port.to_string())
-            .replace("${klippy_socket}", &data.klippy_socket().to_string_lossy());
-        if let Some(extra) = &self.moonraker_conf {
-            conf = merge_conf(&conf, extra);
-        }
-        std::fs::write(data.path().join("config/moonraker.conf"), conf).expect("writing moonraker.conf");
+        write_moonraker_conf(&data, port, self.moonraker_conf.as_deref()).expect("writing moonraker.conf");
         if let Some(toml) = &self.orrery_toml {
             std::fs::write(data.path().join("config/orrery.toml"), toml).expect("writing orrery.toml");
         }
         data.write_files(&self.files).expect("writing the test's files");
         let klippy = match &self.klippy {
-            Some(name) => {
-                let path = repo_root().join(format!("conformance/klippy-scripts/{name}.yaml"));
-                let mut script =
-                    Script::from_file(&path).unwrap_or_else(|e| panic!("reading {}: {e:#}", path.display()));
-                script.set_sdcard_path(&data.path().join("gcodes").to_string_lossy());
-                Some(FakeKlippy::start(data.klippy_socket(), script).await.expect("starting the fake Klippy"))
-            }
+            Some(script) => Some(crate::klippy::start(&data, script).await.unwrap_or_else(|e| panic!("{e:#}"))),
             None => None,
         };
 
@@ -124,11 +93,6 @@ impl Orrery {
     }
 }
 
-/// Objects Orrery must subscribe to before a test starts: `webhooks` for Klippy's state and
-/// `print_stats` for job tracking. Orrery reports `ready` slightly before it subscribes, and
-/// until then a change in Klippy reaches nobody.
-const READY_SUBSCRIPTIONS: &[&str] = &["webhooks", "print_stats"];
-
 /// A running Orrery. Stopped when dropped. If the test failed, its data folder, with Orrery's
 /// log, is kept, and the test's output says where.
 pub struct Running {
@@ -153,7 +117,7 @@ impl Running {
     /// An HTTP client. It calls methods by name with Moonraker's routes, from
     /// `conformance/http_routes.json`, and sends the requests a test spells out.
     pub fn http(&self) -> HttpClient {
-        HttpClient::new(self.server.base_url(), routes())
+        HttpClient::new(self.server.base_url(), routes().unwrap_or_else(|e| panic!("{e:#}")))
     }
 
     /// A test agent: a connection over the unix socket that identifies as the agent `name`,
@@ -174,14 +138,7 @@ impl Running {
             Transport::Unix => self.unix().await,
             Transport::Http => panic!("an agent connects over the websocket or the unix socket"),
         };
-        agent.set_replies(replies);
-        let identify = serde_json::json!({
-            "client_name": name,
-            "version": "0.1",
-            "type": "agent",
-            "url": "https://example.invalid",
-        });
-        agent.call_ok("server.connection.identify", Some(identify)).await;
+        agent.identify_as_agent(name, replies).await.unwrap_or_else(|e| panic!("{e:#}"));
         agent
     }
 
@@ -214,33 +171,14 @@ impl Running {
     /// Waits up to `within` until the fake Klippy has received a request matching `expected`,
     /// such as `{"method": "gcode/script", "params": {"script": "G28"}}`.
     pub async fn expect_klippy_request(&self, expected: Value, within: Duration) {
-        let deadline = Instant::now() + within;
-        loop {
-            let requests = self.klippy().requests();
-            if requests.iter().any(|r| crate::matcher::mismatches(&expected, r).is_empty()) {
-                return;
-            }
-            if Instant::now() > deadline {
-                let methods: Vec<&str> = requests.iter().map(|r| r["method"].as_str().unwrap_or("?")).collect();
-                panic!("Klippy never got {} (got: {})", crate::matcher::short(&expected), methods.join(", "));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        crate::klippy::wait_request(self.klippy(), &expected, within).await.unwrap_or_else(|e| panic!("{e:#}"));
     }
 
     async fn wait_klippy_ready(&self) {
         let ws = self.ws().await;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Ok(Ok(info)) = ws.call("server.info", None).await
-                && info["klippy_state"] == "ready"
-                && READY_SUBSCRIPTIONS.iter().all(|o| self.klippy().is_subscribed(o))
-            {
-                return;
-            }
-            assert!(Instant::now() < deadline, "Orrery didn't report Klippy ready within 20 s");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        crate::klippy::wait_ready(&ws, self.klippy.as_ref(), Duration::from_secs(20))
+            .await
+            .unwrap_or_else(|e| panic!("{e:#}"));
     }
 
     /// The data folder.
@@ -260,22 +198,10 @@ impl Drop for Running {
     }
 }
 
-/// The repository, for the fixtures the conformance suite and these tests share.
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 /// A file from `conformance/fixtures/files`, such as `cura_cube.ufp`.
 pub fn fixture(name: &str) -> Vec<u8> {
-    let path = repo_root().join("conformance/fixtures/files").join(name);
+    let path = conformance_dir().join("fixtures/files").join(name);
     std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
-}
-
-/// Moonraker's HTTP routes, by method name.
-fn routes() -> HashMap<String, Route> {
-    let path = repo_root().join("conformance/http_routes.json");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
 }
 
 /// The `orrery` binary: `$ORRERY_BIN`, or else the one Cargo built beside the running test,

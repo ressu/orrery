@@ -169,3 +169,38 @@ pub fn free_port() -> Result<u16> {
     }
     bail!("no free port on 127.0.0.1 between {LOW} and {high}")
 }
+
+/// The repository, for the fixtures, scripts, and route table the conformance suite and
+/// Orrery's tests share.
+pub fn repo_root() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    root.canonicalize().unwrap_or(root)
+}
+
+/// The shared test data: `conformance/` in the repository.
+pub fn conformance_dir() -> PathBuf {
+    repo_root().join("conformance")
+}
+
+/// Moonraker's HTTP routes, by method name, from `conformance/http_routes.json`.
+pub fn routes() -> Result<std::collections::HashMap<String, crate::client::Route>> {
+    let path = conformance_dir().join("http_routes.json");
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))
+}
+
+/// Writes `config/moonraker.conf` from `conformance/fixtures/moonraker/base.conf`, for a
+/// server on `port`, with `extra` merged in: a section in `extra` replaces the base section of
+/// the same name.
+pub fn write_moonraker_conf(data: &DataDir, port: u16, extra: Option<&str>) -> Result<()> {
+    let base_path = conformance_dir().join("fixtures/moonraker/base.conf");
+    let base = std::fs::read_to_string(&base_path).with_context(|| format!("reading {}", base_path.display()))?;
+    let mut conf = base
+        .replace("${port}", &port.to_string())
+        .replace("${klippy_socket}", &data.klippy_socket().to_string_lossy())
+        .replace("${data_path}", &data.path().to_string_lossy());
+    if let Some(extra) = extra {
+        conf = merge_conf(&conf, extra);
+    }
+    std::fs::write(data.path().join("config/moonraker.conf"), conf).context("writing moonraker.conf")
+}

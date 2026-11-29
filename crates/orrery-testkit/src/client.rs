@@ -193,37 +193,60 @@ impl RpcClient {
         }
     }
 
-    /// Waits up to `within` for a `method` notification whose params match `matches`, as
-    /// [`wait_notification`](Self::wait_notification) does, and returns it. Panics if none
-    /// comes, naming the ones that did.
+    /// Waits up to `within` for a `method` notification whose params match `matches` (any,
+    /// when `None`), as [`wait_notification`](Self::wait_notification) does, and returns it.
+    /// The error names the `method` notifications that did come.
+    pub async fn find_notification(&self, method: &str, matches: Option<&Value>, within: Duration) -> Result<Received> {
+        let matching = |r: &Received| {
+            r.method == method && matches.is_none_or(|m| crate::matcher::mismatches(m, &r.params).is_empty())
+        };
+        if let Some(found) = self.wait_notification(within, matching).await {
+            return Ok(found);
+        }
+        let seen: Vec<String> = self
+            .notifications()
+            .iter()
+            .filter(|r| r.method == method)
+            .map(|r| crate::matcher::short(&r.params))
+            .collect();
+        let seen = if seen.is_empty() { "none".to_owned() } else { seen.join(", ") };
+        let wanted = matches.map(|m| format!(" matching {}", crate::matcher::short(m))).unwrap_or_default();
+        bail!("no {method}{wanted} within {within:?} (got {seen})")
+    }
+
+    /// Fails if a `method` notification whose params match `matches` (any, when `None`) comes
+    /// within `within`.
+    pub async fn find_no_notification(&self, method: &str, matches: Option<&Value>, within: Duration) -> Result<()> {
+        let matching = |r: &Received| {
+            r.method == method && matches.is_none_or(|m| crate::matcher::mismatches(m, &r.params).is_empty())
+        };
+        match self.wait_notification(within, matching).await {
+            Some(r) => bail!("unexpected {method}: {}", crate::matcher::short(&r.params)),
+            None => Ok(()),
+        }
+    }
+
+    /// As [`find_notification`](Self::find_notification), with `matches` required; panics if
+    /// none comes.
     pub async fn expect_notification(&self, method: &str, matches: Value, within: Duration) -> Received {
-        let found = self
-            .wait_notification(within, |r| {
-                r.method == method && crate::matcher::mismatches(&matches, &r.params).is_empty()
-            })
-            .await;
-        found.unwrap_or_else(|| {
-            let seen: Vec<String> = self
-                .notifications()
-                .iter()
-                .filter(|r| r.method == method)
-                .map(|r| crate::matcher::short(&r.params))
-                .collect();
-            let seen = if seen.is_empty() { "none".to_owned() } else { seen.join(", ") };
-            panic!("no {method} matching {} within {within:?} (got {seen})", crate::matcher::short(&matches))
-        })
+        self.find_notification(method, Some(&matches), within).await.unwrap_or_else(|e| panic!("{e:#}"))
     }
 
     /// Panics if a `method` notification whose params match `matches` (any, when `null`) comes
     /// within `within`.
     pub async fn expect_no_notification(&self, method: &str, matches: Value, within: Duration) {
-        let found = self
-            .wait_notification(within, |r| {
-                r.method == method && (matches.is_null() || crate::matcher::mismatches(&matches, &r.params).is_empty())
-            })
-            .await;
-        if let Some(r) = found {
-            panic!("unexpected {method}: {}", crate::matcher::short(&r.params));
+        let matches = (!matches.is_null()).then_some(&matches);
+        self.find_no_notification(method, matches, within).await.unwrap_or_else(|e| panic!("{e:#}"));
+    }
+
+    /// Makes this connection a test agent named `name`: it identifies as an agent, and answers
+    /// the calls the server relays to it with `replies`, as [`set_replies`](Self::set_replies)
+    /// says.
+    pub async fn identify_as_agent(&self, name: &str, replies: Map<String, Value>) -> Result<()> {
+        self.set_replies(replies);
+        match self.call("server.connection.identify", Some(agent_identify(name))).await? {
+            Ok(_) => Ok(()),
+            Err(e) => bail!("the test agent couldn't identify: {}", e.message),
         }
     }
 
@@ -492,12 +515,29 @@ impl HttpClient {
     }
 }
 
-/// How a test talks to the server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a test talks to the server: the websocket, HTTP, or the unix socket,
+/// `comms/moonraker.sock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Transport {
     Ws,
     Http,
     Unix,
+}
+
+impl Transport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ws => "ws",
+            Self::Http => "http",
+            Self::Unix => "unix",
+        }
+    }
+}
+
+/// The params of `server.connection.identify` for a test agent named `name`.
+pub fn agent_identify(name: &str) -> Value {
+    json!({"client_name": name, "version": "0.1", "type": "agent", "url": "https://example.invalid"})
 }
 
 /// A connection over one [`Transport`], which calls methods by name: over HTTP through the
