@@ -310,10 +310,16 @@ impl HttpClient {
 
     pub async fn call(&self, method: &str, params: Option<&Value>) -> Result<Outcome> {
         let (verb, path) = self.route(method)?;
+        self.call_route(method, &verb, &path, params).await
+    }
+
+    /// Sends `params` to `verb` and `path` as a call to `method` would: as the query of a GET
+    /// or DELETE, and as the JSON body otherwise.
+    pub async fn call_route(&self, method: &str, verb: &str, path: &str, params: Option<&Value>) -> Result<Outcome> {
         let params = params.cloned().unwrap_or_else(|| json!({}));
         let Value::Object(params) = params else { bail!("{method}: HTTP needs object params") };
         let url = format!("{}{path}", self.base);
-        let req = match verb.as_str() {
+        let req = match verb {
             "GET" | "DELETE" => {
                 let query = scalar_query(method, &params)?;
                 let builder = if verb == "GET" { self.client.get(url) } else { self.client.delete(url) };
@@ -527,6 +533,20 @@ impl Client {
             Self::Http(c) => c.call(method, params.as_ref()).await,
         };
         outcome.unwrap_or_else(|e| panic!("{method} over {:?}: {e:#}", self.transport()))
+    }
+
+    /// Calls `method`, but over HTTP sends the call to `verb` and `path`, for a method that
+    /// isn't in the route table, such as an agent's. Panics if the call can't be made.
+    pub async fn call_at(&self, method: &str, params: Value, verb: &str, path: &str) -> Outcome {
+        match self {
+            Self::Http(c) => {
+                let params = (!params.is_null()).then_some(params);
+                c.call_route(method, verb, path, params.as_ref())
+                    .await
+                    .unwrap_or_else(|e| panic!("{verb} {path}: {e:#}"))
+            }
+            _ => self.call(method, params).await,
+        }
     }
 
     /// Calls `method` until its result matches `expected`, for up to `within`, and returns the

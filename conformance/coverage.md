@@ -173,7 +173,7 @@ collisions, and unencrypted remotes.
 
 | Method | Status | Cases |
 |---|---|---|
-| `machine.update.status`, `.refresh` | Covered | `update/agent`, `agents/builtin_update_manager` |
+| `machine.update.status`, `.refresh` | Covered | `update/agent`; also Orrery's own tests in `crates/orrery/tests/agents.rs` |
 | `machine.update.client`, `.full`, `.system` | Covered: refusals and errors (`update/agent`); updates checked by hand |
 | `machine.update.recover`, `.rollback` | Covered: refusals and errors (`update/agent`); actions checked by hand |
 | `machine.update.klipper` | Covered | `update/agent`: Klipper's entry from fake Klippy's paths; updates checked by hand |
@@ -192,7 +192,7 @@ checks the agent itself, against stand-ins for orrery and Spoolman.
 
 | Method | Status | Cases |
 |---|---|---|
-| `server.spoolman.get_spool_id` | Covered | `agents/builtin_spoolman` |
+| `server.spoolman.get_spool_id` | To do | Orrery's own tests in `crates/orrery/tests/agents.rs` call it |
 | `server.spoolman.post_spool_id` | Covered by the agent's test, not by a case | |
 | `server.spoolman.proxy` | To do | No case yet; Fluidd uses it on bluev2 every day |
 

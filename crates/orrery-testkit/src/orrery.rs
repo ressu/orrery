@@ -162,8 +162,18 @@ impl Running {
     /// call to a method with no reply gets a -32601 error. Each call it gets is also kept as a
     /// notification, for [`RpcClient::expect_notification`].
     pub async fn agent(&self, name: &str, replies: Value) -> RpcClient {
+        self.agent_via(Transport::Unix, name, replies).await
+    }
+
+    /// A test agent, as [`agent`](Self::agent) makes, that connects over the websocket or the
+    /// unix socket.
+    pub async fn agent_via(&self, transport: Transport, name: &str, replies: Value) -> RpcClient {
         let Value::Object(replies) = replies else { panic!("an agent's replies are an object") };
-        let agent = self.unix().await;
+        let agent = match transport {
+            Transport::Ws => self.ws().await,
+            Transport::Unix => self.unix().await,
+            Transport::Http => panic!("an agent connects over the websocket or the unix socket"),
+        };
         agent.set_replies(replies);
         let identify = serde_json::json!({
             "client_name": name,

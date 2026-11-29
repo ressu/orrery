@@ -395,10 +395,10 @@ preview as the thumbnail. Two things need deciding when it's built:
    remote methods, call methods, and receive notifications.
 5. **The Spoolman agent,** tested against Fluidd and a Spoolman server, then measured on
    bluev2.
-6. **Starting agents** with `command` and `systemd_unit`. Both are done: `command` has the case
-   `agents/command`, and `systemd_unit` was checked by hand on bluev2, since the suite has no
+6. **Starting agents** with `command` and `systemd_unit`. Both are done: `command` has tests in
+   `crates/orrery/tests/agents.rs`, and `systemd_unit` was checked by hand on bluev2, since the suite has no
    systemd. The comparison of D-Bus and `systemctl` is in `2026-11-19-service-control.md`.
-   The name check for `command` agents has the case `agents/claim_command`.
+   The name check for `command` agents is tested there too.
 7. **Decide what else moves out,** using the measurements from step 5. Decided on 2026-11-19:
    nothing that's built moves out. Webcams are small, need no extra crates, and every frontend
    uses them, so an agent would cost more memory than the code it moves. Files, history, the job

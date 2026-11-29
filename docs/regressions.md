@@ -210,7 +210,8 @@ checks is described there only.
   `history_fields`. An agent sends the field's whole value; orrery doesn't track it.
   `auxiliary_totals` is always empty.
 - **Why:** an agent knows its own values, so orrery doesn't need Moonraker's trackers.
-- **Cases:** `agents/history_field` (orrery only).
+- **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/tests/agents.rs`, check
+  history fields.
 
 ### spoolman-agent: Spoolman is a separate program, set up in `orrery.toml`
 
@@ -226,8 +227,9 @@ checks is described there only.
   - When Spoolman sends no reply at all, a `proxy` request with `use_v2_response` gets
     `status_code` 500 and the error's text.
 - **Why:** plugins are separate programs (docs/design/2026-11-15-plugin-interface.md).
-- **Cases:** `agents/builtin_spoolman` (orrery only); none against Moonraker yet. `crates/orrery-spoolman/tests/agent.rs` checks the
-  agent against stand-ins for orrery and Spoolman.
+- **Cases:** none against Moonraker yet. Orrery's own tests, in `crates/orrery/tests/agents.rs`,
+  check that `[spoolman]` turns on the agent, and `crates/orrery-spoolman/tests/agent.rs` checks
+  the agent against stand-ins for orrery and Spoolman.
 
 ### no-python-info: `machine.system_info` has no `python` field
 
@@ -357,7 +359,8 @@ checks is described there only.
     `orrery-import` doesn't bring Moonraker's over; the first check makes it again.
 - **Why:** plugins are separate programs (docs/design/2026-11-15-plugin-interface.md), and the
   update manager design note (docs/design/2026-11-22-update-manager.md) decides the scope.
-- **Cases:** `update/agent` and `agents/builtin_update_manager` (orrery only). The agent's unit
+- **Cases:** `update/agent` (orrery only), and Orrery's own tests in
+  `crates/orrery/tests/agents.rs` check that `[update_manager]` turns on the agent. The agent's unit
   tests check git, pip, GitHub releases, and PackageKit's message format against local stand-ins.
 
 ### update-safety: updates check more first, and restart less
