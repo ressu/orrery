@@ -388,20 +388,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "conformance"
-version = "0.3.0"
-dependencies = [
- "anyhow",
- "clap",
- "fake-klippy",
- "orrery-testkit",
- "serde",
- "serde_json",
- "serde_yaml_ng",
- "tokio",
-]
-
-[[package]]
 name = "const-oid"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1372,6 +1358,20 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "moonraker-conformance"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "fake-klippy",
+ "orrery-testkit",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "tokio",
 ]
 
 [[package]]

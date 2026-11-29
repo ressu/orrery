@@ -19,8 +19,8 @@ lint:
 
 # Run the conformance cases. Usage: just conformance [reference|orrery] [extra runner flags]
 conformance target="reference" *flags:
-    cargo build -p conformance {{ if target == "orrery" { "-p orrery" } else { "" } }}
-    cargo run -q -p conformance -- --target {{target}} {{flags}}
+    cargo build -p moonraker-conformance {{ if target == "orrery" { "-p orrery" } else { "" } }}
+    cargo run -q -p moonraker-conformance -- --target {{target}} {{flags}}
 
 # Time an extended listing of a folder with many G-code files, without a printer. musl by
 # default, as the release builds are: its allocator is much slower than glibc's.

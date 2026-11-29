@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use conformance::case::{self, Case, Transport};
-use conformance::runner::{RunResult, Settings, run_case};
-use conformance::snapshot;
-use conformance::target::{Paths, TargetKind};
+use moonraker_conformance::case::{self, Case, Transport};
+use moonraker_conformance::runner::{RunResult, Settings, run_case};
+use moonraker_conformance::snapshot;
+use moonraker_conformance::target::{Paths, TargetKind};
 use orrery_testkit::client::Route;
 use tokio::sync::Semaphore;
 

@@ -1,5 +1,5 @@
 [package]
-name = "conformance"
+name = "moonraker-conformance"
 description = "Black-box conformance suite for Moonraker-compatible servers"
 version.workspace = true
 edition.workspace = true
