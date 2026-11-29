@@ -1,21 +1,22 @@
 # Conformance cases and integration tests
 
-**Proposal (2026-11-25), for later.** Nothing is decided or built yet.
+**Proposal 2026-11-25; decided 2026-11-29.** The plan is below, under [Plan](#plan).
 
 ## The problem
 
 The conformance suite was made to check that Orrery answers as Moonraker does, with Moonraker as
 the reference: a case is right when it passes against Moonraker. Over time it also became
-Orrery's integration tests. On 2026-11-25, 25 of its 97 cases ran against Orrery only
-(`targets: [orrery]`):
+Orrery's integration tests. On 2026-11-29, 34 of its 114 cases ran against Orrery only
+(`targets: [orrery]`), up from 25 of 97 on 2026-11-25:
 
 | Area | Cases | What they test |
 |---|---|---|
 | `agents/` | 11 | Agents, their keys, history fields, the Spoolman and update agents |
-| `auth/` | 9 | Roles, keys, proxy logins, lockout, `force_logins` |
+| `auth/` | 9 | Roles, keys, proxy logins, lockout, `force_logins`, one-shot tokens |
+| `files/` | 6 | File readers (UFP, binary G-code, 3MF), `file_info`, Orrery's file watcher |
+| `server/` | 4 | Capabilities, the Moonraker version clients are told |
 | `actions/` | 3 | Actions and buttons |
 | `update/` | 1 | The update agent |
-| `files/` | 1 | Orrery's file watcher |
 
 Every case that writes `orrery.toml` is one of them, so the shared cases still check only what
 Moonraker has.
@@ -39,15 +40,73 @@ Mixing the two causes trouble:
    `crates/orrery-agent/tests/client.rs` already do. A test-support library, taken from the
    conformance crate, starts Orrery with a temporary data folder and `orrery.toml`, and has the
    fake Klippy (already the `fake-klippy` crate), websocket and HTTP clients, and a test agent.
-3. **Port the 25 cases** one area at a time, to `crates/orrery/tests/` and the agents' crates.
+3. **Port the cases** one area at a time, to `crates/orrery/tests/` and the agents' crates.
    Much of `update/agent` may fit the updater's unit tests instead.
 4. **`docs/regressions.md` keeps only what a shared case checks.** The parts of an entry that
    only an Orrery-only case checks move to `docs/comparison.md`. For example, `auth-roles` stays,
    since `auth/untrusted` and others run against both servers, while `history-aux-fields` and
    `spoolman-agent` move.
 
-## Open questions
+## Decisions
 
-- Where the test-support library lives: a new crate, or the conformance crate as a library.
-- Whether to port all 25 cases before the rule takes effect, or stop adding Orrery-only cases
-  now and port as each area changes.
+- **A new crate, `orrery-testkit`,** holds the test support. Both the conformance runner and the
+  cargo tests use it, so neither depends on the other.
+- **Tests run the built `orrery` binary** as a process, as the conformance runner does. A test
+  sees what a client sees, and the cases port almost step for step.
+- **All 34 cases move now,** one area at a time. Until the last one moves, no new Orrery-only
+  case is added.
+
+## Plan
+
+### `orrery-testkit`
+
+It takes from the conformance crate what starting and talking to a server needs:
+
+- **The server:** a temporary data folder (`DataDir`), its `orrery.toml` and files, starting
+  Orrery on a free port (`free_port`), and stopping it when the test ends.
+- **Clients:** `RpcClient` over the websocket and the unix socket, and `HttpClient`, with
+  notifications and the replies a test agent gives.
+- **Matching:** the partial JSON match the cases use (`mismatches`), as an assertion that says
+  which fields differ.
+- **The fake Klippy:** the `fake-klippy` crate, started from a script, as today.
+
+What stays in the conformance crate is what comparing two servers needs: the case format, the
+runner, snapshots, and starting Moonraker.
+
+A test reads like this:
+
+```rust
+#[tokio::test]
+async fn a_login_adds_the_users_role() {
+    let orrery = Orrery::new()
+        .orrery_toml("[authorization.users]\noperator = [\"olive\"]")
+        .klippy("ready")
+        .start()
+        .await;
+    let ws = orrery.ws().await;
+    let created = ws.call("access.post_user", json!({"username": "olive", "password": "pw1"})).await;
+    assert_includes(&created, json!({"username": "olive", "action": "user_created"}));
+}
+```
+
+Tests that start agents, such as the Spoolman or update agent, use the binaries Cargo builds
+next to `orrery`. `cargo test --workspace`, which CI runs, builds them all before any test
+runs. A test that can't find one says which binary is missing and how to build it.
+
+### Where the tests go
+
+One file per area in `crates/orrery/tests/`: `auth.rs`, `agents.rs`, `actions.rs`, `files.rs`,
+`server.rs`, and `update.rs`. A case becomes one test, or a few where it checks several things.
+A test that checks only an agent's own behavior moves to that agent's crate instead, and parts
+of `update/agent` may become unit tests of the updater.
+
+### Changes, in order
+
+1. **`orrery-testkit`:** the code moves out of the conformance crate, which then uses it. The
+   conformance cases run as before.
+2. **One change for each area,** `server`, `auth`, `files`, `actions`, `agents`, `update`: the
+   tests are added and the YAML cases removed in the same change, with `conformance/coverage.md`
+   and `docs/regressions.md` pointing at the tests.
+3. **The runner drops `targets`** and what only Orrery-only cases used, such as `via` on agent
+   steps. `conformance/README.md` says that a case runs against Moonraker.
+4. **`docs/regressions.md` keeps only what a shared case checks** (item 4 of the proposal).
