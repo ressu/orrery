@@ -156,6 +156,25 @@ impl Running {
         HttpClient::new(self.server.base_url(), routes())
     }
 
+    /// A test agent: a connection over the unix socket that identifies as the agent `name`,
+    /// such as one `[agent.<name>]` sets up with `command = false`. It answers the calls Orrery
+    /// relays to it with `replies`, by method name: `{"status": {"result": {"ok": true}}}`. A
+    /// call to a method with no reply gets a -32601 error. Each call it gets is also kept as a
+    /// notification, for [`RpcClient::expect_notification`].
+    pub async fn agent(&self, name: &str, replies: Value) -> RpcClient {
+        let Value::Object(replies) = replies else { panic!("an agent's replies are an object") };
+        let agent = self.unix().await;
+        agent.set_replies(replies);
+        let identify = serde_json::json!({
+            "client_name": name,
+            "version": "0.1",
+            "type": "agent",
+            "url": "https://example.invalid",
+        });
+        agent.call_ok("server.connection.identify", Some(identify)).await;
+        agent
+    }
+
     /// A new connection over `transport`.
     pub async fn client(&self, transport: Transport) -> Client {
         match transport {
