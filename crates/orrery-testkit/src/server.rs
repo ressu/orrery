@@ -56,6 +56,43 @@ impl DataDir {
     }
 }
 
+/// `extra` appended to the `moonraker.conf` text `base`. A section in `extra` replaces the
+/// section of the same name in `base`.
+pub fn merge_conf(base: &str, extra: &str) -> String {
+    let mut conf = base.to_owned();
+    for name in section_names(extra) {
+        conf = remove_section(&conf, &name);
+    }
+    conf.push('\n');
+    conf.push_str(extra);
+    conf
+}
+
+fn section_names(conf: &str) -> Vec<String> {
+    conf.lines()
+        .filter_map(|l| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Removes `[name]` and its lines, up to the next section header.
+fn remove_section(conf: &str, name: &str) -> String {
+    let header = format!("[{name}]");
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in conf.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            skipping = trimmed == header;
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// A running server process, on `127.0.0.1` and [`port`](Self::port). Killed on drop.
 pub struct ServerProcess {
     child: Child,

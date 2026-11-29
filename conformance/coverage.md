@@ -131,7 +131,7 @@ The runner sends API keys as headers. Logins wait for orrery's user logins (`no-
 | `access.delete_user` | To do |
 | `access.users.list` | To do |
 | `access.user.password` | To do |
-| `access.get_api_key` | Covered: `auth/keys`, `auth/operator` |
+| `access.get_api_key` | To do; Orrery's own tests in `crates/orrery/tests/auth.rs` call it |
 | `access.post_api_key` | To do |
 
 | Notification | Status |

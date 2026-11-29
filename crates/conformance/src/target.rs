@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use orrery_testkit::server::{DataDir, ServerProcess};
+use orrery_testkit::server::{DataDir, ServerProcess, merge_conf};
 use tokio::process::{Child, Command};
 
 /// Which server to test.
@@ -63,40 +63,10 @@ pub fn write_config(data: &DataDir, paths: &Paths, port: u16, extra: Option<&str
         .replace("${klippy_socket}", &data.klippy_socket().to_string_lossy())
         .replace("${data_path}", &data.path().to_string_lossy());
     if let Some(extra) = extra {
-        // A section in the case's config replaces the base config's section of the same name.
-        for name in section_names(extra) {
-            conf = remove_section(&conf, &name);
-        }
-        conf.push('\n');
-        conf.push_str(extra);
+        conf = merge_conf(&conf, extra);
     }
     std::fs::write(data.path().join("config/moonraker.conf"), conf)?;
     Ok(())
-}
-
-fn section_names(conf: &str) -> Vec<String> {
-    conf.lines()
-        .filter_map(|l| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Removes `[name]` and its lines, up to the next section header.
-fn remove_section(conf: &str, name: &str) -> String {
-    let header = format!("[{name}]");
-    let mut out = String::new();
-    let mut skipping = false;
-    for line in conf.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            skipping = trimmed == header;
-        }
-        if !skipping {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    out
 }
 
 /// Starts the server under test on `port`, with its output in `logs/stdout.log`. Killed on drop.

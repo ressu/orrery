@@ -399,3 +399,113 @@ fn scalar_query(method: &str, params: &Map<String, Value>) -> Result<Vec<(String
         })
         .collect()
 }
+
+/// One HTTP request, from [`HttpClient::get`] or [`HttpClient::post`].
+pub struct HttpRequest<'a> {
+    http: &'a HttpClient,
+    verb: &'static str,
+    path: String,
+    query: Option<String>,
+    body: Option<Value>,
+    headers: Vec<(String, String)>,
+}
+
+impl HttpRequest<'_> {
+    /// The query string, such as `name=dash`.
+    pub fn query(mut self, query: &str) -> Self {
+        self.query = Some(query.to_owned());
+        self
+    }
+
+    /// A JSON body.
+    pub fn json(mut self, body: Value) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// Sends the request. Panics if it can't be sent or the answer isn't JSON.
+    pub async fn send(self) -> Outcome {
+        let (verb, path) = (self.verb, self.path);
+        self.http
+            .request(verb, &path, self.query.as_deref(), self.body.as_ref(), &self.headers)
+            .await
+            .unwrap_or_else(|e| panic!("{verb} {path}: {e:#}"))
+    }
+}
+
+impl HttpClient {
+    pub fn get(&self, path: &str) -> HttpRequest<'_> {
+        self.build("GET", path)
+    }
+
+    pub fn post(&self, path: &str) -> HttpRequest<'_> {
+        self.build("POST", path)
+    }
+
+    fn build(&self, verb: &'static str, path: &str) -> HttpRequest<'_> {
+        HttpRequest { http: self, verb, path: path.to_owned(), query: None, body: None, headers: Vec::new() }
+    }
+}
+
+/// How a test talks to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    Ws,
+    Http,
+    Unix,
+}
+
+/// A connection over one [`Transport`], which calls methods by name: over HTTP through the
+/// route table.
+pub enum Client {
+    Ws(RpcClient),
+    Http(HttpClient),
+    Unix(RpcClient),
+}
+
+impl Client {
+    pub fn transport(&self) -> Transport {
+        match self {
+            Self::Ws(_) => Transport::Ws,
+            Self::Http(_) => Transport::Http,
+            Self::Unix(_) => Transport::Unix,
+        }
+    }
+
+    /// Calls `method` with `params` (`null` for none). Panics if the call can't be made.
+    pub async fn call(&self, method: &str, params: Value) -> Outcome {
+        let params = (!params.is_null()).then_some(params);
+        let outcome = match self {
+            Self::Ws(c) | Self::Unix(c) => c.call(method, params).await,
+            Self::Http(c) => c.call(method, params.as_ref()).await,
+        };
+        outcome.unwrap_or_else(|e| panic!("{method} over {:?}: {e:#}", self.transport()))
+    }
+
+    /// Calls `method` and returns its result. Panics if it returns an error.
+    pub async fn call_ok(&self, method: &str, params: Value) -> Value {
+        match self.call(method, params).await {
+            Ok(result) => result,
+            Err(e) => panic!("{method} over {:?} returned error {}: {}", self.transport(), e.code, e.message),
+        }
+    }
+}
+
+/// Panics unless `outcome` is the error `code`, with `message` when it's given.
+#[track_caller]
+pub fn assert_error(outcome: &Outcome, code: i64, message: Option<&str>) {
+    match outcome {
+        Ok(result) => panic!("expected error {code}, got the result {result}"),
+        Err(e) => {
+            assert_eq!(e.code, code, "error code, with the message {:?}", e.message);
+            if let Some(message) = message {
+                assert_eq!(e.message, message);
+            }
+        }
+    }
+}

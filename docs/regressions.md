@@ -61,8 +61,9 @@ checks is described there only.
   - Passwords are hashed with Argon2id. Moonraker's PBKDF2 hashes are checked, and replaced at
     the next login.
 - **Why:** see `docs/design/2026-11-21-logins.md`.
-- **Cases:** `auth/login` (both servers); `auth/users`, `auth/compat`, `auth/oneshot`,
-  `auth/lockout`, `auth/force_logins`, and `auth/proxy_login` (orrery only); and `access/trusted`.
+- **Cases:** `auth/login` (both servers) and `access/trusted`. Orrery's own tests, in
+  `crates/orrery/tests/auth.rs`, check users, `[moonraker_compat]`, one-shot tokens, lockouts,
+  `force_logins`, and proxy logins.
 
 ### auth-roles: rights come in roles, and some requests need more than Moonraker asks
 
@@ -107,8 +108,8 @@ checks is described there only.
     "Unauthorized", as in Moonraker.
 - **Why:** Moonraker gives every trusted device full control, which now includes rebooting
   the machine.
-- **Cases:** `auth/untrusted`, `auth/proxy`, and `auth/bad_key` (both servers); `auth/keys`,
-  `auth/operator`, and `auth/agent_key` (orrery only).
+- **Cases:** `auth/untrusted`, `auth/proxy`, and `auth/bad_key` (both servers). Orrery's own
+  tests, in `crates/orrery/tests/auth.rs`, check keys, the operator role, and agents' keys.
 
 ### partial-server-config: `server.config` leaves out components orrery doesn't have
 
