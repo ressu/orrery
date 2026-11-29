@@ -213,10 +213,33 @@ impl Server {
     }
 }
 
-/// Finds a free TCP port on localhost. Racy, but good enough for local test runs.
+/// Finds a free TCP port on localhost for the server under test.
+///
+/// The server binds the port only after this returns, so the port must stay free until then.
+/// A port from `bind(0)` doesn't: it comes from the kernel's ephemeral range, which outgoing
+/// connections and other parallel cases draw from too. A case whose server lost its port talks
+/// to another case's server instead. So the ports come from below the ephemeral range, and a
+/// run hands each one out once. The start depends on the process ID, so two runs at once
+/// rarely try the same ports.
 pub fn free_port() -> Result<u16> {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    Ok(listener.local_addr()?.port())
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const LOW: u32 = 10000;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let high = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|range| range.split_whitespace().next()?.parse::<u32>().ok())
+        .filter(|&start| start > LOW + 1000)
+        .unwrap_or(32768);
+    let count = high - LOW;
+    let start = std::process::id().wrapping_mul(7919) % count;
+    for _ in 0..count {
+        let offset = (start + NEXT.fetch_add(1, Ordering::Relaxed)) % count;
+        let Ok(port) = u16::try_from(LOW + offset) else { continue };
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return Ok(port);
+        }
+    }
+    bail!("no free port on 127.0.0.1 between {LOW} and {high}")
 }
 
 /// Real Klipper from `conformance/.work/klipper-src`, running the fixture printer.cfg against the
