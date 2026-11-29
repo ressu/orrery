@@ -27,6 +27,18 @@
       "keepTime": true,
       "icon": "external link",
       "targetBlank": false
+    },
+    {
+      "title": "Host",
+      "type": "link",
+      "icon": "dashboard",
+      "tooltip": "The printer's computer: Node Exporter / Nodes, from node-exporter's mixin",
+      "url": "/d/7d57716318ee0dddbac5a7f451fb7753/?${cluster:queryparam}&${instance:queryparam}",
+      "keepTime": true,
+      "includeVars": false,
+      "targetBlank": false,
+      "asDropdown": false,
+      "tags": []
     }
   ],
   "templating": {
@@ -79,6 +91,27 @@
         "includeAll": true,
         "current": {},
         "hide": 0,
+        "options": []
+      },
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "description": "The printer's cluster label, if Prometheus adds one. Only for the Host link.",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(orrery_klippy_state{job=\"$job\", instance=~\"$instance\"}, cluster)",
+          "refId": "cluster"
+        },
+        "definition": "label_values(orrery_klippy_state{job=\"$job\", instance=~\"$instance\"}, cluster)",
+        "refresh": 2,
+        "hide": 2,
+        "multi": false,
+        "includeAll": false,
+        "current": {},
         "options": []
       },
       {
