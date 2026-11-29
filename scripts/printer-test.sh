@@ -88,18 +88,27 @@ start)
   fi
   sudo systemctl stop "$unit" 2>/dev/null || true
   sudo systemctl reset-failed "$unit" 2>/dev/null || true
-  if pgrep -x orrery >/dev/null; then
-    echo "Another orrery is running (process $(pgrep -x orrery | head -1)), outside orrery-test." >&2
-    echo "Stop it first, for example with Ctrl-C in its tmux pane." >&2
-    exit 1
-  fi
+  # The services go first: orrery.service'"'"'s own process isn'"'"'t another orrery.
+  stopped_now=()
   for service in moonraker orrery; do
     if systemctl is-active --quiet "$service"; then
       sudo systemctl stop "$service"
       echo "$service" >>"$stopped"
+      stopped_now+=("$service")
       echo "Stopped $service; stop starts it again."
     fi
   done
+  if pgrep -x orrery >/dev/null; then
+    echo "Another orrery is running (process $(pgrep -x orrery | head -1)), outside orrery-test." >&2
+    echo "Stop it first, for example with Ctrl-C in its tmux pane." >&2
+    # Puts back what this run stopped, and only that.
+    for service in "${stopped_now[@]}"; do
+      sudo systemctl start "$service"
+      sed -i "/^$service\$/d" "$stopped"
+      echo "Started $service again." >&2
+    done
+    exit 1
+  fi
   args=()
   if [ -f "$dir/orrery.toml" ]; then
     args+=(--config "$dir/orrery.toml")
