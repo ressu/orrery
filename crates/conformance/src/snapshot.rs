@@ -10,10 +10,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use orrery_testkit::matcher::ADDITIONS;
 use serde_json::{Map, Value, json};
 
 use crate::case::{Case, Transport};
-use crate::matcher::ADDITIONS;
 use crate::target::Paths;
 
 pub fn path(paths: &Paths, case: &Case, transport: Transport) -> PathBuf {

@@ -5,8 +5,6 @@
 //! `conformance/README.md` for the case format.
 
 pub mod case;
-pub mod client;
-pub mod matcher;
 pub mod runner;
 pub mod snapshot;
 pub mod target;

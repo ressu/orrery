@@ -394,16 +394,11 @@ dependencies = [
  "anyhow",
  "clap",
  "fake-klippy",
- "futures-util",
- "orrery-proto",
- "regex",
- "reqwest",
+ "orrery-testkit",
  "serde",
  "serde_json",
  "serde_yaml_ng",
- "tempfile",
  "tokio",
- "tokio-tungstenite 0.30.0",
 ]
 
 [[package]]
@@ -1571,6 +1566,23 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
+]
+
+[[package]]
+name = "orrery-testkit"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "fake-klippy",
+ "futures-util",
+ "orrery-proto",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
 ]
 
 [[package]]

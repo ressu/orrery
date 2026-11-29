@@ -6,12 +6,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use fake_klippy::{FakeKlippy, Script};
+use orrery_testkit::client::{HttpClient, Outcome, Route, RpcClient};
+use orrery_testkit::matcher::{mismatches, short};
+use orrery_testkit::server::{DataDir, free_port};
 use serde_json::{Map, Value, json};
 
 use crate::case::{AgentAction, Case, DiskOp, KlippyAction, Step, Transport};
-use crate::client::{HttpClient, Outcome, Route, RpcClient};
-use crate::matcher::{mismatches, short};
-use crate::target::{DataDir, Paths, RealKlippy, Server, TargetKind, free_port};
+use crate::target::{Paths, RealKlippy, TargetKind, data_dir, start_server, write_config};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -47,7 +48,7 @@ impl RunResult {
 pub async fn run_case(settings: &Settings, case: &Case, transport: Transport) -> RunResult {
     let mut result =
         RunResult { case_id: case.id.clone(), transport, failures: Vec::new(), transcript: Vec::new(), kept: None };
-    let data = match DataDir::create(&settings.paths, &format!("{}-{}", case.id, transport.as_str())) {
+    let data = match data_dir(&settings.paths, &format!("{}-{}", case.id, transport.as_str())) {
         Ok(d) => d,
         Err(e) => {
             result.failures.push(format!("setup: {e:#}"));
@@ -92,7 +93,7 @@ async fn run_steps(
     result: &mut RunResult,
 ) -> Result<()> {
     let port = free_port()?;
-    data.write_config(&settings.paths, port, case.config.as_deref())?;
+    write_config(data, &settings.paths, port, case.config.as_deref())?;
     data.write_files(&case.files)?;
     let real = if case.uses_klippy() && settings.real_klipper {
         Some(RealKlippy::start(&settings.paths, data).await?)
@@ -107,7 +108,7 @@ async fn run_steps(
     } else {
         None
     };
-    let server = Server::start(settings.target, &settings.paths, data, port).await?;
+    let server = start_server(settings.target, &settings.paths, data, port).await?;
     let ws = RpcClient::connect(&server.ws_url()).await?;
     let unix = match transport {
         Transport::Unix => Some(RpcClient::connect_unix(&data.path().join("comms/moonraker.sock")).await?),
@@ -317,7 +318,7 @@ async fn run_step(ctx: &mut Ctx, step: &Step, index: usize, result: &mut RunResu
                 other => other.to_string(),
             };
             let headers: Vec<(String, String)> = d.headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let crate::client::Download { status, content_type, filename, body } =
+            let orrery_testkit::client::Download { status, content_type, filename, body } =
                 ctx.http.download(&path, &headers).await?;
             result.transcript.push(json!({"step": index + 1, "download": d.download, "status": status}));
             if status != d.expect_status {

@@ -5,10 +5,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use conformance::case::{self, Case, Transport};
-use conformance::client::Route;
 use conformance::runner::{RunResult, Settings, run_case};
 use conformance::snapshot;
 use conformance::target::{Paths, TargetKind};
+use orrery_testkit::client::Route;
 use tokio::sync::Semaphore;
 
 #[derive(Parser)]

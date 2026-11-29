@@ -14,6 +14,7 @@ orrery-agent = { path = "crates/orrery-agent" }
 orrery-build = { path = "crates/orrery-build" }
 orrery-dbus = { path = "crates/orrery-dbus" }
 fake-klippy = { path = "crates/fake-klippy" }
+orrery-testkit = { path = "crates/orrery-testkit" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

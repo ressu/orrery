@@ -26,6 +26,7 @@ the larger features.
 | `crates/orrery-proto` | Shared wire formats: Klippy socket framing and JSON-RPC envelopes |
 | `crates/orrery-build` | What a build is: its version, whether it's a release, and its target |
 | `crates/fake-klippy` | A scriptable stand-in for Klipper's API socket |
+| `crates/orrery-testkit` | Starts a server for a test and talks to it; the conformance runner uses it |
 | `crates/conformance` | The conformance test runner |
 | `conformance/` | Test cases, fixtures, and recorded snapshots |
 | `scripts/` | The installer, release archives, and copying builds to a printer |
