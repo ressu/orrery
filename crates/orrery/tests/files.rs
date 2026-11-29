@@ -392,7 +392,7 @@ async fn a_ufp_file_is_kept_as_it_was_and_printed_from_its_gcode() {
 
 /// The watcher leaves out what clients don't need. Where Moonraker announces every step,
 /// Orrery waits until the folder is quiet and announces the outcome. See file-watcher in
-/// docs/regressions.md.
+/// docs/differences.md.
 #[tokio::test]
 async fn the_watcher_leaves_out_what_clients_dont_need() {
     let orrery = Orrery::new().start().await;

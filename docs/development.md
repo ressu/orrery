@@ -24,8 +24,13 @@ Each kind of shortfall has one name and one place, so none is filed as another:
 - **Known issue:** Orrery works, but less well than it should: slow, wasteful, or awkward. This
   includes Moonraker behaviour that Orrery copies on purpose. Listed in
   [known-issues.md](known-issues.md).
-- **Difference:** Orrery does something another way, and nothing is lost. Described in
-  [comparison.md](comparison.md).
+- **Difference:** Orrery does something another way on purpose, and nothing is lost. Listed in
+  [differences.md](differences.md), with or without a case. A case that shows one is marked
+  `known_difference`, as a regression's is marked `known_regression`.
+
+[comparison.md](comparison.md) is the overview of all of these, for users. What the import
+brings over from Moonraker, and what it leaves out, is none of these either: it's listed with
+the import, in [install.md](install.md#importing-moonrakers-data).
 
 A feature Orrery adds, which Moonraker doesn't have, is none of these: it's described in the
 configuration docs. Planned work is on the backlog, whatever kind it is.
@@ -49,6 +54,7 @@ configuration docs. Planned work is on the backlog, whatever kind it is.
 | `scripts/` | The installer, release archives, and copying builds to a printer |
 | `docs/comparison.md` | What you lose, gain, and should look out for, compared with Moonraker |
 | `docs/regressions.md` | What Moonraker does that Orrery doesn't, or does worse |
+| `docs/differences.md` | What Orrery does another way on purpose |
 | `docs/known-issues.md` | Where Orrery works, but less well than it should |
 | `docs/design/` | The plan, its decision log, and design notes |
 | `spikes/` | Throwaway experiments, each a standalone crate outside the workspace |

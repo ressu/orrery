@@ -55,6 +55,11 @@ Mixing the two causes trouble:
   sees what a client sees, and the cases port almost step for step.
 - **All 34 cases move now,** one area at a time. Until the last one moves, no new Orrery-only
   case is added.
+- **Step 4 sorts by what an entry is, not by its case** (user, 2026-11-29). A regression is
+  something Orrery lacks next to Moonraker, and stays in `docs/regressions.md` with or without a
+  case. A deliberate difference goes in a new `docs/differences.md`, with the same entry format;
+  a case that shows one is marked `known_difference`. `docs/comparison.md` stays the overview.
+  The words are in `docs/development.md`, "Words".
 
 ## Plan
 
@@ -109,4 +114,5 @@ of `update/agent` may become unit tests of the updater.
    `conformance/coverage.md` and `docs/regressions.md` pointing at the tests.
 3. **The runner drops `targets`** and what only Orrery-only cases used, such as `via` on agent
    steps. `conformance/README.md` says that a case runs against Moonraker. *Done.*
-4. **`docs/regressions.md` keeps only what a shared case checks** (item 4 of the proposal).
+4. **`docs/regressions.md` keeps only what Orrery lacks,** and the differences move to
+   `docs/differences.md`, as decided above, not as item 4 of the proposal says. *Done.*

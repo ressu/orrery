@@ -5,7 +5,7 @@ description: >
   by design. A reply with neither result nor error is an agent error in both.
 transports: [ws, http, unix]
 klippy: none
-known_regression: agent-null-result
+known_difference: agent-null-result
 steps:
   - agent:
       connect:

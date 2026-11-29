@@ -7,7 +7,7 @@ before: `trusted_clients`, `cors_domains`, and Fluidd's API key behave as in Moo
 that orrery starts need no key. User logins come later.
 
 **Status (2026-11-21):** built, except user logins. What differs from Moonraker is in
-`auth-roles` and `no-logins` in `docs/regressions.md`.
+`auth-roles` and `logins` in `docs/differences.md`.
 
 Moonraker gives full rights to everything it trusts: whole IP ranges, every logged-in user, and
 its one API key. Since 2026-11-20 orrery can reboot the printer and control services, so that

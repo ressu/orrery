@@ -326,7 +326,7 @@ Tiers, in order:
 - **2026-11-20: service control is in.** The service list with live state, start, stop, and
   restart, reboot and shutdown through logind, Klipper's log rollover, `server.restart`, and
   agents run as systemd units (`systemd_unit`, with user units listed as `user/<unit>`). The
-  differences from Moonraker are in `no-service-control` in `docs/regressions.md`. Notable
+  differences from Moonraker are in `service-control` in `docs/differences.md`. Notable
   choices:
   - An instance id that isn't a service is `(unknown)`, not `klipper` or `moonraker`, so on a
     machine with several printers a restart button can't reach another printer's Klipper.
@@ -348,8 +348,8 @@ Tiers, in order:
   database. Proxy headers count only from a trusted proxy, and a browser request from another
   site gets nothing from a trusted network. With a `moonraker.conf`, trusted networks and the
   API key are `admin`, as in Moonraker. See
-  [2026-11-20-authorization.md](2026-11-20-authorization.md), and `auth-roles` and `no-logins`
-  in `docs/regressions.md`.
+  [2026-11-20-authorization.md](2026-11-20-authorization.md), and `auth-roles` and `logins`
+  in `docs/differences.md`.
 
 ## Open work
 

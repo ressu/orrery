@@ -7,7 +7,8 @@ update page works without changes. Its config lives in `orrery.toml`, as all of 
 that eases the move, so a migrated printer works before its config is converted.
 
 **Status (2026-11-22):** built, as `crates/orrery-updater`. The differences from Moonraker are
-`update-agent` and `update-safety` in `docs/regressions.md`.
+`update-agent` and `update-safety` in `docs/differences.md`, and what's missing is
+`update-entry-types` in `docs/regressions.md`.
 
 The update manager was one of the last gaps that kept orrery from daily use on bluev2. Before
 it, orrery had no `machine.update.*` methods, so Fluidd showed no update list.
@@ -374,7 +375,7 @@ which read like orrery's own self-update (renamed 2026-11-22).
 
 ## Differences from Moonraker
 
-Each one is in `docs/regressions.md`, under `update-agent` or `update-safety`.
+Each one is in `docs/differences.md`, under `update-agent` or `update-safety`.
 
 1. Methods have roles: `status` for viewers, the rest for admins.
 2. A branch that diverges during an update isn't reset. A diverged repo is invalid in Moonraker

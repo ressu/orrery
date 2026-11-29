@@ -125,8 +125,16 @@ everything earlier imports wrote.
 
 Imported users log in with the same password as before. Until you give them roles, they're
 `admin`, as every Moonraker user is; see [Users and logins](configuration/access.md#users-and-logins).
-For what the import leaves out, see "Your data" in
-[Orrery compared with Moonraker](comparison.md#what-to-look-out-for).
+The import leaves out:
+
+- users' signing keys, so everyone logs in again, with the same password;
+- users' groups, which Moonraker doesn't use;
+- Spoolman's active spool, so you pick the spool again;
+- Moonraker's own state, the update manager's state, and the gcode metadata cache, which
+  Orrery makes again as it runs. Until an entry is updated once under Orrery, it has no
+  rollback data;
+- the data of a Moonraker older than v0.9.0, in `moonraker.db/`; updating Moonraker and
+  starting it once moves it to the file the import reads.
 
 ## Updating Orrery
 

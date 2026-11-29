@@ -308,5 +308,6 @@ setup again after you add an entry, so polkit allows its service.
 `moonraker` in `managed_services` restarts nothing, since Orrery isn't Moonraker.
 
 For how the update manager differs from Moonraker's, see
-[Orrery compared with Moonraker](../comparison.md), and `update-agent` and `update-safety` in
-[regressions.md](../regressions.md) for the details.
+[Orrery compared with Moonraker](../comparison.md), `update-agent` and `update-safety` in
+[differences.md](../differences.md), and `update-entry-types` in
+[regressions.md](../regressions.md), for the details.

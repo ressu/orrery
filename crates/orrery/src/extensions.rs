@@ -5,7 +5,7 @@
 //!
 //! One difference from Moonraker: a reply of `"result": null` from an agent is a success here.
 //! Moonraker reads a missing `result` and a `null` one the same way, and turns both into an
-//! agent error (`agent-null-result` in docs/regressions.md).
+//! agent error (`agent-null-result` in docs/differences.md).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

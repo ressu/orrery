@@ -116,8 +116,8 @@ fixture in `fixtures/files/`.
 
 ## Authorization
 
-The runner sends API keys as headers. Logins wait for orrery's user logins (`no-logins` in
-`docs/regressions.md`). The cases under `auth/` cover trusted networks, proxy headers, and keys.
+The runner sends API keys as headers. Logins are described under `logins` in
+`docs/differences.md`. The cases under `auth/` cover trusted networks, proxy headers, and keys.
 
 | Method | Status |
 |---|---|
@@ -165,7 +165,7 @@ The runner sends API keys as headers. Logins wait for orrery's user logins (`no-
 ## Update manager
 
 The `orrery-updater` agent answers these (`update-agent` and `update-safety` in
-`docs/regressions.md`). No case checks them against Moonraker: Orrery's own tests, in
+`docs/differences.md`, `update-entry-types` in `docs/regressions.md`). No case checks them against Moonraker: Orrery's own tests, in
 `crates/orrery/tests/update.rs`, check the agent's answers and refusals, without network
 access. Real updates are checked on a printer, and in the agent's unit tests against local git
 repos and a stand-in for GitHub. Those tests also cover Klipper's entry: Klipper or Kalico, its
@@ -186,7 +186,7 @@ sections, the source from `orrery.toml`, plugin links, collisions, and unencrypt
 
 ## Spoolman
 
-The `orrery-spoolman` agent answers these (`spoolman-agent` in `docs/regressions.md`). The case
+The `orrery-spoolman` agent answers these (`spoolman-agent` in `docs/differences.md`). The case
 is orrery only, with a test agent standing in for it. `crates/orrery-spoolman/tests/agent.rs`
 checks the agent itself, against stand-ins for orrery and Spoolman.
 

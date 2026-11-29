@@ -2,8 +2,9 @@
 
 What you lose, what you gain, and what to look out for when you switch from Moonraker. It's an
 overview, not a list of everything Orrery does: the details are in the
-[configuration docs](configuration/README.md) and in [regressions.md](regressions.md), which lists each
-difference the conformance cases check. What's missing here is also the list to build from.
+[configuration docs](configuration/README.md), in [regressions.md](regressions.md), which lists what
+Orrery lacks, and in [differences.md](differences.md), which lists what it does another way on
+purpose. What's missing here is also the list to build from.
 
 ## What you lose
 
@@ -80,13 +81,8 @@ difference the conformance cases check. What's missing here is also the list to 
 - **Your data.** Orrery keeps its own database, `database/orrery.redb`, and doesn't read or
   change Moonraker's. `orrery-import` brings over Moonraker's settings, webcams, print history,
   job queue, API key, and users with their passwords
-  ([Importing Moonraker's data](install.md#importing-moonrakers-data)). It leaves out:
-  - users' signing keys, so everyone logs in again, with the same password;
-  - users' groups, which Moonraker doesn't use;
-  - Moonraker's own state, the update manager's state, and the gcode metadata cache, which
-    Orrery rebuilds;
-  - the data of a Moonraker older than v0.9.0, in `moonraker.db/`; updating Moonraker and
-    starting it once moves it to the file the import reads.
+  ([Importing Moonraker's data](install.md#importing-moonrakers-data), which also lists what
+  it leaves out). Everyone logs in again, with the same password.
 - **Permissions after the switch.** With `moonraker.conf` alone, trusted networks and the API
   key are `admin`, as before. Once you give roles, Fluidd's Authentication settings need
   `admin`. Host names in `trusted_clients` are skipped, with a warning.
@@ -94,6 +90,5 @@ difference the conformance cases check. What's missing here is also the list to 
   every caller look like the proxy, as in Moonraker. Orrery warns about it at startup.
 - **The log** is `logs/orrery.log`, still served at Moonraker's address. A new file starts at
   midnight UTC.
-- **Spoolman's active spool** starts empty, since Moonraker's isn't imported.
 - **Agents written for Moonraker** work unchanged. One difference: a `null` result is passed on
   as a result, where Moonraker returns an error.

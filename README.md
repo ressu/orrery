@@ -106,6 +106,7 @@ Moonraker works without changes. Orrery's own settings, and any new ones you add
 | [Configuring Orrery](docs/configuration/README.md) | `orrery.toml`, and the settings Orrery reads from `moonraker.conf` |
 | [Orrery compared with Moonraker](docs/comparison.md) | What you lose, gain, and should look out for when you switch |
 | [Regressions](docs/regressions.md) | What Moonraker does that Orrery doesn't, or does worse |
+| [Differences](docs/differences.md) | What Orrery does another way on purpose |
 | [Known issues](docs/known-issues.md) | Where Orrery works, but less well than it should |
 | [Changelog](CHANGELOG.md) | What changes in each release |
 | [Developing Orrery](docs/development.md) | Building, testing, and making a release |

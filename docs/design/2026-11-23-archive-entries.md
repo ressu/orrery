@@ -10,7 +10,7 @@ service list also gains every service that an update manager entry names in
 
 **Status (2026-11-23):** built, in `crates/orrery-updater/src/archive.rs`, with the service list
 in `crates/orrery/src/services.rs` (`update_manager_units`). The differences from Moonraker are
-in `update-agent` in docs/regressions.md.
+in `update-agent` in docs/differences.md.
 
 ## Why
 
@@ -178,7 +178,7 @@ Orrery list any unit it likes:
 
 This applies to every entry type, so a `git_repo` entry such as crowsnest no longer needs its
 line in `moonraker.asvc` either. It's a difference from Moonraker, and gets a line in
-`update-agent` in docs/regressions.md.
+`update-agent` in docs/differences.md.
 
 ## Not in this change
 
