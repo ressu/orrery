@@ -1,0 +1,7 @@
+# Keys for the dashboards.
+[authorization.keys]
+operator = ["homeassistant"] # the house
+viewer = "dashboard"
+
+[agent.spoolman]
+command = "~/orrery/agents/orrery-spoolman"

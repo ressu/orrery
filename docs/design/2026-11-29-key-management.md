@@ -197,8 +197,9 @@ built. The case checks the entry with `config_edits` on and off.
 ## Library and footprint
 
 `toml_edit` keeps comments, blank lines and key order, and Cargo uses it for `cargo add`. It
-comes from the same project as the `toml` crate Orrery already uses. Its size on the aarch64
-musl release build is measured before it's added, as for the login crates.
+comes from the same project as the `toml` crate Orrery already uses, and shares its parser and
+writer, so it brings no other crate. On the aarch64 musl release build it adds 160 KB, about
+1.5% of Orrery's 10.7 MB (measured 2026-11-29, `spikes/toml-edit`).
 
 ## Docs that change
 

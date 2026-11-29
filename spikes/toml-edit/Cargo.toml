@@ -1,0 +1,30 @@
+# toml_edit spike: what editing orrery.toml with comments kept adds to a binary that already
+# reads TOML with the `toml` crate, as Orrery does.
+# Standalone (its own workspace) so its dependencies stay out of the main build.
+# See docs/design/2026-11-29-key-management.md.
+[package]
+name = "toml-edit-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[profile.release]
+strip = true
+lto = "thin"
+
+[dependencies]
+# The same features as Orrery's.
+toml = { version = "1.2.1", default-features = false, features = ["parse", "preserve_order", "serde"] }
+serde_json = "1"
+toml_edit = { version = "0.25", optional = true, default-features = false, features = ["parse", "display"] }
+
+[[bin]]
+name = "baseline"
+path = "src/bin/baseline.rs"
+
+[[bin]]
+name = "toml_edit"
+path = "src/bin/toml_edit.rs"
+required-features = ["toml_edit"]
