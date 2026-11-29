@@ -56,10 +56,14 @@ pub struct Case {
     /// Tags select tiers: `real-klippy` cases also run against real Klipper.
     #[serde(default)]
     pub tags: Vec<String>,
-    /// Known difference from Moonraker (an id in docs/regressions.md). Failures are reported but
-    /// don't fail the run; a pass is reported so the entry can be removed.
+    /// Something Orrery lacks next to Moonraker (an id in docs/regressions.md). Failures are
+    /// reported but don't fail the run; a pass is reported so the mark can be removed.
     #[serde(default)]
     pub known_regression: Option<String>,
+    /// Something Orrery does differently on purpose (an id in docs/differences.md), reported
+    /// as `known_regression` is.
+    #[serde(default)]
+    pub known_difference: Option<String>,
     /// Response paths whose values vary between runs, ignored in snapshot comparisons.
     #[serde(default)]
     pub ignore: Vec<String>,
@@ -91,6 +95,15 @@ impl Case {
 
     pub fn waits_ready(&self) -> bool {
         self.wait_ready.unwrap_or(self.uses_klippy())
+    }
+
+    /// The case's mark, as `("regression", id)` or `("difference", id)`.
+    pub fn known(&self) -> Option<(&'static str, &str)> {
+        match (&self.known_regression, &self.known_difference) {
+            (Some(id), _) => Some(("regression", id)),
+            (None, Some(id)) => Some(("difference", id)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -405,6 +418,9 @@ fn load(path: &Path, area: &str) -> Result<Case> {
     case.path = path.to_path_buf();
     if case.steps.is_empty() {
         bail!("{}: no steps", path.display());
+    }
+    if case.known_regression.is_some() && case.known_difference.is_some() {
+        bail!("{}: known_regression and known_difference both set; a case shows one or the other", path.display());
     }
     Ok(case)
 }

@@ -64,8 +64,10 @@ Other case fields:
   same name.
 - `tags: [real-klippy]` also runs the case against real Klipper. Only tag cases that don't drive
   the fake.
-- `known_regression: <id>` marks a known difference listed in `docs/regressions.md`. The case is
-  still reported, but its failure doesn't fail the run.
+- `known_regression: <id>` marks something Orrery lacks next to Moonraker, listed in
+  `docs/regressions.md`. `known_difference: <id>` marks something Orrery does differently on
+  purpose, listed in `docs/differences.md`. A marked case is still reported, but its failure
+  doesn't fail the run. A case has one mark at most.
 - `ignore: [result.files.*.filename]` lists response paths that vary between runs. They're left out
   of snapshot comparisons.
 - `files:` lists files to put in the data directory before the server starts, as

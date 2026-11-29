@@ -145,15 +145,15 @@ fn report(cli: &Cli, cases: &[Case], results: &[RunResult]) -> bool {
         if r.passed() {
             cell.0 += 1;
         }
-        let status = match (&case.known_regression, r.passed()) {
+        let status = match (case.known(), r.passed()) {
             (None, true) => {
                 if let Some(kept) = &r.kept {
                     println!("pass: {} [{}]\n    data dir kept: {kept}", r.case_id, r.transport.as_str());
                 }
                 continue;
             }
-            (Some(id), true) => format!("PASS (known regression {id} no longer fails; remove the mark)"),
-            (Some(id), false) => format!("known regression {id}"),
+            (Some((kind, id)), true) => format!("PASS (known {kind} {id} no longer fails; remove the mark)"),
+            (Some((kind, id)), false) => format!("known {kind} {id}"),
             (None, false) => {
                 ok = false;
                 "FAIL".to_owned()
