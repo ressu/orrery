@@ -55,22 +55,34 @@ operator = ["homeassistant", "mobileraker"]
 viewer = "dashboard"
 ```
 
-Orrery makes a secret for each new key when it starts. A key name may use letters, digits, `_`,
-and `-`. To remove a key, delete its name and restart Orrery: the key stops working.
-
-To see a key's secret, so you can give it to the program, run:
+A key name may use letters, digits, `_`, and `-`. To add a key and print its secret, so you can
+give it to the program, run:
 
 ```
-~/orrery/orrery key show <name>
+~/orrery/orrery key create <name> --role <role>
 ```
 
-`<name>` is the key's name, such as `homeassistant`. These commands need Orrery running:
+`<name>` is the key's name, such as `homeassistant`. Orrery adds the name to the role's list in
+`orrery.toml`, keeping the rest of the file and its comments as they are, and the key works at
+once. These commands need Orrery running:
 
 | Command | What it does |
 |---|---|
 | `orrery key list` | Lists the keys and their roles |
 | `orrery key show <name>` | Prints the key's secret |
 | `orrery key rotate <name>` | Replaces the key's secret with a new one. The old one stops working |
+| `orrery key create <name> --role <role>` | Adds the key to `orrery.toml` under the role, and prints its secret |
+| `orrery key role <name> <role>` | Moves the key to another role in `orrery.toml`. It keeps its secret |
+| `orrery key delete <name>` | Removes the key from `orrery.toml`, and deletes its secret. It stops working |
+
+You can also edit `[authorization.keys]` by hand. Orrery makes a secret for each new key when it
+starts, and deletes the secret of a key that's gone. After a change by hand, restart Orrery
+before you use `orrery key create`, `role`, or `delete`: they refuse to edit a file that changed
+since Orrery started.
+
+To stop Orrery from editing `orrery.toml`, set `config_edits = false` in its `[server]` section.
+Then `create`, `role`, and `delete` are refused, and `list`, `show`, and `rotate` still work,
+since secrets aren't in the config. Writing the file from Fluidd's config editor works either way.
 
 The secrets are in Orrery's database, not in the config, so a backup of the config folder
 doesn't hold them.

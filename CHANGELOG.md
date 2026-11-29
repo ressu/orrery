@@ -8,6 +8,12 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Added
 
+- `orrery key create <name> --role <role>` adds an API key to `orrery.toml` and prints its
+  secret, `orrery key role <name> <role>` moves a key to another role, and
+  `orrery key delete <name>` removes it. Each works at once, without a restart, and keeps the
+  rest of `orrery.toml` and its comments as they are. `[server] config_edits = false` stops
+  Orrery from editing `orrery.toml`. See [API keys](docs/configuration/access.md#api-keys).
+
 - Orrery reports its own numbers and the printer's to Prometheus at `/metrics`: CPU time and
   memory of Orrery, its agents, and Klipper; requests and how long they took; notifications;
   temperatures, fans, and the print. It needs the `viewer` role. `[metrics] enabled = false`

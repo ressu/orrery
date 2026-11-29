@@ -83,6 +83,7 @@ Orrery doesn't use Moonraker's other options, such as `ssl_port`, but it keeps t
 | `klippy_uds_address` | `~/printer_data/comms/klippy.sock` | Klipper's API socket |
 | `max_upload_size` | `1024` | The largest upload, in MiB |
 | `use_xheaders` | `true` | Whether Orrery reads a proxy's `X-Real-Ip` and `X-Forwarded-For`; see [Proxies](access.md#proxies) |
+| `config_edits` | `true` | Orrery's own, only in `orrery.toml`. `false` stops Orrery from editing `orrery.toml`, such as for `orrery key create`; see [API keys](access.md#api-keys) |
 
 ### `[file_manager]`
 

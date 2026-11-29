@@ -9,8 +9,9 @@
 //!
 //! orrery makes each key's secret on startup, and keeps the secrets in a redb table of their
 //! own, which `server.database.*` can't reach. A secret whose key is gone from the config is
-//! deleted. An admin can read a key again, or rotate it; to add or remove a key, edit the
-//! config.
+//! deleted. An admin can read a key again, or rotate it. Creating or deleting a key in
+//! `[authorization.keys]`, or changing its role, edits `orrery.toml` ([`crate::config_edit`]),
+//! and takes effect at once (docs/design/2026-11-29-key-management.md).
 
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -21,6 +22,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::agents::Agents;
+use crate::api::ApiError;
 use crate::auth::{Access, Role};
 use crate::compat::MoonrakerCompat;
 use crate::config::Config;
@@ -55,7 +57,7 @@ impl Secret {
 }
 
 pub struct Keys {
-    specs: Vec<Spec>,
+    specs: RwLock<Vec<Spec>>,
     secrets: RwLock<HashMap<String, Secret>>,
 }
 
@@ -95,16 +97,17 @@ impl Keys {
             }
         }
         db.commit(tx)?;
-        Ok(Self { specs, secrets: RwLock::new(secrets) })
+        Ok(Self { specs: RwLock::new(specs), secrets: RwLock::new(secrets) })
     }
 
     /// The startup log line: every key, with its role.
     pub fn log_settings(&self) {
-        if self.specs.is_empty() {
+        let specs = self.specs.read().expect("specs lock");
+        if specs.is_empty() {
             tracing::info!(target: "orrery::auth", "Authorization: no keys");
             return;
         }
-        let list: Vec<String> = self.specs.iter().map(|s| format!("{} ({})", s.name, describe_role(s))).collect();
+        let list: Vec<String> = specs.iter().map(|s| format!("{} ({})", s.name, describe_role(s))).collect();
         tracing::info!(target: "orrery::auth", "Authorization: keys: {}", list.join(", "));
     }
 
@@ -119,7 +122,8 @@ impl Keys {
                 found = Some(name.clone());
             }
         }
-        let spec = self.specs.iter().find(|s| Some(&s.name) == found.as_ref())?;
+        let specs = self.specs.read().expect("specs lock");
+        let spec = specs.iter().find(|s| Some(&s.name) == found.as_ref())?;
         Some(Access {
             role: Some(spec.role),
             agent: spec.agent.clone(),
@@ -133,17 +137,65 @@ impl Keys {
     /// Each key's name and role, as the startup log shows them: `homeassistant` and
     /// `operator`, `agent.spoolman` and `agent spoolman`.
     pub fn list(&self) -> Vec<(String, String)> {
-        self.specs.iter().map(|s| (s.name.clone(), describe_role(s))).collect()
+        self.specs.read().expect("specs lock").iter().map(|s| (s.name.clone(), describe_role(s))).collect()
     }
 
     /// The names of the keys the config declares.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.specs.iter().map(|s| s.name.as_str())
+    pub fn names(&self) -> Vec<String> {
+        self.specs.read().expect("specs lock").iter().map(|s| s.name.clone()).collect()
     }
 
     /// Whether the config declares a key of this name.
     pub fn exists(&self, name: &str) -> bool {
-        self.specs.iter().any(|s| s.name == name)
+        self.specs.read().expect("specs lock").iter().any(|s| s.name == name)
+    }
+
+    /// The role of a key that `[authorization.keys]` lists, or where the key is declared
+    /// instead, for a refusal: an agent's table or `[moonraker_compat]`.
+    pub fn listed_role(&self, name: &str) -> Result<Role, ApiError> {
+        let specs = self.specs.read().expect("specs lock");
+        match specs.iter().find(|s| s.name == name) {
+            None => Err(ApiError::not_found(format!(
+                "No key named {name}: keys are listed by role in orrery.toml's [authorization.keys]"
+            ))),
+            Some(Spec { agent: Some(agent), .. }) => Err(ApiError::bad_request(format!(
+                "{name} is the agent {agent}'s key, which [agent.{agent}] in orrery.toml declares: set its role, or \
+                 remove the agent, there"
+            ))),
+            Some(s) if s.name == MOONRAKER_KEY => Err(ApiError::bad_request(
+                "moonraker is Moonraker's API key, which [moonraker_compat] legacy_api_key sets: set its role there, \
+                 or false to turn it off",
+            )),
+            Some(s) => Ok(s.role),
+        }
+    }
+
+    /// Adds a key that `orrery.toml` now lists, and returns its new secret.
+    pub fn create(&self, db: &Database, name: &str, role: Role) -> Result<String> {
+        let secret = new_secret()?;
+        let tx = db.raw().begin_write()?;
+        tx.open_table(CREDENTIALS)?.insert(name, secret.as_str())?;
+        db.commit(tx)?;
+        self.specs.write().expect("specs lock").push(Spec { name: name.to_owned(), role, agent: None });
+        self.secrets.write().expect("secrets lock").insert(name.to_owned(), Secret::new(secret.clone()));
+        Ok(secret)
+    }
+
+    /// Removes a key that `orrery.toml` no longer lists, with its secret.
+    pub fn delete(&self, db: &Database, name: &str) -> Result<()> {
+        self.specs.write().expect("specs lock").retain(|s| s.name != name);
+        self.secrets.write().expect("secrets lock").remove(name);
+        let tx = db.raw().begin_write()?;
+        tx.open_table(CREDENTIALS)?.remove(name)?;
+        db.commit(tx)?;
+        Ok(())
+    }
+
+    /// Gives a key the role `orrery.toml` now lists it under.
+    pub fn set_role(&self, name: &str, role: Role) {
+        if let Some(spec) = self.specs.write().expect("specs lock").iter_mut().find(|s| s.name == name) {
+            spec.role = role;
+        }
     }
 
     /// A key's secret.
@@ -198,7 +250,7 @@ fn specs(config: &Config, agents: &Agents, compat: &MoonrakerCompat) -> Result<V
             let Some(name) = name.as_str() else {
                 bail!("[authorization.keys] {role_name}: {name} isn't a key name in quotes");
             };
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            if !valid_name(name) {
                 bail!("[authorization.keys] {role_name}: {name:?}: a key name may use letters, digits, '_' and '-'");
             }
             if name == MOONRAKER_KEY {
@@ -223,6 +275,11 @@ fn specs(config: &Config, agents: &Agents, compat: &MoonrakerCompat) -> Result<V
         specs.push(Spec { name: MOONRAKER_KEY.into(), role, agent: None });
     }
     Ok(specs)
+}
+
+/// Whether a key may have this name: letters, digits, `_` and `-`.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// A new secret, in the format of Moonraker's API key: 32 lowercase hex characters, here 128

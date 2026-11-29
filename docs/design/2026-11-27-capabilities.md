@@ -28,7 +28,10 @@ others. Entries can carry what a client needs, as `file_formats` carries its for
 - **What each enables is written down** in `docs/capabilities.md`, so a client can build on a
   capability (user, 2026-11-27). Not strictly, until clients use them: a capability can gain a
   feature without a new version until then.
-- **No vendor name**, so Moonraker could take it up, as with `file_info`.
+- **No vendor name**, so Moonraker could take it up, as with `file_info`. A capability only
+  Orrery can have, whose methods are Orrery's own, gets the `orrery_` prefix instead, such as
+  `orrery_api_keys` (user, 2026-11-29; see
+  [Managing API keys](2026-11-29-key-management.md#capability)).
 
 ## The first ones
 

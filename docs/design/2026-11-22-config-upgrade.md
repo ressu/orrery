@@ -224,7 +224,9 @@ value in both files say nothing.
 ## Edits don't upgrade
 
 When orrery later edits `orrery.toml` itself, such as to give a user a role, it changes only
-what was asked for. It never upgrades the file on the side: the config is the user's, and
+what was asked for. `[server] config_edits = false` turns every such edit off, and
+`orrery config upgrade` checks it too: it refuses, unless run with `--force` (user, 2026-11-29;
+see [Managing API keys](2026-11-29-key-management.md#turning-edits-off)). It never upgrades the file on the side: the config is the user's, and
 rewriting it while doing something else doesn't respect that (user, 2026-11-22). An edit to a
 part whose layout differs between the file's version and the current one is refused, with the
 command to upgrade first.

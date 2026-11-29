@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::api::{ApiError, ApiResult, Request, RequestType, Transports, handler};
 use crate::auth::Network;
 use crate::config::Config;
+use crate::config_edit::KeyChange;
 use crate::server::App;
 use crate::users::{LOCAL_SOURCE, TokenType, Users};
 
@@ -103,6 +104,9 @@ pub fn register_endpoints(app: &Arc<App>) {
     r.register("/orrery/access/key/list", &[RequestType::Get], Transports::All, handler(key_list));
     r.register("/orrery/access/user/list", &[RequestType::Get], Transports::All, handler(user_list));
     r.register("/orrery/access/key/rotate", &[RequestType::Post], Transports::All, handler(key_rotate));
+    r.register("/orrery/access/key/create", &[RequestType::Post], Transports::All, handler(key_create));
+    r.register("/orrery/access/key/delete", &[RequestType::Post], Transports::All, handler(key_delete));
+    r.register("/orrery/access/key/set_role", &[RequestType::Post], Transports::All, handler(key_set_role));
 }
 
 /// Fluidd's API key: `access.get_api_key` reads it and `access.post_api_key` makes a new one,
@@ -163,8 +167,75 @@ async fn key_rotate(app: Arc<App>, req: Request) -> ApiResult {
 fn rotate(app: &App, _req: &Request, name: &str) -> ApiResult {
     let secret = app.keys.rotate(&app.database, name)?;
     tracing::info!(target: "orrery::auth", "Rotated the key {name}");
-    app.revoke_key(name);
+    app.revoke_key(name, "rotated");
     Ok(json!(secret))
+}
+
+/// `orrery.access.key.create {name, role}`: lists a new key under its role in `orrery.toml`,
+/// and returns its secret. The key works at once.
+async fn key_create(app: Arc<App>, req: Request) -> ApiResult {
+    app.config_edits.check_enabled()?;
+    let name = req.args.str("name")?;
+    let role = role_arg(&req)?;
+    if !crate::keys::valid_name(&name) {
+        return Err(ApiError::bad_request(format!("{name:?}: a key name may use letters, digits, '_' and '-'")));
+    }
+    if name == crate::keys::MOONRAKER_KEY {
+        return Err(ApiError::bad_request(
+            "The name moonraker is for Moonraker's API key, which [moonraker_compat] legacy_api_key sets",
+        ));
+    }
+    if let Ok(old) = app.keys.listed_role(&name) {
+        return Err(ApiError::bad_request(format!("The key {name} is already listed under {old} in orrery.toml.")));
+    }
+    if app.keys.exists(&name) {
+        return Err(ApiError::bad_request(format!("The key {name} already exists")));
+    }
+    if app.users.get(&name).is_some() || app.users.listed(&name) {
+        return Err(ApiError::bad_request(format!(
+            "{name} is a user's name, so a key can't have it: the user list shows keys too"
+        )));
+    }
+    app.config_edits.edit_keys(KeyChange::Add { name: &name, role: role.as_str() })?;
+    let secret = app.keys.create(&app.database, &name, role)?;
+    tracing::info!(target: "orrery::auth", "Created the key {name} ({role}) in orrery.toml");
+    Ok(json!({"name": name, "role": role.as_str(), "key": secret}))
+}
+
+/// `orrery.access.key.delete {name}`: takes a key out of `orrery.toml` and deletes its secret.
+/// Connections that used it lose its role at once.
+async fn key_delete(app: Arc<App>, req: Request) -> ApiResult {
+    app.config_edits.check_enabled()?;
+    let name = req.args.str("name")?;
+    let role = app.keys.listed_role(&name)?;
+    app.config_edits.edit_keys(KeyChange::Remove { name: &name })?;
+    app.keys.delete(&app.database, &name)?;
+    tracing::info!(target: "orrery::auth", "Deleted the key {name} ({role}) from orrery.toml");
+    app.revoke_key(&name, "deleted");
+    Ok(json!({"name": name, "role": role.as_str()}))
+}
+
+/// `orrery.access.key.set_role {name, role}`: moves a key to another role's list in
+/// `orrery.toml`. It keeps its secret, and connections that use it get the new role at once.
+async fn key_set_role(app: Arc<App>, req: Request) -> ApiResult {
+    app.config_edits.check_enabled()?;
+    let name = req.args.str("name")?;
+    let role = role_arg(&req)?;
+    let old = app.keys.listed_role(&name)?;
+    if old != role {
+        app.config_edits.edit_keys(KeyChange::Move { name: &name, role: role.as_str() })?;
+        app.keys.set_role(&name, role);
+        tracing::info!(target: "orrery::auth", "The key {name} has the role {role} now, instead of {old}");
+        app.set_key_role(&name, role);
+    }
+    Ok(json!({"name": name, "role": role.as_str(), "previous_role": old.as_str(), "changed": old != role}))
+}
+
+/// The `role` argument: a role a key can have.
+fn role_arg(req: &Request) -> Result<crate::auth::Role, ApiError> {
+    let text = req.args.str("role")?;
+    crate::auth::Role::parse(&text)
+        .ok_or_else(|| ApiError::bad_request(format!("{text:?} isn't a role. Use viewer, operator, or admin")))
 }
 
 fn no_key(name: &str) -> ApiError {
@@ -267,7 +338,7 @@ async fn users_list(app: Arc<App>, _req: Request) -> ApiResult {
         .map(|u| json!({"username": u.username, "source": app.compat.source_name(&u.source), "created_on": u.created_on}))
         .collect();
     let since = *TRUSTED_SINCE.get_or_init(crate::users::now_secs);
-    for name in app.keys.names() {
+    for name in &app.keys.names() {
         users.push(json!({"username": name, "source": "orrery", "created_on": since}));
     }
     Ok(json!({"users": users}))
@@ -506,6 +577,121 @@ fn base32(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Orrery with this orrery.toml, and an admin connection to call it on.
+    fn app_with(toml: &str) -> (tempfile::TempDir, Arc<App>, crate::api::ConnId) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("config")).unwrap();
+        let path = dir.path().join("config/orrery.toml");
+        std::fs::write(&path, toml).unwrap();
+        let mut config = Config::parse("[server]\n").unwrap();
+        config.load_toml(&path).unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+        };
+        let app = App::new(config, paths).unwrap();
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let admin = app.add_client(tx, Default::default(), crate::auth::Access::admin("test"));
+        (dir, app, admin)
+    }
+
+    async fn call(app: &Arc<App>, conn: crate::api::ConnId, method: &str, params: Value) -> Value {
+        let msg = json!({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).to_string();
+        serde_json::from_str(&app.dispatch_jsonrpc(&msg, Some(conn)).await.unwrap()).unwrap()
+    }
+
+    fn methods(app: &App) -> Value {
+        crate::capabilities::capabilities(app)["orrery_api_keys"]["methods"].clone()
+    }
+
+    #[tokio::test]
+    async fn keys_are_created_moved_and_deleted_in_orrery_toml() {
+        let (dir, app, admin) = app_with("[authorization.keys]\n# Dashboards.\nviewer = [\"dashboard\"]\n");
+        let toml = dir.path().join("config/orrery.toml");
+        assert_eq!(methods(&app), json!(["list", "get", "rotate", "create", "delete", "set_role"]));
+
+        let created =
+            call(&app, admin, "orrery.access.key.create", json!({"name": "printerdash", "role": "viewer"})).await;
+        let secret = created["result"]["key"].as_str().unwrap().to_owned();
+        assert_eq!(created["result"]["role"], "viewer");
+        assert_eq!(
+            std::fs::read_to_string(&toml).unwrap(),
+            "[authorization.keys]\n# Dashboards.\nviewer = [\"dashboard\", \"printerdash\"]\n"
+        );
+
+        // A connection that sent the key gets each new role at once.
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let dash = app.add_client(tx, Default::default(), app.keys.lookup(&secret).unwrap());
+        assert_eq!(app.client_access(dash).role, Some(crate::auth::Role::Viewer));
+        let moved =
+            call(&app, admin, "orrery.access.key.set_role", json!({"name": "printerdash", "role": "operator"})).await;
+        assert_eq!(
+            moved["result"],
+            json!({"name": "printerdash", "role": "operator", "previous_role": "viewer", "changed": true})
+        );
+        assert_eq!(app.client_access(dash).role, Some(crate::auth::Role::Operator));
+        assert_eq!(app.keys.lookup(&secret).unwrap().role, Some(crate::auth::Role::Operator));
+        let same =
+            call(&app, admin, "orrery.access.key.set_role", json!({"name": "printerdash", "role": "operator"})).await;
+        assert_eq!(same["result"]["changed"], false);
+        assert_eq!(
+            std::fs::read_to_string(&toml).unwrap(),
+            "[authorization.keys]\n# Dashboards.\nviewer = [\"dashboard\"]\noperator = [\"printerdash\"]\n"
+        );
+
+        let deleted = call(&app, admin, "orrery.access.key.delete", json!({"name": "printerdash"})).await;
+        assert_eq!(deleted["result"], json!({"name": "printerdash", "role": "operator"}));
+        assert_eq!(app.client_access(dash).role, None);
+        assert!(app.keys.lookup(&secret).is_none());
+        assert!(!app.keys.exists("printerdash"));
+        assert_eq!(
+            std::fs::read_to_string(&toml).unwrap(),
+            "[authorization.keys]\n# Dashboards.\nviewer = [\"dashboard\"]\noperator = []\n"
+        );
+
+        // What a key in [authorization.keys] can't be, or a key declared elsewhere.
+        let refused = |r: &Value| r["error"]["message"].as_str().unwrap_or_default().to_owned();
+        for (method, params, says) in [
+            ("orrery.access.key.create", json!({"name": "dashboard", "role": "admin"}), "already listed under viewer"),
+            ("orrery.access.key.create", json!({"name": "moonraker", "role": "admin"}), "Moonraker's API key"),
+            ("orrery.access.key.create", json!({"name": "a b", "role": "admin"}), "letters, digits"),
+            ("orrery.access.key.create", json!({"name": "x", "role": "agent"}), "isn't a role"),
+            ("orrery.access.key.delete", json!({"name": "moonraker"}), "legacy_api_key"),
+            ("orrery.access.key.set_role", json!({"name": "nobody", "role": "admin"}), "No key named nobody"),
+        ] {
+            let reply = call(&app, admin, method, params.clone()).await;
+            assert!(refused(&reply).contains(says), "{method} {params}: {reply}");
+        }
+
+        // Someone else's edit stops the next one.
+        std::fs::write(&toml, "[authorization.keys]\n").unwrap();
+        let reply = call(&app, admin, "orrery.access.key.create", json!({"name": "late", "role": "viewer"})).await;
+        assert!(refused(&reply).contains("changed since Orrery started"), "{reply}");
+        assert!(!app.keys.exists("late"));
+    }
+
+    #[tokio::test]
+    async fn config_edits_false_leaves_only_the_database_methods() {
+        let (dir, app, admin) =
+            app_with("[server]\nconfig_edits = false\n[authorization.keys]\nviewer = [\"dashboard\"]\n");
+        assert_eq!(methods(&app), json!(["list", "get", "rotate"]));
+        for (method, params) in [
+            ("orrery.access.key.create", json!({"name": "printerdash", "role": "viewer"})),
+            ("orrery.access.key.delete", json!({"name": "dashboard"})),
+            ("orrery.access.key.set_role", json!({"name": "dashboard", "role": "admin"})),
+        ] {
+            let reply = call(&app, admin, method, params).await;
+            assert!(reply["error"]["message"].as_str().unwrap().contains("config_edits is false"), "{reply}");
+        }
+        let rotated = call(&app, admin, "orrery.access.key.rotate", json!({"name": "dashboard"})).await;
+        assert!(rotated["result"]["key"].is_string(), "{rotated}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config/orrery.toml")).unwrap(),
+            "[server]\nconfig_edits = false\n[authorization.keys]\nviewer = [\"dashboard\"]\n"
+        );
+    }
 
     fn cors(text: &str) -> Cors {
         let config = Config::parse(text).unwrap();

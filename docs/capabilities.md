@@ -13,7 +13,9 @@ checks a capability instead of comparing `moonraker_version`:
     {"name": "gcode_3mf", "extensions": [".gcode.3mf"]},
     {"name": "bgcode", "extensions": [".bgcode"]}
   ]},
-  "webcams": {"version": 1}
+  "webcams": {"version": 1},
+  "orrery_api_keys": {"version": 1, "roles": ["viewer", "operator", "admin"],
+                      "methods": ["list", "get", "rotate", "create", "delete", "set_role"]}
 }
 ```
 
@@ -75,3 +77,22 @@ Moonraker's webcam API, which Mobileraker uses only from Moonraker v0.8.0-80:
 
 Mobileraker doesn't check capabilities yet, so Orrery still tells it it's Moonraker v0.9.0
 ([`moonraker_version`](configuration/access.md)).
+
+## orrery_api_keys
+
+Orrery's own API keys, at `admin`. The `orrery_` prefix marks a capability that only Orrery has.
+
+- `methods`: the `orrery.access.key.*` methods this server answers. One that isn't listed is
+  refused:
+  - `list`: every key's name and role.
+  - `get {name}`: a key's secret.
+  - `rotate {name}`: a new secret for the key, which the reply has. The old one stops working.
+  - `create {name, role}`: adds the key to `orrery.toml` under the role. The reply has its
+    secret.
+  - `set_role {name, role}`: moves the key to another role. The reply has `role`,
+    `previous_role`, and `changed`.
+  - `delete {name}`: removes the key from `orrery.toml`, with its secret.
+
+  `create`, `set_role`, and `delete` edit `orrery.toml`, so they're listed only while Orrery
+  may edit it (`[server] config_edits`). Each one takes effect at once.
+- `roles`: the roles `create` and `set_role` take.

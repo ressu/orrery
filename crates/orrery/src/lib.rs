@@ -13,6 +13,7 @@ mod buttons;
 mod capabilities;
 mod compat;
 pub mod config;
+pub mod config_edit;
 mod data_store;
 pub mod database;
 mod extensions;

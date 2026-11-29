@@ -30,6 +30,9 @@ pub struct Config {
     typed: Vec<(String, Vec<(String, Value)>)>,
     /// `orrery.toml`, when it was read.
     toml_file: Option<PathBuf>,
+    /// Where `orrery.toml` is, or would be, and a SHA-256 of its text as read at startup:
+    /// `None` when there was no file. Config edits check it ([`crate::config_edit`]).
+    toml_source: Option<(PathBuf, Option<[u8; 32]>)>,
     /// Each file read, with the sections it defines.
     files: Vec<(PathBuf, Vec<String>)>,
     /// Values read by components, as `server.config` reports them under `config`.
@@ -47,7 +50,19 @@ impl Config {
     /// Reads `orrery.toml` over the `moonraker.conf` already loaded.
     pub fn load_toml(&mut self, path: &Path) -> Result<()> {
         let text = std::fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?;
-        self.parse_toml(&text, path)
+        self.parse_toml(&text, path)?;
+        self.toml_source = Some((path.to_path_buf(), Some(crate::config_edit::digest(text.as_bytes()))));
+        Ok(())
+    }
+
+    /// Where `orrery.toml` is when it wasn't there to read, so an edit can create it.
+    pub fn set_missing_toml(&mut self, path: &Path) {
+        self.toml_source = Some((path.to_path_buf(), None));
+    }
+
+    /// Where `orrery.toml` is, and the digest of what was read from it, if anything.
+    pub fn toml_source(&self) -> Option<(&Path, Option<[u8; 32]>)> {
+        self.toml_source.as_ref().map(|(p, d)| (p.as_path(), *d))
     }
 
     pub(crate) fn parse_toml(&mut self, text: &str, path: &Path) -> Result<()> {

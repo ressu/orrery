@@ -181,7 +181,9 @@ role = "agent"   # the default, which a table can raise
   too, with an error that shows the new form. If keys get settings beyond a role later, such as
   scopes, a table per key can come back then. A rotated key's open connections lose its rights.
 - **List, get, and rotate.** An admin can list the keys with their roles, read a key again, or
-  replace it with a new one. To create or delete a key, edit `orrery.toml`. Listing was added
+  replace it with a new one. Creating and deleting a key, and changing its role, edit
+  `orrery.toml` too, and are in
+  [Managing API keys](2026-11-29-key-management.md) (2026-11-29). Listing was added
   on 2026-11-21: the config already shows every key, but a list from the running orrery shows
   what it actually loaded (user, 2026-11-21).
   - Over the API: `orrery.access.key.list`, `orrery.access.key.get {name}`, and

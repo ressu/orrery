@@ -42,8 +42,8 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// List, show, or rotate the API keys that orrery.toml declares. orrery must be running: the
-    /// command asks it over the unix socket.
+    /// List, show, rotate, create, or delete the API keys that orrery.toml declares, or change a
+    /// key's role. orrery must be running: the command asks it over the unix socket.
     Key {
         #[command(subcommand)]
         action: KeyAction,
@@ -141,6 +141,24 @@ enum KeyAction {
     Show { name: String },
     /// Give a key a new secret, and print it. The old secret stops working at once.
     Rotate { name: String },
+    /// Add a key to orrery.toml's [authorization.keys] under a role, and print its secret. It
+    /// works at once.
+    Create {
+        name: String,
+        /// The key's role.
+        #[arg(long, value_parser = ["viewer", "operator", "admin"])]
+        role: String,
+    },
+    /// Remove a key from orrery.toml's [authorization.keys], and delete its secret. It stops
+    /// working at once.
+    Delete { name: String },
+    /// Move a key to another role in orrery.toml's [authorization.keys]. It keeps its secret, and
+    /// has the new role at once.
+    Role {
+        name: String,
+        #[arg(value_parser = ["viewer", "operator", "admin"])]
+        role: String,
+    },
 }
 
 fn resolve_paths(cli: &Cli) -> Result<Paths> {
@@ -324,6 +342,8 @@ async fn run(
     if required || toml_path.exists() {
         config.load_toml(&toml_path)?;
         tracing::info!("Read orrery's config from {}", toml_path.display());
+    } else {
+        config.set_missing_toml(&toml_path);
     }
     let section = config.section("server");
     let host = section.get_str("host", "0.0.0.0");
@@ -517,17 +537,21 @@ fn self_update_command(cli: &Cli, socket: &Path, rollback: bool, tag: Option<&st
     ExitCode::FAILURE
 }
 
-/// `orrery key list|show|rotate`: one request to the running orrery, over the unix socket,
-/// where orrery's own user is admin.
+/// `orrery key …`: one request to the running orrery, over the unix socket, where orrery's own
+/// user is admin. A secret goes alone to stdout, so a script can take it; the rest goes to
+/// stderr.
 fn key_command(socket: &Path, action: &KeyAction) -> ExitCode {
-    let (method, name) = match action {
-        KeyAction::List => ("orrery.access.key.list", None),
-        KeyAction::Show { name } => ("orrery.access.key.get", Some(name)),
-        KeyAction::Rotate { name } => ("orrery.access.key.rotate", Some(name)),
+    use serde_json::json;
+    let (method, params) = match action {
+        KeyAction::List => ("orrery.access.key.list", json!({})),
+        KeyAction::Show { name } => ("orrery.access.key.get", json!({"name": name})),
+        KeyAction::Rotate { name } => ("orrery.access.key.rotate", json!({"name": name})),
+        KeyAction::Create { name, role } => ("orrery.access.key.create", json!({"name": name, "role": role})),
+        KeyAction::Delete { name } => ("orrery.access.key.delete", json!({"name": name})),
+        KeyAction::Role { name, role } => ("orrery.access.key.set_role", json!({"name": name, "role": role})),
     };
-    let params = name.map_or_else(|| serde_json::json!({}), |n| serde_json::json!({"name": n}));
     match unix_socket::call(socket, method, params) {
-        Ok(result) if name.is_none() => {
+        Ok(result) if matches!(action, KeyAction::List) => {
             let keys = result["keys"].as_array().cloned().unwrap_or_default();
             if keys.is_empty() {
                 println!("No keys. Keys are listed by role in orrery.toml's [authorization.keys].");
@@ -546,6 +570,34 @@ fn key_command(socket: &Path, action: &KeyAction) -> ExitCode {
                 })
                 .collect();
             print_table(&["NAME", "ROLE", ""], &rows);
+            ExitCode::SUCCESS
+        }
+        Ok(result) if matches!(action, KeyAction::Create { .. }) => {
+            eprintln!(
+                "Created the key {} ({}) in orrery.toml.",
+                result["name"].as_str().unwrap_or_default(),
+                result["role"].as_str().unwrap_or_default()
+            );
+            println!("{}", result["key"].as_str().unwrap_or_default());
+            ExitCode::SUCCESS
+        }
+        Ok(result) if matches!(action, KeyAction::Delete { .. }) => {
+            eprintln!(
+                "Deleted the key {} ({}) from orrery.toml.",
+                result["name"].as_str().unwrap_or_default(),
+                result["role"].as_str().unwrap_or_default()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(result) if matches!(action, KeyAction::Role { .. }) => {
+            let (name, role) =
+                (result["name"].as_str().unwrap_or_default(), result["role"].as_str().unwrap_or_default());
+            if result["changed"].as_bool() == Some(true) {
+                let old = result["previous_role"].as_str().unwrap_or_default();
+                eprintln!("The key {name} has the role {role} now, instead of {old}.");
+            } else {
+                eprintln!("The key {name} already has the role {role}.");
+            }
             ExitCode::SUCCESS
         }
         Ok(result) => {

@@ -1,6 +1,7 @@
 # Managing API keys from the CLI and the API
 
-**Decided (2026-11-29)** with the user. Nothing is built yet.
+**Decided (2026-11-29)** with the user, and built: `crates/orrery/src/config_edit.rs`, the
+`orrery.access.key.*` methods in `access.rs`, and `orrery key create`, `role` and `delete`.
 
 Today an admin can list, show and rotate keys, but adding a key, removing one, or changing its
 role means editing `orrery.toml` by hand and restarting Orrery

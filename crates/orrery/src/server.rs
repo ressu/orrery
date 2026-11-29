@@ -117,6 +117,8 @@ pub struct App {
     pub cors: crate::access::Cors,
     pub auth: crate::auth::Auth,
     pub keys: crate::keys::Keys,
+    /// Orrery's own edits to `orrery.toml`, such as creating a key.
+    pub config_edits: crate::config_edit::ConfigEdits,
     pub users: crate::users::Users,
     pub compat: crate::compat::MoonrakerCompat,
     /// `[octoprint_compat]`, when the config has it.
@@ -248,6 +250,10 @@ impl App {
         warnings.extend(octoprint_warnings);
         let keys = crate::keys::Keys::new(&config, &agents, &compat, &database)?;
         keys.log_settings();
+        let config_edits = crate::config_edit::ConfigEdits::new(&config)?;
+        if !config_edits.enabled() {
+            tracing::info!(target: "orrery::auth", "Orrery doesn't edit orrery.toml: [server] config_edits is false");
+        }
         let users = crate::users::Users::new(&config, |name| keys.exists(name), &database)?;
         users.log_settings();
         // Connection ids look like Moonraker's (Python object ids): large numbers.
@@ -272,6 +278,7 @@ impl App {
             cors,
             auth,
             keys,
+            config_edits,
             users,
             compat,
             octoprint,
@@ -383,17 +390,38 @@ impl App {
         self.clients.lock().expect("clients lock").get(&id).map(|c| c.access.clone()).unwrap_or_default()
     }
 
-    /// Takes away the rights a key gave, from every connection that used it: after a rotation.
-    pub fn revoke_key(&self, name: &str) {
+    /// Takes away the rights a key gave, from every connection that used it: after a rotation
+    /// or a deletion. `what` is what happened to the key, such as "rotated".
+    pub fn revoke_key(&self, name: &str, what: &str) {
         for (id, c) in self.clients.lock().expect("clients lock").iter_mut() {
             if c.access.key.as_deref() == Some(name) {
-                tracing::info!(target: "orrery::auth", "Connection {id} loses the rights of key {name}, which was rotated");
+                tracing::info!(target: "orrery::auth", "Connection {id} loses the rights of key {name}, which was {what}");
                 c.access = crate::auth::Access {
                     client: c.access.client.clone(),
-                    ..crate::auth::Access::none(format!("key {name} was rotated"))
+                    ..crate::auth::Access::none(format!("key {name} was {what}"))
                 };
                 c.base = c.access.clone();
             }
+        }
+    }
+
+    /// Gives every connection that used a key the key's new role, higher or lower. A user
+    /// logged in on the connection keeps their login, which adds their own role.
+    pub fn set_key_role(&self, name: &str, role: crate::auth::Role) {
+        for (id, c) in self.clients.lock().expect("clients lock").iter_mut() {
+            if c.base.key.as_deref() != Some(name) {
+                continue;
+            }
+            tracing::info!(target: "orrery::auth", "Connection {id} has the role {role} now, from key {name}");
+            c.base.role = Some(role);
+            c.access = match c.access.user.clone() {
+                Some(user) => match self.users.role_of(&user) {
+                    Ok(r) if c.access.from_proxy => c.base.with_proxy_user(&user, r),
+                    Ok(r) => c.base.with_user(&user, r),
+                    Err(_) => c.base.clone(),
+                },
+                None => c.base.clone(),
+            };
         }
     }
 

@@ -265,6 +265,11 @@ impl Users {
         })
     }
 
+    /// Whether `[authorization.users]` lists a user of this name.
+    pub fn listed(&self, name: &str) -> bool {
+        self.roles.as_ref().is_some_and(|r| r.contains_key(name))
+    }
+
     pub fn get(&self, name: &str) -> Option<User> {
         self.users.read().expect("users lock").get(name).cloned()
     }

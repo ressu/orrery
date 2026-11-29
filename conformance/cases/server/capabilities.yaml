@@ -21,6 +21,11 @@ steps:
         file_info: {$exact: true, version: 1}
         download_content: {$exact: true, version: 1}
         webcams: {$exact: true, version: 1}
+        orrery_api_keys:
+          $exact: true
+          version: 1
+          roles: [viewer, operator, admin]
+          methods: [list, get, rotate, create, delete, set_role]
         file_formats:
           $exact: true
           version: 1

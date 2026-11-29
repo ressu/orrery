@@ -1,0 +1,20 @@
+name: With config edits off, orrery_api_keys lists only the methods that don't edit orrery.toml
+description: >
+  orrery only (docs/capabilities.md, docs/design/2026-11-29-key-management.md). [server]
+  config_edits = false turns off create, delete and set_role, which edit orrery.toml; list, get
+  and rotate change only the database.
+targets: [orrery]
+transports: [ws, http]
+files:
+  config/orrery.toml: |
+    [server]
+    config_edits = false
+steps:
+  - call: server.info
+    expect:
+      capabilities:
+        orrery_api_keys:
+          $exact: true
+          version: 1
+          roles: [viewer, operator, admin]
+          methods: [list, get, rotate]

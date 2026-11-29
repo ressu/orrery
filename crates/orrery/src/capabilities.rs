@@ -20,5 +20,17 @@ pub fn capabilities(app: &App) -> Value {
         "download_content": {"version": 1},
         "file_formats": {"version": 1, "formats": formats},
         "webcams": {"version": 1},
+        "orrery_api_keys": api_keys(app),
     })
+}
+
+/// `orrery.access.key.*`: the roles a key can have, and the methods this server answers. The
+/// ones that edit `orrery.toml` are there only while `[server] config_edits` lets Orrery edit it
+/// (docs/design/2026-11-29-key-management.md, "Capability").
+fn api_keys(app: &App) -> Value {
+    let mut methods = vec!["list", "get", "rotate"];
+    if app.config_edits.enabled() {
+        methods.extend(["create", "delete", "set_role"]);
+    }
+    json!({"version": 1, "roles": ["viewer", "operator", "admin"], "methods": methods})
 }
