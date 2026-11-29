@@ -431,3 +431,20 @@ checks is described there only.
 - **Why:** not built yet. Users who don't run their own DNS want it (user, 2026-11-28), so it's
   planned, with a design note first.
 - **Cases:** none.
+
+### agent-start-wait: a call to an agent that isn't there waits up to 10 seconds
+
+- **Area:** API
+- **Moonraker:** Spoolman and the update manager are built in, so a call to them answers at
+  once.
+- **orrery:** they are agents. A call to a configured agent that hasn't connected, or hasn't
+  registered the method it calls, waits until the agent registers it, for up to 10 seconds
+  from the call or from when the agent connected, whichever ends first (`AGENT_START_WAIT` in
+  `crates/orrery/src/server.rs`). Then it answers "Agent <name> not connected", or that the
+  method doesn't exist. A method the agent never registers waits out the window too. The tests
+  wait as clients do, so `crates/orrery/tests/agents.rs` takes about 20 seconds.
+- **Why:** a client that calls while Orrery or the agent is still starting gets its answer,
+  not an error. It's to be made better later, for clients and for the tests (user,
+  2026-11-29).
+- **Cases:** none against Moonraker. Orrery's own tests in `crates/orrery/tests/agents.rs` wait
+  it out.
