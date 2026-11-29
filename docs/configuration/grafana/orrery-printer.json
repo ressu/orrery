@@ -51,27 +51,6 @@
         "hide": 0
       },
       {
-        "name": "job",
-        "label": "Job",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "query": {
-          "query": "label_values(orrery_klippy_state, job)",
-          "refId": "job"
-        },
-        "definition": "label_values(orrery_klippy_state, job)",
-        "refresh": 1,
-        "sort": 1,
-        "multi": false,
-        "includeAll": false,
-        "current": {},
-        "options": [],
-        "hide": 0
-      },
-      {
         "name": "instance",
         "label": "Printer",
         "type": "query",
@@ -80,10 +59,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_klippy_state{job=\"$job\"}, instance)",
+          "query": "label_values(orrery_klippy_state, instance)",
           "refId": "instance"
         },
-        "definition": "label_values(orrery_klippy_state{job=\"$job\"}, instance)",
+        "definition": "label_values(orrery_klippy_state, instance)",
         "refresh": 2,
         "sort": 1,
         "multi": false,
@@ -102,10 +81,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_klippy_state{job=\"$job\", instance=\"$instance\"}, cluster)",
+          "query": "label_values(orrery_klippy_state{instance=\"$instance\"}, cluster)",
           "refId": "cluster"
         },
-        "definition": "label_values(orrery_klippy_state{job=\"$job\", instance=\"$instance\"}, cluster)",
+        "definition": "label_values(orrery_klippy_state{instance=\"$instance\"}, cluster)",
         "refresh": 2,
         "hide": 2,
         "multi": false,
@@ -150,7 +129,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "up{job=\"$job\", instance=\"$instance\"}",
+          "expr": "up{instance=\"$instance\"} and on (job, instance) orrery_klippy_state",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -246,7 +225,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_klippy_state{job=\"$job\", instance=\"$instance\"} == 1",
+          "expr": "orrery_klippy_state{instance=\"$instance\"} == 1",
           "legendFormat": "{{state}}",
           "refId": "A",
           "instant": true,
@@ -312,7 +291,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_state{job=\"$job\", instance=\"$instance\"} == 1",
+          "expr": "klipper_print_state{instance=\"$instance\"} == 1",
           "legendFormat": "{{state}}",
           "refId": "A",
           "instant": true,
@@ -378,7 +357,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_progress_ratio{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_print_progress_ratio{instance=\"$instance\"}",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -445,7 +424,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_layer{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_print_layer{instance=\"$instance\"}",
           "legendFormat": "Now",
           "refId": "A",
           "instant": true,
@@ -456,7 +435,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_layers{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_print_layers{instance=\"$instance\"}",
           "legendFormat": "Total",
           "refId": "B",
           "instant": true,
@@ -523,7 +502,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_duration_seconds{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_print_duration_seconds{instance=\"$instance\"}",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -589,7 +568,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_filament_used_mm{job=\"$job\", instance=\"$instance\"} / 1000",
+          "expr": "klipper_print_filament_used_mm{instance=\"$instance\"} / 1000",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -656,7 +635,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_print_total_duration_seconds{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_print_total_duration_seconds{instance=\"$instance\"}",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -722,7 +701,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_temperature_celsius{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_temperature_celsius{instance=\"$instance\"}",
           "legendFormat": "{{object}}",
           "refId": "A"
         },
@@ -731,7 +710,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_target_temperature_celsius{job=\"$job\", instance=\"$instance\"} > 0",
+          "expr": "klipper_target_temperature_celsius{instance=\"$instance\"} > 0",
           "legendFormat": "{{object}} target",
           "refId": "B"
         }
@@ -810,7 +789,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_heater_power_ratio{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_heater_power_ratio{instance=\"$instance\"}",
           "legendFormat": "{{object}}",
           "refId": "A"
         }
@@ -868,7 +847,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "klipper_fan_speed_ratio{job=\"$job\", instance=\"$instance\"}",
+          "expr": "klipper_fan_speed_ratio{instance=\"$instance\"}",
           "legendFormat": "{{object}}",
           "refId": "A"
         }
@@ -926,7 +905,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(orrery_process_cpu_seconds_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval])",
+          "expr": "rate(orrery_process_cpu_seconds_total{instance=\"$instance\"}[$__rate_interval])",
           "legendFormat": "{{process}}",
           "refId": "A"
         }
@@ -983,7 +962,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_process_resident_memory_bytes{job=\"$job\", instance=\"$instance\"}",
+          "expr": "orrery_process_resident_memory_bytes{instance=\"$instance\"}",
           "legendFormat": "{{process}}",
           "refId": "A"
         }
@@ -1040,7 +1019,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (transport) (rate(orrery_requests_total{job=\"$job\", instance=\"$instance\"}[$__rate_interval]))",
+          "expr": "sum by (transport) (rate(orrery_requests_total{instance=\"$instance\"}[$__rate_interval]))",
           "legendFormat": "{{transport}}",
           "refId": "A"
         }

@@ -52,27 +52,6 @@
         "hide": 0
       },
       {
-        "name": "job",
-        "label": "Job",
-        "type": "query",
-        "datasource": {
-          "type": "prometheus",
-          "uid": "${datasource}"
-        },
-        "query": {
-          "query": "label_values(orrery_klippy_state, job)",
-          "refId": "job"
-        },
-        "definition": "label_values(orrery_klippy_state, job)",
-        "refresh": 1,
-        "sort": 1,
-        "multi": false,
-        "includeAll": false,
-        "current": {},
-        "options": [],
-        "hide": 0
-      },
-      {
         "name": "instance",
         "label": "Printer",
         "type": "query",
@@ -81,10 +60,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_klippy_state{job=\"$job\"}, instance)",
+          "query": "label_values(orrery_klippy_state, instance)",
           "refId": "instance"
         },
-        "definition": "label_values(orrery_klippy_state{job=\"$job\"}, instance)",
+        "definition": "label_values(orrery_klippy_state, instance)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -103,10 +82,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_klippy_state{job=\"$job\", instance=~\"$instance\"}, cluster)",
+          "query": "label_values(orrery_klippy_state{instance=~\"$instance\"}, cluster)",
           "refId": "cluster"
         },
-        "definition": "label_values(orrery_klippy_state{job=\"$job\", instance=~\"$instance\"}, cluster)",
+        "definition": "label_values(orrery_klippy_state{instance=~\"$instance\"}, cluster)",
         "refresh": 2,
         "hide": 2,
         "multi": false,
@@ -123,10 +102,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\"}, process)",
+          "query": "label_values(orrery_process_cpu_seconds_total{instance=~\"$instance\"}, process)",
           "refId": "process"
         },
-        "definition": "label_values(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\"}, process)",
+        "definition": "label_values(orrery_process_cpu_seconds_total{instance=~\"$instance\"}, process)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -144,10 +123,10 @@
           "uid": "${datasource}"
         },
         "query": {
-          "query": "label_values(orrery_requests_total{job=\"$job\", instance=~\"$instance\"}, endpoint)",
+          "query": "label_values(orrery_requests_total{instance=~\"$instance\"}, endpoint)",
           "refId": "endpoint"
         },
-        "definition": "label_values(orrery_requests_total{job=\"$job\", instance=~\"$instance\"}, endpoint)",
+        "definition": "label_values(orrery_requests_total{instance=~\"$instance\"}, endpoint)",
         "refresh": 2,
         "sort": 1,
         "multi": true,
@@ -193,7 +172,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\", process=\"orrery\"}[$__range])",
+          "expr": "rate(orrery_process_cpu_seconds_total{instance=~\"$instance\", process=\"orrery\"}[$__range])",
           "legendFormat": "{{instance}}",
           "refId": "A",
           "instant": true,
@@ -262,7 +241,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance) (rate(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\", process!~\"orrery|klippy\"}[$__range])) * 86400",
+          "expr": "sum by (instance) (rate(orrery_process_cpu_seconds_total{instance=~\"$instance\", process!~\"orrery|klippy\"}[$__range])) * 86400",
           "legendFormat": "{{instance}}",
           "refId": "A",
           "instant": true,
@@ -328,7 +307,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\", process=\"klippy\"}[$__range])",
+          "expr": "rate(orrery_process_cpu_seconds_total{instance=~\"$instance\", process=\"klippy\"}[$__range])",
           "legendFormat": "{{instance}}",
           "refId": "A",
           "instant": true,
@@ -394,7 +373,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_process_threads{job=\"$job\", instance=~\"$instance\", process=\"orrery\"}",
+          "expr": "orrery_process_threads{instance=~\"$instance\", process=\"orrery\"}",
           "legendFormat": "{{instance}}",
           "refId": "A",
           "instant": true,
@@ -460,7 +439,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(orrery_process_cpu_seconds_total{job=\"$job\", instance=~\"$instance\", process=~\"$process\"}[$__rate_interval])",
+          "expr": "rate(orrery_process_cpu_seconds_total{instance=~\"$instance\", process=~\"$process\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{process}}",
           "refId": "A"
         }
@@ -539,7 +518,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "rate(orrery_process_context_switches_total{job=\"$job\", instance=~\"$instance\", process=~\"$process\", kind=\"voluntary\"}[$__rate_interval])",
+          "expr": "rate(orrery_process_context_switches_total{instance=~\"$instance\", process=~\"$process\", kind=\"voluntary\"}[$__rate_interval])",
           "legendFormat": "{{instance}} {{process}}",
           "refId": "A"
         }
@@ -618,7 +597,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_process_resident_memory_bytes{job=\"$job\", instance=~\"$instance\", process=~\"$process\"}",
+          "expr": "orrery_process_resident_memory_bytes{instance=~\"$instance\", process=~\"$process\"}",
           "legendFormat": "{{instance}} {{process}}",
           "refId": "A"
         }
@@ -684,7 +663,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_process_private_memory_bytes{job=\"$job\", instance=~\"$instance\", process=~\"$process\"}",
+          "expr": "orrery_process_private_memory_bytes{instance=~\"$instance\", process=~\"$process\"}",
           "legendFormat": "{{instance}} {{process}}",
           "refId": "A"
         }
@@ -763,7 +742,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance, endpoint, transport) (rate(orrery_requests_total{job=\"$job\", instance=~\"$instance\"}[$__range])) * 60",
+          "expr": "sum by (instance, endpoint, transport) (rate(orrery_requests_total{instance=~\"$instance\"}[$__range])) * 60",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
@@ -775,7 +754,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, instance, endpoint, transport) (rate(orrery_request_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__range]))) >= 0",
+          "expr": "histogram_quantile(0.5, sum by (le, instance, endpoint, transport) (rate(orrery_request_duration_seconds_bucket{instance=~\"$instance\"}[$__range]))) >= 0",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -787,7 +766,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, instance, endpoint, transport) (rate(orrery_request_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__range]))) >= 0",
+          "expr": "histogram_quantile(0.95, sum by (le, instance, endpoint, transport) (rate(orrery_request_duration_seconds_bucket{instance=~\"$instance\"}[$__range]))) >= 0",
           "legendFormat": "",
           "refId": "C",
           "instant": true,
@@ -799,7 +778,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance, endpoint, transport) (increase(orrery_requests_total{job=\"$job\", instance=~\"$instance\", code!~\"2..\"}[$__range])) > 0",
+          "expr": "sum by (instance, endpoint, transport) (increase(orrery_requests_total{instance=~\"$instance\", code!~\"2..\"}[$__range])) > 0",
           "legendFormat": "",
           "refId": "D",
           "instant": true,
@@ -954,7 +933,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, instance, endpoint) (rate(orrery_request_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\", endpoint=~\"$endpoint\"}[$__rate_interval]))) >= 0",
+          "expr": "histogram_quantile(0.95, sum by (le, instance, endpoint) (rate(orrery_request_duration_seconds_bucket{instance=~\"$instance\", endpoint=~\"$endpoint\"}[$__rate_interval]))) >= 0",
           "legendFormat": "{{instance}} {{endpoint}}",
           "refId": "A"
         }
@@ -1033,7 +1012,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance, name) (rate(orrery_notification_bytes_total{job=\"$job\", instance=~\"$instance\", kind=\"agent\"}[$__rate_interval]))",
+          "expr": "sum by (instance, name) (rate(orrery_notification_bytes_total{instance=~\"$instance\", kind=\"agent\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{name}}",
           "refId": "A"
         }
@@ -1099,7 +1078,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "sum by (instance, name) (rate(orrery_notification_bytes_total{job=\"$job\", instance=~\"$instance\", kind=\"frontend\"}[$__rate_interval]))",
+          "expr": "sum by (instance, name) (rate(orrery_notification_bytes_total{instance=~\"$instance\", kind=\"frontend\"}[$__rate_interval]))",
           "legendFormat": "{{instance}} {{name}}",
           "refId": "A"
         }
@@ -1165,7 +1144,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "orrery_connections{job=\"$job\", instance=~\"$instance\"}",
+          "expr": "orrery_connections{instance=~\"$instance\"}",
           "legendFormat": "{{instance}} {{kind}}",
           "refId": "A"
         }
@@ -1244,7 +1223,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, instance) (rate(orrery_metadata_read_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__rate_interval]))) >= 0",
+          "expr": "histogram_quantile(0.5, sum by (le, instance) (rate(orrery_metadata_read_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) >= 0",
           "legendFormat": "{{instance}} median",
           "refId": "A"
         },
@@ -1253,7 +1232,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(orrery_metadata_read_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__rate_interval]))) >= 0",
+          "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(orrery_metadata_read_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) >= 0",
           "legendFormat": "{{instance}} 95%",
           "refId": "B"
         }
@@ -1319,7 +1298,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.5, sum by (le, instance) (rate(orrery_database_commit_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__rate_interval]))) >= 0",
+          "expr": "histogram_quantile(0.5, sum by (le, instance) (rate(orrery_database_commit_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) >= 0",
           "legendFormat": "{{instance}} median",
           "refId": "A"
         },
@@ -1328,7 +1307,7 @@
             "type": "prometheus",
             "uid": "${datasource}"
           },
-          "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(orrery_database_commit_duration_seconds_bucket{job=\"$job\", instance=~\"$instance\"}[$__rate_interval]))) >= 0",
+          "expr": "histogram_quantile(0.95, sum by (le, instance) (rate(orrery_database_commit_duration_seconds_bucket{instance=~\"$instance\"}[$__rate_interval]))) >= 0",
           "legendFormat": "{{instance}} 95%",
           "refId": "B"
         }

@@ -81,8 +81,7 @@ Two example dashboards, for Grafana 12:
   requests.
 
 Import them from **Dashboards > New > Import**, or provision them from files. They ask for a
-Prometheus data source, then the job and the printer, from the `job` and `instance` labels, so
-any scrape config works. Each links to the other through the `orrery` tag.
+Prometheus data source, then the printer, from the `instance` label, so any scrape config works. Each links to the other through the `orrery` tag.
 
 Both also have a **Host** link to the printer's computer on node-exporter's **Node Exporter /
 Nodes** dashboard, with the same time range. It works only when node_exporter's `instance` label
