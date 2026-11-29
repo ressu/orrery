@@ -6,6 +6,12 @@ ignore: [result.job.start_time, result.job.end_time, result.jobs.*.start_time, r
 steps:
   - call: server.history.list
     expect: {count: 0, jobs: []}
+  # The server reads the metadata of files it finds at startup in the background. A job
+  # started before that has none.
+  - call: server.files.metadata
+    params: {filename: cube.gcode}
+    retry_ms: 5000
+    expect: {filename: cube.gcode, size: $type:number}
   - klippy: {update: {print_stats: {state: printing, filename: cube.gcode}}}
   - expect_notification: notify_history_changed
     match:

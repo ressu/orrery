@@ -8,7 +8,24 @@
     }
   },
   {
-    "step": 6,
+    "step": 2,
+    "call": "server.files.metadata",
+    "result": {
+      "size": "number",
+      "modified": "number",
+      "uuid": "string",
+      "file_processors": [],
+      "slicer": "string",
+      "slicer_version": "string",
+      "gcode_start_byte": "number",
+      "gcode_end_byte": "number",
+      "print_start_time": "null",
+      "job_id": "null",
+      "filename": "string"
+    }
+  },
+  {
+    "step": 7,
     "call": "server.history.list",
     "result": {
       "count": "number",
@@ -40,7 +57,7 @@
     }
   },
   {
-    "step": 7,
+    "step": 8,
     "call": "server.history.get_job",
     "result": {
       "job": {
@@ -69,7 +86,7 @@
     }
   },
   {
-    "step": 8,
+    "step": 9,
     "call": "server.history.totals",
     "result": {
       "job_totals": {
@@ -84,7 +101,7 @@
     }
   },
   {
-    "step": 9,
+    "step": 10,
     "call": "server.history.delete_job",
     "result": {
       "deleted_jobs": [
@@ -93,7 +110,7 @@
     }
   },
   {
-    "step": 10,
+    "step": 11,
     "call": "server.history.list",
     "result": {
       "count": "number",
@@ -101,7 +118,7 @@
     }
   },
   {
-    "step": 11,
+    "step": 12,
     "call": "server.history.reset_totals",
     "result": {
       "last_totals": {
@@ -116,7 +133,7 @@
     }
   },
   {
-    "step": 12,
+    "step": 13,
     "call": "server.history.totals",
     "result": {
       "job_totals": {

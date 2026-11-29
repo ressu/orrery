@@ -1,6 +1,6 @@
 [
   {
-    "step": 2,
+    "step": 3,
     "call": "upload",
     "result": {
       "action": "string",
@@ -16,7 +16,7 @@
     }
   },
   {
-    "step": 3,
+    "step": 4,
     "call": "server.job_queue.status",
     "result": {
       "queued_jobs": [

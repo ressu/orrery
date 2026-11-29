@@ -5,6 +5,9 @@ config: |
   queue_gcode_uploads: True
 steps:
   - klippy: {update: {print_stats: {state: printing, filename: other.gcode}}}
+  # The upload goes into the queue only once the server knows a print runs.
+  - expect_notification: notify_history_changed
+    match: [{action: added, job: {filename: other.gcode}}]
   - upload: cube.gcode
     fixture: plain.gcode
     form: {print: "true"}
