@@ -36,5 +36,7 @@ mkdir -p "$control_dir"
 ssh_opts=(-o ControlMaster=auto -o ControlPath="$control_dir/%C" -o ControlPersist=10m)
 remote=/tmp/orrery-bench-listing
 scp -q "${ssh_opts[@]}" "$bin" "$host:$remote"
+# $remote and $files are this machine's values, so they expand here, before ssh sends the command.
+# shellcheck disable=SC2029
 ssh "${ssh_opts[@]}" "$host" \
   "trap 'rm -f $remote' EXIT; ORRERY_BENCH_FILES=$files nice -n 10 $remote listing_benchmark --ignored --nocapture --quiet | grep 'extended listing'"
