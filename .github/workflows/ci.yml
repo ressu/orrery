@@ -32,8 +32,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # A test starts orrery-updater, which cargo test builds only for its own crate's tests.
       - name: Tests
-        run: cargo test --workspace
+        run: |
+          cargo build --workspace --bins
+          cargo test --workspace
 
       # The cases start orrery, so it's built first.
       - name: Conformance cases against orrery

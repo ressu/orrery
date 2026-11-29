@@ -95,8 +95,9 @@ async fn a_login_adds_the_users_role() {
 ```
 
 Tests that start agents, such as the Spoolman or update agent, use the binaries Cargo builds
-next to `orrery`. `cargo test --workspace`, which CI runs, builds them all before any test
-runs. A test that can't find one says which binary is missing and how to build it.
+next to `orrery`. `cargo test` builds a crate's binaries only for that crate's own tests, so
+`orrery-updater` isn't built for Orrery's; `just test` and CI run `cargo build --workspace
+--bins` first. A test that can't find one says which binary is missing and how to build it.
 
 ### Where the tests go
 

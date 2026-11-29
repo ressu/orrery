@@ -15,7 +15,7 @@ const NO_REPO: &str = "Update aborted, repo not valid: No git repo detected at c
 #[tokio::test]
 async fn orrery_starts_the_update_manager_agent_which_answers_moonrakers_update_methods() {
     let updater = orrery_bin().with_file_name("orrery-updater");
-    assert!(updater.exists(), "{} not found; run `cargo build -p orrery-updater`", updater.display());
+    assert!(updater.exists(), "{} not found; run `cargo build --workspace --bins`", updater.display());
     let orrery = Orrery::new()
         .moonraker_conf(
             r#"

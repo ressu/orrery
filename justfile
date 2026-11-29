@@ -10,7 +10,9 @@ ssh_control := "/tmp/orrery-ssh-" + `id -u`
 # Build, unit tests, then the conformance suite against the reference.
 default: test conformance
 
+# The tests start the agents' binaries, which cargo test builds only for their own crates.
 test:
+    cargo build --workspace --bins
     cargo test --workspace
 
 lint:

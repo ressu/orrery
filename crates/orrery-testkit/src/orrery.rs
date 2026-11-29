@@ -211,8 +211,9 @@ pub fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()))
 }
 
-/// The `orrery` binary: `$ORRERY_BIN`, or else the one Cargo built beside the running test,
-/// which `cargo test --workspace` builds before it runs any test.
+/// The `orrery` binary: `$ORRERY_BIN`, or else the one Cargo built beside the running test.
+/// `cargo test` builds it for Orrery's own tests, but not the agents' binaries: those need
+/// `cargo build --workspace --bins` first, as `just test` and CI do.
 pub fn orrery_bin() -> PathBuf {
     if let Some(bin) = std::env::var_os("ORRERY_BIN") {
         return bin.into();
