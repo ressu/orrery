@@ -375,8 +375,8 @@ pub async fn rollover_klipper_log(app: &App) -> Result<(), String> {
             _ => {}
         }
     }
-    let log = log.canonicalize().unwrap_or(log);
-    if !log.is_file() {
+    let log = tokio::fs::canonicalize(&log).await.unwrap_or(log);
+    if !tokio::fs::metadata(&log).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("No file at {} exists, cannot perform rollover", log.display()));
     }
     let Some(bus) = services.bus().await else {
@@ -389,9 +389,9 @@ pub async fn rollover_klipper_log(app: &App) -> Result<(), String> {
     let mut name = log.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}", crate::logfile::stamp_now()));
     let renamed = match &stopped {
-        Ok(()) => {
-            std::fs::rename(&log, log.with_file_name(&name)).map_err(|e| format!("Can't rename {}: {e}", log.display()))
-        }
+        Ok(()) => tokio::fs::rename(&log, log.with_file_name(&name))
+            .await
+            .map_err(|e| format!("Can't rename {}: {e}", log.display())),
         Err(e) => Err(e.clone()),
     };
     let started = bus.call(job("StartUnit")).await.map_err(|e| format!("systemd can't start {service} again: {e}"));

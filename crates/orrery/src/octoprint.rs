@@ -314,10 +314,14 @@ async fn select_file(app: Arc<App>, req: Request) -> ApiResult {
     if root != "gcodes" {
         return Err(ApiError::bad_request("File must be located in the 'gcodes' root"));
     }
-    let exists = app.files.root("gcodes").is_some_and(|r| {
+    let path = app.files.root("gcodes").and_then(|r| {
         let path = crate::files::normalize(&r.path.join(filename));
-        path.starts_with(&r.path) && path.exists()
+        path.starts_with(&r.path).then_some(path)
     });
+    let exists = match path {
+        Some(path) => tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()),
+        None => false,
+    };
     if !exists {
         return Err(ApiError::bad_request("File does not exist"));
     }
