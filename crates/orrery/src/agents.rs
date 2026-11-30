@@ -265,7 +265,9 @@ fn parse_section(config: &Config, section: &str, name: &str) -> Result<AgentConf
     let history_fields = s.get_list("history_fields");
     let user = match s.get_value("user") {
         None => None,
-        Some(Value::Number(n)) => Some(n.as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(u32::MAX)),
+        Some(Value::Number(n)) => Some(n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| {
+            anyhow::anyhow!("[{section}] user: expected a user id (0..={}), got {n}", u32::MAX)
+        })?),
         Some(Value::String(u)) => Some(user_id(&u).ok_or_else(|| anyhow::anyhow!("[{section}] user: no user {u:?}"))?),
         Some(other) => bail!("[{section}] user: expected a user name or id, got {other}"),
     };
@@ -1078,5 +1080,7 @@ status = "viewer"
         assert!(err("[agent.a]\nmaps = \"x\"\n").contains("expected a table"));
         assert!(err("[agent.a]\ncommand = [1]\n").contains("list of strings"));
         assert!(err("[agent.a]\ncommand = 5\n").contains("command"));
+        assert!(err("[agent.a]\nuser = -1\n").contains("user id"));
+        assert!(err("[agent.a]\nuser = 99999999999\n").contains("user id"));
     }
 }

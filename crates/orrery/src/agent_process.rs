@@ -164,11 +164,14 @@ impl Agent {
     /// SIGTERM, then SIGKILL if the agent hasn't exited in `STOP_TIME`.
     async fn terminate(&self, child: &mut Child) {
         if let Some(pid) = child.id().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::TERM);
         }
         match tokio::time::timeout(STOP_TIME, child.wait()).await {
             Ok(_) => tracing::info!("Stopped agent {}", self.name),
             Err(_) => {
+                if let Some(pid) = child.id().and_then(|id| rustix::process::Pid::from_raw(id as i32)) {
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
                 let _ = child.kill().await;
                 tracing::warn!("Agent {} didn't stop in {} s, so orrery killed it", self.name, STOP_TIME.as_secs());
             }
