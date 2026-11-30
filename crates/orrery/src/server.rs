@@ -68,8 +68,37 @@ pub enum Event {
     PrintStats(Map<String, Value>),
 }
 
+/// Outgoing message sender for a connected client.
+#[derive(Clone)]
+pub enum ClientTx {
+    Bounded(mpsc::Sender<String>),
+    Unbounded(mpsc::UnboundedSender<String>),
+}
+
+impl From<mpsc::Sender<String>> for ClientTx {
+    fn from(tx: mpsc::Sender<String>) -> Self {
+        Self::Bounded(tx)
+    }
+}
+
+impl From<mpsc::UnboundedSender<String>> for ClientTx {
+    fn from(tx: mpsc::UnboundedSender<String>) -> Self {
+        Self::Unbounded(tx)
+    }
+}
+
+impl ClientTx {
+    /// Queues a message without blocking; drops it if a bounded client queue is full.
+    fn try_send(&self, msg: String) -> bool {
+        match self {
+            Self::Bounded(tx) => tx.try_send(msg).is_ok(),
+            Self::Unbounded(tx) => tx.send(msg).is_ok(),
+        }
+    }
+}
+
 struct Client {
-    tx: mpsc::UnboundedSender<String>,
+    tx: ClientTx,
     identity: Option<Value>,
     peer: Peer,
     access: crate::auth::Access,
@@ -135,6 +164,8 @@ pub struct App {
     version_warnings: Mutex<std::collections::BTreeMap<String, String>>,
     /// Set when a client asks orrery to restart; `main` waits for it beside the stop signals.
     pub restart: tokio::sync::Notify,
+    /// Set when orrery begins shutting down so open WebSocket connections close promptly.
+    pub shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 /// Moonraker's names for the components orrery implements, as `server.info` lists them.
@@ -291,6 +322,7 @@ impl App {
             agent_warnings: Mutex::default(),
             version_warnings: Mutex::default(),
             restart: tokio::sync::Notify::new(),
+            shutdown: tokio::sync::watch::channel(false).0,
         });
         app.register_endpoints();
         crate::klippy::register_endpoints(&app);
@@ -376,12 +408,12 @@ impl App {
 
     // *** Websocket clients ***
 
-    pub fn add_client(&self, tx: mpsc::UnboundedSender<String>, peer: Peer, access: crate::auth::Access) -> ConnId {
+    pub fn add_client(&self, tx: impl Into<ClientTx>, peer: Peer, access: crate::auth::Access) -> ConnId {
         let id = self.next_conn.fetch_add(1, Ordering::Relaxed);
-        self.clients
-            .lock()
-            .expect("clients lock")
-            .insert(id, Client { tx, identity: None, peer, base: access.clone(), access, notifications: None });
+        self.clients.lock().expect("clients lock").insert(
+            id,
+            Client { tx: tx.into(), identity: None, peer, base: access.clone(), access, notifications: None },
+        );
         id
     }
 
@@ -505,7 +537,7 @@ impl App {
         let (mut frontends, mut agents) = (0, 0);
         for id in ids {
             if let Some(c) = clients.get(id)
-                && c.tx.send(text.clone()).is_ok()
+                && c.tx.try_send(text.clone())
             {
                 if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
@@ -515,7 +547,7 @@ impl App {
 
     pub fn send_to(&self, id: ConnId, message: &Value) {
         if let Some(c) = self.clients.lock().expect("clients lock").get(&id) {
-            let _ = c.tx.send(message.to_string());
+            let _ = c.tx.try_send(message.to_string());
         }
     }
 
@@ -530,7 +562,7 @@ impl App {
         let text = msg.to_string();
         let (mut frontends, mut agents) = (0, 0);
         for c in self.clients.lock().expect("clients lock").values() {
-            if c.wants(&method) && c.tx.send(text.clone()).is_ok() {
+            if c.wants(&method) && c.tx.try_send(text.clone()) {
                 if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
         }
@@ -548,7 +580,7 @@ impl App {
         let text = msg.to_string();
         let (mut frontends, mut agents) = (0, 0);
         for (id, c) in self.clients.lock().expect("clients lock").iter() {
-            if *id != except && c.wants(&method) && c.tx.send(text.clone()).is_ok() {
+            if *id != except && c.wants(&method) && c.tx.try_send(text.clone()) {
                 if c.access.agent.is_some() { agents += 1 } else { frontends += 1 }
             }
         }
@@ -840,6 +872,21 @@ async fn connection_identify(app: Arc<App>, req: Request) -> ApiResult {
     if !CLIENT_TYPES.contains(&client_type.as_str()) {
         return Err(ApiError::bad_request(format!("Invalid Client Type: {client_type}")));
     }
+    // A key sent here gives the connection the key's rights, as Moonraker's `authenticate`.
+    // Applied before `access_token` so a simultaneous user login isn't overwritten.
+    if let Some(key) = req.args.opt_str("api_key")?.filter(|k| !k.trim().is_empty()) {
+        match app.keys.lookup(key.trim()) {
+            Some(access) => {
+                app.set_client_access(conn, access);
+                tracing::info!(target: "orrery::auth", "Connection {conn} identified with a key: {}", app.client_access(conn).requester());
+            }
+            None => {
+                let e = ApiError::new(401, "Invalid API Key");
+                app.auth.log_refusal(&req.access, "server.connection.identify", &e);
+                return Err(e);
+            }
+        }
+    }
     // A token sent here logs the connection in as its user, as Moonraker's `authenticate`.
     if let Some(token) = req.args.opt_str("access_token")?.filter(|t| !t.trim().is_empty()) {
         let checked = app.users.check_token(token.trim(), crate::users::TokenType::Access, true);
@@ -852,20 +899,6 @@ async fn connection_identify(app: Arc<App>, req: Request) -> ApiResult {
             Err(e) => {
                 app.auth.log_refusal(&req.access, "server.connection.identify", &e);
                 return Err(ApiError::new(401, e.message));
-            }
-        }
-    }
-    // A key sent here gives the connection the key's rights, as Moonraker's `authenticate`.
-    if let Some(key) = req.args.opt_str("api_key")?.filter(|k| !k.trim().is_empty()) {
-        match app.keys.lookup(&key) {
-            Some(access) => {
-                app.set_client_access(conn, access);
-                tracing::info!(target: "orrery::auth", "Connection {conn} identified with a key: {}", app.client_access(conn).requester());
-            }
-            None => {
-                let e = ApiError::new(401, "Invalid API Key");
-                app.auth.log_refusal(&req.access, "server.connection.identify", &e);
-                return Err(e);
             }
         }
     }
@@ -908,4 +941,70 @@ async fn connection_identify(app: Arc<App>, req: Request) -> ApiResult {
 async fn websocket_id(_app: Arc<App>, req: Request) -> ApiResult {
     let conn = req.conn.ok_or_else(|| ApiError::bad_request("No connection associated with request"))?;
     Ok(json!({"websocket_id": conn}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connection_identify_preserves_user_with_api_key_and_trims_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let mut config = Config::parse("[server]\n").unwrap();
+        config
+            .parse_toml(
+                "[authorization.users]\nadmin = [\"alice\"]\n[authorization.keys]\nviewer = [\"dash\"]\n",
+                Path::new("orrery.toml"),
+            )
+            .unwrap();
+        let app = App::new(config, paths).unwrap();
+        let user: crate::users::User =
+            serde_json::from_value(json!({"username": "alice", "source": "local", "created_on": 0.0})).unwrap();
+        app.users.store(&app.database, user).unwrap();
+        let access_token = app.users.log_in(&app.database, "alice").unwrap().token;
+        let api_key = app.keys.get("dash").unwrap();
+
+        let (tx, _rx) = mpsc::channel(4);
+        let conn = app.add_client(tx, Peer::default(), Access::none("test"));
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "server.connection.identify",
+            "params": {
+                "client_name": "fluidd",
+                "version": "1.0",
+                "type": "web",
+                "url": "",
+                "access_token": access_token,
+                "api_key": format!("  {api_key}  "),
+            },
+            "id": 1,
+        })
+        .to_string();
+        let reply: Value = serde_json::from_str(&app.dispatch_jsonrpc(&msg, Some(conn)).await.unwrap()).unwrap();
+        assert!(reply.get("result").is_some(), "{reply}");
+        let access = app.client_access(conn);
+        assert_eq!(access.user.as_deref(), Some("alice"));
+        assert_eq!(access.role, Some(crate::auth::Role::Admin));
+        assert_eq!(access.key.as_deref(), Some("dash"));
+    }
+
+    #[test]
+    fn bounded_client_queue_drops_when_full_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let (tx, mut rx) = mpsc::channel(2);
+        let conn = app.add_client(tx, Peer::default(), Access::default());
+
+        for i in 0..5 {
+            app.notify("gcode_response", vec![json!(format!("line {i}"))]);
+        }
+        assert_eq!(app.client_access(conn).role, None);
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
 }

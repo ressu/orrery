@@ -204,16 +204,17 @@ fn token_user(
     query: Option<&str>,
 ) -> Result<Option<(String, crate::auth::Role)>, ApiError> {
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
-    let token = match header("authorization") {
+    let token = header("authorization")
         // Another kind of Authorization, such as a proxy's Basic, isn't orrery's.
-        Some(value) => value.strip_prefix("Bearer ").map(str::to_owned),
-        None => header("x-access-token").map(str::to_owned).or_else(|| {
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| header("x-access-token").map(str::to_owned))
+        .or_else(|| {
             form_urlencoded::parse(query.unwrap_or_default().as_bytes())
                 .filter(|(k, _)| k == "access_token")
                 .last()
                 .map(|(_, v)| v.into_owned())
-        }),
-    };
+        });
     let Some(token) = token.filter(|t| !t.trim().is_empty()) else { return Ok(None) };
     let name = app.users.check_token(token.trim(), crate::users::TokenType::Access, true)?;
     let role = app.users.role_of(&name)?;
@@ -253,6 +254,8 @@ fn describe_peer(peer: SocketAddr, client: std::net::IpAddr, headers: &HeaderMap
     from
 }
 
+const OUTGOING_QUEUE_CAPACITY: usize = 1024;
+
 async fn serve_socket(
     app: Arc<App>,
     socket: WebSocket,
@@ -261,7 +264,7 @@ async fn serve_socket(
     user: Option<(String, crate::auth::Role)>,
 ) {
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTGOING_QUEUE_CAPACITY);
     let conn = app.add_client(tx.clone(), crate::server::Peer::default(), access);
     if let Some((name, role)) = user {
         app.set_client_user(conn, &name, role);
@@ -269,6 +272,7 @@ async fn serve_socket(
     let described = app.client_access(conn).describe();
     let opened = Instant::now();
     tracing::info!("Websocket Opened: ID: {conn}, From: {from}, Access: {described}");
+    let mut shutdown = app.shutdown.subscribe();
     let writer = tokio::spawn(async move {
         while let Some(text) = rx.recv().await {
             if sink.send(Message::Text(text.into())).await.is_err() {
@@ -276,7 +280,15 @@ async fn serve_socket(
             }
         }
     });
-    while let Some(Ok(msg)) = stream.next().await {
+    loop {
+        let msg = tokio::select! {
+            biased;
+            _ = shutdown.wait_for(|&s| s) => break,
+            next = stream.next() => match next {
+                Some(Ok(msg)) => msg,
+                _ => break,
+            },
+        };
         let text = match msg {
             Message::Text(t) => t.to_string(),
             Message::Binary(b) => String::from_utf8_lossy(&b).into_owned(),
@@ -291,7 +303,7 @@ async fn serve_socket(
         let tx = tx.clone();
         tokio::spawn(async move {
             if let Some(reply) = app.dispatch_jsonrpc(&text, Some(conn)).await {
-                let _ = tx.send(reply);
+                let _ = tx.send(reply).await;
             }
         });
     }
@@ -379,8 +391,12 @@ async fn http_request(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.trim().starts_with("application/json"));
-    if is_json && let Ok(Value::Object(body)) = serde_json::from_slice::<Value>(&body) {
-        args.extend(body);
+    if is_json && !body.is_empty() {
+        match serde_json::from_slice::<Value>(&body) {
+            Ok(Value::Object(obj)) => args.extend(obj),
+            Ok(_) => return error_response(400, "JSON body must be an object"),
+            Err(e) => return error_response(400, &format!("Invalid JSON body: {e}")),
+        }
     }
     if let Some(file) = octoprint_file {
         args.insert("relative_path".into(), json!(file));
@@ -509,5 +525,108 @@ mod tests {
             describe_peer(peer, local, &headers),
             "127.0.0.1:59894, User Agent: HomeAssistant/2026.11 aiohttp/3.12"
         );
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_closes_open_websockets() {
+        use crate::config::Config;
+        use crate::server::Paths;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let shutdown_app = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_app.shutdown.subscribe().wait_for(|&s| s).await;
+                })
+                .await
+                .unwrap();
+        });
+
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /websocket HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 512];
+        let n = client.read(&mut buf).await.unwrap();
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.starts_with("HTTP/1.1 101"), "{resp}");
+
+        let _ = app.shutdown.send(true);
+        tokio::time::timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("server should shut down promptly with an open websocket")
+            .unwrap();
+    }
+
+    #[test]
+    fn token_user_falls_back_past_non_bearer_authorization() {
+        use crate::config::Config;
+        use crate::server::Paths;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let mut config = Config::parse("[server]\n").unwrap();
+        config
+            .parse_toml("[authorization.users]\nadmin = [\"alice\"]\n", std::path::Path::new("orrery.toml"))
+            .unwrap();
+        let app = App::new(config, paths).unwrap();
+        let user: crate::users::User =
+            serde_json::from_value(json!({"username": "alice", "source": "local", "created_on": 0.0})).unwrap();
+        app.users.store(&app.database, user).unwrap();
+        let access_token = app.users.log_in(&app.database, "alice").unwrap().token;
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Basic dXNlcjpwYXNz".parse().unwrap());
+        headers.insert("x-access-token", access_token.parse().unwrap());
+        let (name, role) = token_user(&app, &headers, None).unwrap().unwrap();
+        assert_eq!((name.as_str(), role), ("alice", crate::auth::Role::Admin));
+
+        headers.remove("x-access-token");
+        let query = format!("access_token={access_token}");
+        let (name, role) = token_user(&app, &headers, Some(&query)).unwrap().unwrap();
+        assert_eq!((name.as_str(), role), ("alice", crate::auth::Role::Admin));
+    }
+
+    #[tokio::test]
+    async fn http_request_rejects_invalid_or_non_object_json_body() {
+        use crate::config::Config;
+        use crate::server::Paths;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n[authorization]\ntrusted_clients: 127.0.0.1\n").unwrap(), paths)
+            .unwrap();
+        let peer = SocketAddr::from(([127, 0, 0, 1], 12345));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+
+        let call = |body: &'static str| {
+            http_request(
+                State(app.clone()),
+                ConnectInfo(peer),
+                Method::POST,
+                "/server/restart".parse().unwrap(),
+                RawQuery(None),
+                headers.clone(),
+                Bytes::from_static(body.as_bytes()),
+            )
+        };
+
+        assert_eq!(call("{not json").await.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(call("[1, 2]").await.status(), StatusCode::BAD_REQUEST);
+        // Empty body with application/json remains valid.
+        assert_eq!(call("").await.status(), StatusCode::OK);
     }
 }

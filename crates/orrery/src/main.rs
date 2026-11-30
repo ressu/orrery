@@ -379,6 +379,7 @@ async fn shutdown_signal(app: Arc<App>, restart: Arc<AtomicBool>) {
         _ = app.restart.notified() => restart.store(true, Ordering::Relaxed),
     }
     tracing::info!("Shutting down");
+    let _ = app.shutdown.send(true);
 }
 
 /// Starts orrery's program again in this process, with the same arguments. It's started by

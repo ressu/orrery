@@ -75,10 +75,12 @@ macro_rules! log_at {
     };
 }
 
+const OUTGOING_QUEUE_CAPACITY: usize = 1024;
+
 async fn serve(app: Arc<App>, stream: UnixStream) {
     let cred = stream.peer_cred().ok();
     let (reader, mut writer) = stream.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let (tx, mut rx) = mpsc::channel::<String>(OUTGOING_QUEUE_CAPACITY);
     let uid = cred.map(|c| c.uid());
     let pid = cred.and_then(|c| c.pid());
     let access = crate::auth::Access {
@@ -132,7 +134,7 @@ async fn read_messages(
     app: &Arc<App>,
     conn: crate::api::ConnId,
     mut reader: BufReader<tokio::net::unix::OwnedReadHalf>,
-    tx: mpsc::UnboundedSender<String>,
+    tx: mpsc::Sender<String>,
 ) -> &'static str {
     let mut errors_left = MAX_ERRORS;
     let mut buf = Vec::new();
@@ -166,7 +168,7 @@ async fn read_messages(
         let tx = tx.clone();
         tokio::spawn(async move {
             if let Some(reply) = app.dispatch_jsonrpc(&text, Some(conn)).await {
-                let _ = tx.send(reply);
+                let _ = tx.send(reply).await;
             }
         });
     }
