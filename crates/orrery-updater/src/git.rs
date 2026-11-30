@@ -590,7 +590,7 @@ async fn missing(opts: &GitOptions, fetch: bool) -> RepoState {
     // The folder isn't there, so git runs from the nearest one that is.
     let cwd = opts.path.ancestors().find(|p| p.is_dir()).unwrap_or(Path::new("/"));
     let head = format!("refs/heads/{}", opts.primary_branch);
-    match git(cwd, &["ls-remote", &opts.origin, &head, "refs/tags/*"], FETCH_TIMEOUT).await {
+    match git(cwd, &["ls-remote", "--", &opts.origin, &head, "refs/tags/*"], FETCH_TIMEOUT).await {
         Ok(out) => match remote_tip(&out, &head) {
             Some((commit, version)) => (s.upstream_commit, s.upstream) = (commit, version),
             None => s.warnings.push(format!("{} has no branch {}", opts.origin, opts.primary_branch)),
@@ -637,14 +637,25 @@ async fn recovery_ref(path: &Path, upstream: &str, pinned: Option<&str>, current
     upstream.to_owned()
 }
 
+/// Rejects branch or commit arguments that start with `-` so git cannot parse them as options.
+fn no_flag<'a>(arg: &'a str, what: &str) -> Result<&'a str, String> {
+    if arg.starts_with('-') {
+        Err(format!("Invalid {what} {arg:?}: must not start with '-'"))
+    } else {
+        Ok(arg)
+    }
+}
+
 /// Puts the repo's branch back at `commit`, after an update whose preflight failed.
 pub async fn reset_to(opts: &GitOptions, commit: &str) -> Result<(), String> {
+    no_flag(commit, "commit")?;
     step(&opts.path, &["reset", "--hard", "-q", commit]).await.map(drop)
 }
 
 /// A soft recover: tracked files back as committed, on `primary_branch`, at the commit
 /// [`recovery_ref`] picks. Untracked files stay.
 pub async fn soft_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String> {
+    no_flag(&opts.primary_branch, "primary_branch")?;
     let path = opts.path.as_path();
     let key = format!("branch.{}.remote", opts.primary_branch);
     let remote = git(path, &["config", "--get", &key], COMMAND_TIMEOUT)
@@ -652,6 +663,7 @@ pub async fn soft_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
         .map_err(|_| format!("Failed to find remote for primary branch '{}'", opts.primary_branch))?;
     let upstream = format!("{}/{}", remote.trim(), opts.primary_branch);
     let to = recovery_ref(path, &upstream, opts.pinned_commit.as_deref(), &s.current_commit).await;
+    no_flag(&to, "recovery ref")?;
     if s.current.dirty {
         // Puts back the changed files. The reset below still runs if this fails.
         let _ = step(path, &["checkout", "--", "."]).await;
@@ -664,6 +676,7 @@ pub async fn soft_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
 /// repo's place. The old repo is removed only once the new one is in place. HEAD goes back to
 /// the commit the repo was at, when the clone has it.
 pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String> {
+    no_flag(&opts.primary_branch, "primary_branch")?;
     let path = opts.path.as_path();
     // A submodule or worktree has a `.git` file that points into another repo.
     if path.join(".git").is_file() {
@@ -688,7 +701,7 @@ pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
         }
     }
     let target = fresh.display().to_string();
-    let clone = ["clone", "--branch", &opts.primary_branch, "--filter=blob:none", url, &target];
+    let clone = ["clone", "--branch", &opts.primary_branch, "--filter=blob:none", "--", url, &target];
     if let Err(e) = git(parent, &clone, FETCH_TIMEOUT).await {
         let _ = tokio::fs::remove_dir_all(&fresh).await;
         return Err(format!("Git Clone Error: {}", e.message));
@@ -708,6 +721,7 @@ pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
     }
     let to = recovery_ref(path, "HEAD", opts.pinned_commit.as_deref(), &s.current_commit).await;
     if to != "HEAD" {
+        no_flag(&to, "recovery ref")?;
         step(path, &["reset", "--hard", "-q", &to]).await?;
     }
     Ok(())
@@ -718,6 +732,8 @@ pub async fn rollback(opts: &GitOptions, s: &RepoState, rb: &Rollback) -> Result
     if rb.commit == "?" || rb.branch == "?" {
         return Err("Incomplete rollback data stored, cannot rollback".into());
     }
+    no_flag(&rb.branch, "rollback branch")?;
+    no_flag(&rb.commit, "rollback commit")?;
     let path = opts.path.as_path();
     if rb.branch != s.branch {
         step(path, &["checkout", "-q", &rb.branch]).await?;
@@ -1061,5 +1077,22 @@ pub(crate) mod tests {
         for url in ["https://github.com/a/b.git", "git@github.com:a/b.git", "ssh://git@x/y", "/home/printer/repo"] {
             assert!(!unencrypted(url), "{url}");
         }
+    }
+
+    #[tokio::test]
+    async fn rejects_flag_like_refs() {
+        let r = Repos::new();
+        let (_, mut opts) = r.entry("dev");
+        let s = r.refresh("dev").await;
+        assert!(reset_to(&opts, "--hard").await.unwrap_err().contains("must not start with '-'"));
+        assert!(
+            rollback(&opts, &s, &Rollback { commit: "--exec=x".into(), branch: "main".into(), version: "v1".into() })
+                .await
+                .unwrap_err()
+                .contains("must not start with '-'")
+        );
+        opts.primary_branch = "--upload-pack=evil".into();
+        assert!(soft_recover(&opts, &s).await.unwrap_err().contains("must not start with '-'"));
+        assert!(hard_recover(&opts, &s).await.unwrap_err().contains("must not start with '-'"));
     }
 }
