@@ -217,10 +217,12 @@ pub async fn refresh(entry: &Entry, opts: &GitOptions, tracking: &Tracking, fetc
             git(path, &args, COMMAND_TIMEOUT).await
         }
     };
-    if !path.exists() && entry.install.is_some() {
+    if !tokio::fs::try_exists(path).await.unwrap_or(false) && entry.install.is_some() {
         return missing(opts, fetch).await;
     }
-    if !path.join(".git").exists() || run(vec!["rev-parse", "--git-dir"]).await.is_err() {
+    if !tokio::fs::try_exists(path.join(".git")).await.unwrap_or(false)
+        || run(vec!["rev-parse", "--git-dir"]).await.is_err()
+    {
         s.warnings.push("No git repo detected at configured path".into());
         return s;
     }
@@ -588,7 +590,13 @@ async fn missing(opts: &GitOptions, fetch: bool) -> RepoState {
         return s;
     }
     // The folder isn't there, so git runs from the nearest one that is.
-    let cwd = opts.path.ancestors().find(|p| p.is_dir()).unwrap_or(Path::new("/"));
+    let mut cwd = Path::new("/");
+    for p in opts.path.ancestors() {
+        if tokio::fs::metadata(p).await.is_ok_and(|m| m.is_dir()) {
+            cwd = p;
+            break;
+        }
+    }
     let head = format!("refs/heads/{}", opts.primary_branch);
     match git(cwd, &["ls-remote", "--", &opts.origin, &head, "refs/tags/*"], FETCH_TIMEOUT).await {
         Ok(out) => match remote_tip(&out, &head) {
@@ -679,7 +687,7 @@ pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
     no_flag(&opts.primary_branch, "primary_branch")?;
     let path = opts.path.as_path();
     // A submodule or worktree has a `.git` file that points into another repo.
-    if path.join(".git").is_file() {
+    if tokio::fs::metadata(path.join(".git")).await.is_ok_and(|m| m.is_file()) {
         return Err(format!(
             "{} is a submodule or worktree of another git repo, so it can't be cloned again",
             path.display()
@@ -694,7 +702,7 @@ pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
     let fresh = parent.join(format!(".{base}_repo_backup"));
     let old = parent.join(format!(".{base}_repo_old"));
     for leftover in [&fresh, &old] {
-        if leftover.exists() {
+        if tokio::fs::try_exists(leftover).await.unwrap_or(false) {
             tokio::fs::remove_dir_all(leftover)
                 .await
                 .map_err(|e| format!("Can't remove {}: {e}", leftover.display()))?;
@@ -706,7 +714,7 @@ pub async fn hard_recover(opts: &GitOptions, s: &RepoState) -> Result<(), String
         let _ = tokio::fs::remove_dir_all(&fresh).await;
         return Err(format!("Git Clone Error: {}", e.message));
     }
-    let had_repo = path.exists();
+    let had_repo = tokio::fs::try_exists(path).await.unwrap_or(false);
     if had_repo {
         tokio::fs::rename(path, &old).await.map_err(|e| format!("Can't move {} aside: {e}", path.display()))?;
     }

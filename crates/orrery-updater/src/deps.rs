@@ -88,7 +88,7 @@ async fn system_packages(opts: &DepFiles) -> Vec<String> {
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
         return match parsed {
-            Ok(deps) => Distro::read().packages(&deps),
+            Ok(deps) => tokio::task::spawn_blocking(Distro::read).await.expect("Distro::read panicked").packages(&deps),
             Err(e) => {
                 tracing::info!("Can't read the system dependencies in {}: {e}", path.display());
                 Vec::new()
@@ -317,7 +317,7 @@ fn compare_parts(a: &[Part], b: &[Part]) -> Option<Ordering> {
 pub async fn pip_install(opts: &DepFiles, requirements: &Path, on_line: &Messages) -> Result<(), String> {
     let venv = opts.virtualenv.as_ref().ok_or("The entry has no virtualenv")?;
     let python = venv.join("bin/python");
-    if !python.is_file() {
+    if !tokio::fs::metadata(&python).await.is_ok_and(|m| m.is_file()) {
         return Err(format!("There's no Python at {}", python.display()));
     }
     let mut last = String::new();

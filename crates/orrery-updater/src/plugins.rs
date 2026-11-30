@@ -37,6 +37,14 @@ pub async fn find(klipper: &Path, entries: &[(String, PathBuf)]) -> Links {
             .await
             .map(|text| text.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect())
             .unwrap_or_default();
+    let klipper = klipper.to_path_buf();
+    let entries = entries.to_vec();
+    tokio::task::spawn_blocking(move || find_links(&klipper, untracked, &entries))
+        .await
+        .expect("plugins::find panicked")
+}
+
+fn find_links(klipper: &Path, untracked: Vec<String>, entries: &[(String, PathBuf)]) -> Links {
     let in_plugins_dir = plugin_dir_links(klipper);
     // An entry whose folder holds Klipper's own isn't a plugin.
     let klipper_real = std::fs::canonicalize(klipper).unwrap_or_else(|_| klipper.to_path_buf());

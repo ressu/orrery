@@ -68,6 +68,11 @@ impl Record {
 /// `orrery.toml` names one: the record's, or else the one `release_info.json` names, so a
 /// fork's install keeps taking the fork's releases.
 pub async fn installed(opts: &ArchiveOptions) -> Installed {
+    let opts = opts.clone();
+    tokio::task::spawn_blocking(move || installed_sync(&opts)).await.expect("archive::installed panicked")
+}
+
+fn installed_sync(opts: &ArchiveOptions) -> Installed {
     let Source::Github { repo, asset_pinned, .. } = &opts.source;
     let mut i = Installed {
         valid: true,
@@ -161,7 +166,7 @@ pub async fn install(
         (&installed.repo, installed.asset_name.as_ref().unwrap_or_else(|| unreachable!("archives name it")));
     let prefix = entry.prefix();
     let path = &opts.path;
-    let new_folder = !path.exists();
+    let new_folder = !tokio::fs::try_exists(path).await.unwrap_or(false);
     tokio::fs::create_dir_all(path).await.map_err(|e| format!("Can't make {}: {e}", path.display()))?;
     let staging = path.join(format!(".{}.update", entry.name));
     let _ = tokio::fs::remove_dir_all(&staging).await;

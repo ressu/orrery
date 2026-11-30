@@ -136,6 +136,11 @@ impl Installed {
 /// [`Installed::fresh`], and invalid, unless [`installed_release`] finds the entry may install
 /// it.
 pub async fn installed(opts: &ExecOptions) -> Installed {
+    let opts = opts.clone();
+    tokio::task::spawn_blocking(move || installed_sync(&opts)).await.expect("executable::installed panicked")
+}
+
+fn installed_sync(opts: &ExecOptions) -> Installed {
     let mut i = Installed {
         valid: false,
         version: "?".into(),
@@ -160,8 +165,7 @@ pub async fn installed(opts: &ExecOptions) -> Installed {
             parent.join(".git").display()
         ));
     } else {
-        let info = tokio::fs::read_to_string(path.join("release_info.json"))
-            .await
+        let info = std::fs::read_to_string(path.join("release_info.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
         let fields = info
@@ -569,7 +573,7 @@ pub async fn install(
     }
     // Into a folder that isn't there yet, there's no preflight: nothing runs yet that it
     // would protect.
-    let new_folder = !opts.path.exists();
+    let new_folder = !tokio::fs::try_exists(&opts.path).await.unwrap_or(false);
     tokio::fs::create_dir_all(&opts.path).await.map_err(|e| format!("Can't make {}: {e}", opts.path.display()))?;
     let staging = opts.path.join(format!(".{}.update", entry.name));
     let _ = tokio::fs::remove_dir_all(&staging).await;
@@ -656,7 +660,7 @@ async fn rollback_placed(path: &Path, placed: &[&str], had_previous: bool) {
         let target = path.join(file);
         if had_previous {
             let prev = previous.join(file);
-            if prev.exists() {
+            if tokio::fs::try_exists(&prev).await.unwrap_or(false) {
                 let _ = tokio::fs::rename(&prev, &target).await;
                 continue;
             }
@@ -665,7 +669,7 @@ async fn rollback_placed(path: &Path, placed: &[&str], had_previous: bool) {
     }
     if had_previous {
         let prev_info = previous.join("release_info.json");
-        if prev_info.exists() {
+        if tokio::fs::try_exists(&prev_info).await.unwrap_or(false) {
             let _ = tokio::fs::rename(&prev_info, path.join("release_info.json")).await;
         }
     }
