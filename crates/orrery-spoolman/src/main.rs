@@ -555,6 +555,9 @@ impl Spoolman {
         if !path.starts_with("/v1/") {
             return Err(MethodError::new(400, "Invalid path, must start with the API version, e.g. /v1"));
         }
+        if has_traversal(&path) {
+            return Err(MethodError::new(400, "Invalid path: path traversal is not allowed"));
+        }
         let target = match &query {
             Some(q) => format!("{path}?{q}"),
             None => path,
@@ -590,6 +593,15 @@ impl Spoolman {
         }
         Ok(json!({"response": json, "response_headers": reply.headers, "error": null}))
     }
+}
+
+fn has_traversal(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains('\\') || lower.contains("%5c") {
+        return true;
+    }
+    let normalized = lower.replace("%2f", "/").replace("%2e", ".");
+    normalized.split('/').any(|seg| seg == ".." || seg == ".")
 }
 
 fn show(spool: Option<i64>) -> String {
@@ -665,5 +677,19 @@ mod tests {
         assert_eq!(st.pending, vec![(1, 2.5), (2, 1.0)]);
         st.drop_pending(1);
         assert_eq!(st.pending, vec![(2, 1.0)]);
+    }
+
+    #[test]
+    fn detects_path_traversal() {
+        assert!(!has_traversal("/v1/spool/1"));
+        assert!(!has_traversal("/v1/spool/1/use"));
+        assert!(has_traversal("/v1/../admin"));
+        assert!(has_traversal("/v1/spool/../../etc"));
+        assert!(has_traversal("/v1/%2e%2e/admin"));
+        assert!(has_traversal("/v1/%2E./admin"));
+        assert!(has_traversal("/v1/..%2fadmin"));
+        assert!(has_traversal("/v1/spool\\..\\admin"));
+        assert!(has_traversal("/v1/%5c../admin"));
+        assert!(has_traversal("/v1/./spool"));
     }
 }

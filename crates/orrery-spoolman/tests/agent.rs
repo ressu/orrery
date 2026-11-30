@@ -233,3 +233,32 @@ async fn waits_for_the_first_connection() {
     assert_eq!(replies[1]["result"]["spoolman_connected"], true);
     agent.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn spool_id_round_trip_and_proxy_rejects_traversal() {
+    let Harness { mut agent, to_agent, mut seen, events: _events, _dir } = start(Duration::ZERO).await;
+    expect(
+        &mut seen,
+        |s| matches!(s, Seen::Call(m, p) if m == "connection.send_event" && p["data"]["spoolman_connected"] == true),
+    )
+    .await;
+
+    to_agent.send(json!({"jsonrpc": "2.0", "method": "post_spool_id", "params": {"spool_id": 12}, "id": 10})).unwrap();
+    let r = expect(&mut seen, |s| matches!(s, Seen::Reply(v) if v["id"] == 10)).await;
+    let Seen::Reply(v) = r else { unreachable!() };
+    assert_eq!(v["result"]["spool_id"], 12);
+
+    to_agent.send(json!({"jsonrpc": "2.0", "method": "get_spool_id", "params": {}, "id": 11})).unwrap();
+    let r = expect(&mut seen, |s| matches!(s, Seen::Reply(v) if v["id"] == 11)).await;
+    let Seen::Reply(v) = r else { unreachable!() };
+    assert_eq!(v["result"]["spool_id"], 12);
+
+    to_agent
+        .send(json!({"jsonrpc": "2.0", "method": "proxy", "params": {"request_method": "GET", "path": "/v1/../admin"}, "id": 12}))
+        .unwrap();
+    let r = expect(&mut seen, |s| matches!(s, Seen::Reply(v) if v["id"] == 12)).await;
+    let Seen::Reply(v) = r else { unreachable!() };
+    assert_eq!(v["error"]["code"], 400);
+
+    agent.kill().await.unwrap();
+}
