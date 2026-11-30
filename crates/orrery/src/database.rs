@@ -463,7 +463,7 @@ impl Database {
     }
 
     /// Copies the store to `dest`. Writes wait until the copy is done.
-    pub async fn backup(&self, dest: &Path) -> Result<()> {
+    pub fn backup_sync(&self, dest: &Path) -> Result<()> {
         let _guard = self.write_lock.lock().expect("write lock");
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
@@ -508,9 +508,8 @@ pub fn register_endpoints(app: &Arc<App>) {
 }
 
 async fn item_request(app: Arc<App>, req: Request) -> ApiResult {
-    let db = &app.database;
     let namespace = req.args.str("namespace")?;
-    if db.forbidden.contains(&namespace) {
+    if app.database.forbidden.contains(&namespace) {
         return Err(ApiError::new(403, format!("Read/Write access to namespace '{namespace}' is forbidden")));
     }
     let key = req.args.get("key").cloned().unwrap_or(Value::Null);
@@ -526,10 +525,14 @@ async fn item_request(app: Arc<App>, req: Request) -> ApiResult {
                     )));
                 }
             };
-            db.get_item(&namespace, keys.as_deref())?
+            let app = app.clone();
+            let ns = namespace.clone();
+            tokio::task::spawn_blocking(move || app.database.get_item(&ns, keys.as_deref()))
+                .await
+                .map_err(|e| ApiError::new(500, e.to_string()))??
         }
         kind => {
-            if db.protected.contains(&namespace) {
+            if app.database.protected.contains(&namespace) {
                 return Err(ApiError::new(403, format!("Write access to namespace '{namespace}' is forbidden")));
             }
             let key = req.args.require("key")?.clone();
@@ -540,32 +543,42 @@ async fn item_request(app: Arc<App>, req: Request) -> ApiResult {
                 )));
             }
             let keys = parse_key(&key)?;
-            if kind == RequestType::Post {
-                let value = req.args.require("value")?.clone();
-                db.insert_item(&namespace, &keys, value.clone())?;
-                value
-            } else {
-                db.delete_item(&namespace, &keys)?
-            }
+            let post_value = if kind == RequestType::Post { Some(req.args.require("value")?.clone()) } else { None };
+            let app = app.clone();
+            let ns = namespace.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(value) = post_value {
+                    app.database.insert_item(&ns, &keys, value.clone())?;
+                    Ok(value)
+                } else {
+                    app.database.delete_item(&ns, &keys)
+                }
+            })
+            .await
+            .map_err(|e| ApiError::new(500, e.to_string()))??
         }
     };
     Ok(json!({"namespace": namespace, "key": key, "value": value}))
 }
 
 async fn list_request(app: Arc<App>, _req: Request) -> ApiResult {
-    let db = &app.database;
-    let namespaces: Vec<String> = db.namespaces().into_iter().filter(|n| !db.forbidden.contains(n)).collect();
-    let dir = app.paths.backup_dir();
-    let mut backups: Vec<String> = std::fs::read_dir(&dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    backups.sort();
-    Ok(json!({"namespaces": namespaces, "backups": backups}))
+    tokio::task::spawn_blocking(move || {
+        let db = &app.database;
+        let namespaces: Vec<String> = db.namespaces().into_iter().filter(|n| !db.forbidden.contains(n)).collect();
+        let dir = app.paths.backup_dir();
+        let mut backups: Vec<String> = std::fs::read_dir(&dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        backups.sort();
+        Ok(json!({"namespaces": namespaces, "backups": backups}))
+    })
+    .await
+    .map_err(|e| ApiError::new(500, e.to_string()))?
 }
 
 async fn backup_request(app: Arc<App>, req: Request) -> ApiResult {
@@ -582,14 +595,21 @@ async fn backup_request(app: Arc<App>, req: Request) -> ApiResult {
     if !inside || name.is_empty() {
         return Err(ApiError::bad_request(format!("Invalid name {name}.")));
     }
-    if req.kind == RequestType::Post {
-        app.database.backup(&path).await?;
-    } else {
-        if !path.is_file() {
-            return Err(ApiError::not_found(format!("Backup file {name} does not exist")));
+    let is_post = req.kind == RequestType::Post;
+    let path_for_task = path.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        if is_post {
+            app.database.backup_sync(&path_for_task)?;
+        } else {
+            if !path_for_task.is_file() {
+                return Err(ApiError::not_found(format!("Backup file {name} does not exist")));
+            }
+            std::fs::remove_file(&path_for_task).map_err(|e| ApiError::new(500, e.to_string()))?;
         }
-        std::fs::remove_file(&path).map_err(|e| ApiError::new(500, e.to_string()))?;
-    }
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError::new(500, e.to_string()))??;
     Ok(json!({"backup_path": path.to_string_lossy()}))
 }
 
@@ -681,7 +701,9 @@ mod tests {
         assert_eq!(db.history_get(1).unwrap(), Some(json!({"status": "completed"})));
 
         let backup_path = dir.path().join("backup.redb");
-        db.backup(&backup_path).await.unwrap();
+        let db_backup = db.clone();
+        let backup_dest = backup_path.clone();
+        tokio::task::spawn_blocking(move || db_backup.backup_sync(&backup_dest)).await.unwrap().unwrap();
         let backed_up = redb::Database::open(&backup_path).unwrap();
         let tx = backed_up.begin_read().unwrap();
         let table = tx.open_table(JOB_HISTORY).unwrap();
