@@ -309,7 +309,11 @@ async fn serve_socket(
     }
     let name = app.client_name(conn);
     app.remove_client(conn);
-    writer.abort();
+    drop(tx);
+    let mut writer = writer;
+    if tokio::time::timeout(std::time::Duration::from_millis(200), &mut writer).await.is_err() {
+        writer.abort();
+    }
     tracing::info!("Websocket Closed: ID: {conn}, {}", crate::server::describe_close(name, opened));
 }
 

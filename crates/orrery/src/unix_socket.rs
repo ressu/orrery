@@ -121,7 +121,10 @@ async fn serve(app: Arc<App>, stream: UnixStream) {
     let reason = read_messages(&app, conn, BufReader::new(reader), tx).await;
     let name = app.client_name(conn);
     app.remove_client(conn);
-    write_task.abort();
+    let mut write_task = write_task;
+    if tokio::time::timeout(std::time::Duration::from_millis(200), &mut write_task).await.is_err() {
+        write_task.abort();
+    }
     log_at!(
         level,
         "Unix Socket Closed: ID: {conn}, Close Reason: {reason}, {}",
@@ -353,5 +356,20 @@ mod tests {
             }
         }
         assert_eq!(got, ["notify_proc_stat_update", "notify_klippy_ready"]);
+    }
+
+    #[tokio::test]
+    async fn flushes_reply_before_closing_on_half_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = app(dir.path()).await;
+        let path = dir.path().join("moonraker.sock");
+        let _socket = start(&server, &path).await.unwrap().unwrap();
+
+        let mut client = UnixStream::connect(&path).await.unwrap();
+        client.write_all(b"{\"jsonrpc\": \"2.0\", \"method\": \"server.websocket.id\", \"id\": 9}\x03").await.unwrap();
+        client.shutdown().await.unwrap();
+        let reply = read_reply(&mut client).await;
+        assert_eq!(reply["id"], 9);
+        assert!(reply["result"]["websocket_id"].is_u64());
     }
 }
