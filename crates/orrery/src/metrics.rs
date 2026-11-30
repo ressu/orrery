@@ -50,10 +50,12 @@ impl Histogram {
 
     pub fn observe(&self, d: Duration) {
         let secs = d.as_secs_f64();
+        // Increment `count` before the bucket with SeqCst so `write` (which reads buckets then
+        // `count` with SeqCst) never observes a bucket total larger than `+Inf` (`count`).
+        self.count.fetch_add(1, Ordering::SeqCst);
         if let Some(i) = BUCKETS.iter().position(|&b| secs <= b) {
-            self.buckets[i].fetch_add(1, Ordering::Relaxed);
+            self.buckets[i].fetch_add(1, Ordering::SeqCst);
         }
-        self.count.fetch_add(1, Ordering::Relaxed);
         self.sum_ns.fetch_add(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
@@ -61,10 +63,10 @@ impl Histogram {
     fn write(&self, out: &mut String, name: &str, labels: &str) {
         let mut total = 0;
         for (b, n) in BUCKETS.iter().zip(&self.buckets) {
-            total += n.load(Ordering::Relaxed);
+            total += n.load(Ordering::SeqCst);
             let _ = writeln!(out, "{name}_bucket{{{labels}le=\"{b}\"}} {total}");
         }
-        let count = self.count.load(Ordering::Relaxed);
+        let count = self.count.load(Ordering::SeqCst);
         let _ = writeln!(out, "{name}_bucket{{{labels}le=\"+Inf\"}} {count}");
         let labels = labels.trim_end_matches(',');
         let labels = if labels.is_empty() { String::new() } else { format!("{{{labels}}}") };
@@ -609,5 +611,42 @@ mod tests {
         assert!(out.contains("klipper_fan_speed_ratio{object=\"fan\"} 0.5"));
         assert!(out.contains("klipper_fan_speed_ratio{object=\"temperature_fan sbc_fan\"} 0"));
         assert!(out.contains("klipper_target_temperature_celsius{object=\"temperature_fan sbc_fan\"} 55"));
+    }
+
+    #[test]
+    fn histogram_buckets_never_exceed_count_under_concurrency() {
+        let hist = Arc::new(Histogram::new());
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writers: Vec<_> = (0..2)
+            .map(|_| {
+                let hist = hist.clone();
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        hist.observe(Duration::from_millis(1));
+                    }
+                })
+            })
+            .collect();
+        for _ in 0..500 {
+            let mut out = String::new();
+            hist.write(&mut out, "h", "");
+            let mut last_bucket = 0u64;
+            let mut count = 0u64;
+            for line in out.lines() {
+                if let Some(v) = line.strip_prefix("h_bucket{").and_then(|l| l.rsplit_once(' ')).map(|(_, n)| n) {
+                    let n: u64 = v.parse().unwrap();
+                    assert!(n >= last_bucket, "non-monotonic bucket in:\n{out}");
+                    last_bucket = n;
+                } else if let Some(n) = line.strip_prefix("h_count ") {
+                    count = n.parse().unwrap();
+                }
+            }
+            assert_eq!(last_bucket, count, "bucket +Inf mismatch in:\n{out}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        for w in writers {
+            w.join().unwrap();
+        }
     }
 }
