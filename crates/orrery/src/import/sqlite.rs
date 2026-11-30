@@ -64,6 +64,10 @@ impl SqliteFile {
         Ok(Self { data, page_size, usable })
     }
 
+    pub fn bytes(&self) -> &[u8] {
+        &self.data
+    }
+
     fn page(&self, n: u32) -> Result<&[u8]> {
         let idx = n.checked_sub(1).context("invalid SQLite page number 0")? as usize;
         let start = idx.checked_mul(self.page_size).context("SQLite page offset overflow")?;

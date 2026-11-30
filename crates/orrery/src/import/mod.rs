@@ -104,10 +104,9 @@ const API_KEY_USER: &str = "_API_KEY_USER_";
 
 pub fn run(store: &Database, source: &Path, options: Options) -> Result<Report> {
     let file = SqliteFile::open(source)?;
-    let bytes = std::fs::read(source).with_context(|| format!("reading {}", source.display()))?;
     let mut report = Report {
         source: source.display().to_string(),
-        sha256: Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect(),
+        sha256: Sha256::digest(file.bytes()).iter().map(|b| format!("{b:02x}")).collect(),
         ..Default::default()
     };
     for table in ["namespace_store", "job_history", "job_totals"] {
