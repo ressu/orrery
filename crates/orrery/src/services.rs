@@ -429,7 +429,8 @@ async fn service_action(app: Arc<App>, req: Request) -> ApiResult {
     let name = req.args.str("service")?;
     let action = req.endpoint.rsplit('/').next().unwrap_or_default();
     let services = &app.machine.services;
-    if name == services.own_name() {
+    let own = services.own_name();
+    if own != NOT_A_SERVICE && name == own {
         if action != "restart" {
             return Err(ApiError::bad_request(format!("Service action '{action}' not available for {name}")));
         }
@@ -886,5 +887,29 @@ mod tests {
         let asvc = dir.path().join("moonraker.asvc");
         assert!(read_allowed(&asvc).contains(&"crowsnest".to_owned()));
         assert_eq!(std::fs::read_to_string(&asvc).unwrap(), DEFAULT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn unknown_own_name_is_not_treated_as_self_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::config::Config::parse("[machine]\nprovider: systemd_dbus\n").unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+        };
+        let app = App::new(config, paths).unwrap();
+        assert_eq!(app.machine.services.own_name(), NOT_A_SERVICE);
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let admin = app.add_client(tx, Default::default(), crate::auth::Access::admin("test"));
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "machine.services.restart",
+            "params": {"service": NOT_A_SERVICE},
+            "id": 1
+        })
+        .to_string();
+        let reply: Json = serde_json::from_str(&app.dispatch_jsonrpc(&msg, Some(admin)).await.unwrap()).unwrap();
+        assert!(reply["error"]["message"].as_str().unwrap().contains("not allowed"), "{reply}");
     }
 }

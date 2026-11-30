@@ -488,6 +488,7 @@ async fn refresh_jwt(app: Arc<App>, req: Request) -> ApiResult {
 /// `access.user.password`: a user changes their own password. Their other sessions end; this
 /// connection stays logged in.
 async fn user_password(app: Arc<App>, req: Request) -> ApiResult {
+    local_logins_on(&app.users)?;
     let Some(name) = req.access.user.clone() else {
         return Err(ApiError::bad_request("No user is logged in on this connection"));
     };
@@ -795,5 +796,14 @@ mod tests {
         assert_eq!(reply["result"]["refresh_token"], Value::Null);
         let user = app.users.get("kid").unwrap();
         assert_eq!((user.jwt_secret, user.jwk_id), (None, None));
+    }
+
+    #[tokio::test]
+    async fn user_password_respects_local_logins_false() {
+        let (_dir, app, _admin) = app_with("[authorization]\nlocal_logins = false\n");
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let conn = app.add_client(tx, Default::default(), crate::auth::Access::admin("test").with_user("sami", crate::auth::Role::Admin));
+        let reply = call(&app, conn, "access.user.password", json!({"password": "a", "new_password": "b"})).await;
+        assert!(reply["error"]["message"].as_str().unwrap().contains("local_logins = false"), "{reply}");
     }
 }
