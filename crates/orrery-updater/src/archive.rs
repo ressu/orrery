@@ -227,11 +227,23 @@ pub async fn restore_previous(entry: &Entry, out: &Messages) -> Result<(), Strin
     let path = opts.path.clone();
     tokio::task::spawn_blocking(move || {
         let current = Record::read(&path);
+        let mut placed = Vec::with_capacity(record.files.len());
         for file in &record.files {
-            place(&previous.join(file), &path, file)?;
+            if let Err(e) = place(&previous.join(file), &path, file) {
+                for done in placed {
+                    let _ = place(&path.join(done), &previous, done);
+                }
+                return Err(e);
+            }
+            placed.push(file.as_str());
         }
         remove_dropped(&path, current.as_ref(), &record.files);
-        record.write(&path)?;
+        if let Err(e) = record.write(&path) {
+            for done in placed {
+                let _ = place(&path.join(done), &previous, done);
+            }
+            return Err(e);
+        }
         let _ = std::fs::remove_dir_all(&previous);
         Ok(())
     })
@@ -376,11 +388,44 @@ fn put_in_place(path: &Path, root: &Path, old: Option<&Record>, record: &Record)
     if let Some(old) = old {
         keep_previous(path, old)?;
     }
+    let mut placed = Vec::with_capacity(record.files.len());
     for file in &record.files {
-        place(&root.join(file), path, file)?;
+        if let Err(e) = place(&root.join(file), path, file) {
+            rollback_placed(path, &placed, old);
+            return Err(e);
+        }
+        placed.push(file.as_str());
     }
     remove_dropped(path, old, &record.files);
-    record.write(path)
+    if let Err(e) = record.write(path) {
+        rollback_placed(path, &placed, old);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Best-effort rollback of `placed` files (and any files `old` had in `.previous/`).
+fn rollback_placed(path: &Path, placed: &[&str], old: Option<&Record>) {
+    let previous = path.join(PREVIOUS);
+    for file in placed {
+        let target = path.join(file);
+        let _ = std::fs::remove_file(&target);
+        let mut dir = target.parent();
+        while let Some(d) = dir.filter(|d| *d != path && d.starts_with(path)) {
+            if std::fs::remove_dir(d).is_err() {
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    if let Some(old) = old {
+        for file in old.files.iter().map(String::as_str).chain([RECORD]) {
+            let prev = previous.join(file);
+            if prev.is_file() {
+                let _ = place(&prev, path, file);
+            }
+        }
+    }
 }
 
 /// Hard-links the old set and its record into `.previous/`, replacing what an earlier update
@@ -746,5 +791,31 @@ mod tests {
         let bad = json!({"type": "archive", "path": "/x", "github": "a/b", "asset": "b", "format": "zip"});
         let err = config::entry("b", bad.as_object().unwrap(), &g).unwrap_err();
         assert_eq!(err, r#"[update_manager b] format: expected tar.gz or tar.xz, got "zip""#);
+    }
+
+    #[test]
+    fn put_in_place_rolls_back_on_partial_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app");
+        let root = dir.path().join("new");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(path.join("a"), "old-a").unwrap();
+        let old = Record { repo: "a/b".into(), version: "v1".into(), asset: "a.tar.gz".into(), files: vec!["a".into()] };
+        old.write(&path).unwrap();
+
+        // New set has `added` and `a`, but `missing` does not exist in `root`, so `place` fails mid-loop.
+        std::fs::write(root.join("added"), "new-added").unwrap();
+        std::fs::write(root.join("a"), "new-a").unwrap();
+        let next = Record {
+            repo: "a/b".into(),
+            version: "v2".into(),
+            asset: "a.tar.gz".into(),
+            files: vec!["added".into(), "a".into(), "missing".into()],
+        };
+        assert!(put_in_place(&path, &root, Some(&old), &next).is_err());
+        assert_eq!(std::fs::read_to_string(path.join("a")).unwrap(), "old-a");
+        assert!(!path.join("added").exists());
+        assert_eq!(Record::read(&path).unwrap().version, "v1");
     }
 }

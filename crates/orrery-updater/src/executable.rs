@@ -518,6 +518,27 @@ pub fn files(opts: &ExecOptions, i: &Installed) -> Vec<String> {
     if opts.programs.is_empty() { i.asset_name.iter().cloned().collect() } else { opts.programs.clone() }
 }
 
+/// Ensures `name` is a single relative filename with no path separators or `.`/`..` components.
+fn safe_filename<'a>(name: &'a str, what: &str) -> Result<&'a str, String> {
+    let mut components = Path::new(name).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) if !name.contains(['/', '\\']) => Ok(name),
+        _ => Err(format!("Unsafe {what} {name:?}: expected a single filename")),
+    }
+}
+
+/// True when `path` exists as a regular file and is not a symlink.
+async fn is_regular_file(path: &Path) -> Result<bool, String> {
+    match tokio::fs::symlink_metadata(path).await {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(format!("{} is a symlink, which isn't allowed", path.display()))
+        }
+        Ok(meta) => Ok(meta.file_type().is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Can't inspect {}: {e}", path.display())),
+    }
+}
+
 /// Installs `asset` over the entry's files, and records `version` in `release_info.json`.
 ///
 /// The download goes to a hidden folder beside the files, `.<entry>.update`. There it's
@@ -538,7 +559,14 @@ pub async fn install(
 ) -> Result<(), String> {
     let crate::config::Kind::Executable(opts) = &entry.kind else { return Err("Not an executable entry".into()) };
     let prefix = entry.prefix();
-    let name = i.asset_name.as_deref().ok_or("The installation has no asset_name")?;
+    let name = safe_filename(i.asset_name.as_deref().ok_or("The installation has no asset_name")?, "asset name")?;
+    if let Some(sums_name) = &opts.checksums {
+        safe_filename(sums_name, "checksums filename")?;
+    }
+    let files = files(opts, i);
+    for file in &files {
+        safe_filename(file, "program name")?;
+    }
     // Into a folder that isn't there yet, there's no preflight: nothing runs yet that it
     // would protect.
     let new_folder = !opts.path.exists();
@@ -570,14 +598,16 @@ pub async fn install(
         if !opts.programs.is_empty() {
             unpack(&download, &staging).await?;
         }
-        let files = files(opts, i);
         for file in &files {
             let new = staging.join(file);
-            if !new.is_file() {
+            if !is_regular_file(&new).await? {
                 return Err(format!("{name} has no {file}, so nothing was changed."));
             }
             set_mode(&opts.path.join(file), &new).await.map_err(|e| format!("Can't put the new {file} in place: {e}"))?;
         }
+        // Check release_info.json before touching opts.path so a symlink in the archive aborts cleanly.
+        let info = staging.join("release_info.json");
+        let has_info = !opts.programs.is_empty() && is_regular_file(&info).await?;
         if !new_folder {
             check(entry, &files, &staging, out).await?;
         }
@@ -585,23 +615,57 @@ pub async fn install(
         if !new_folder {
             keep_previous(&opts.path, &files).await?;
         }
+        let mut placed = Vec::with_capacity(files.len());
         for file in &files {
-            tokio::fs::rename(staging.join(file), opts.path.join(file))
+            if let Err(e) = tokio::fs::rename(staging.join(file), opts.path.join(file))
                 .await
-                .map_err(|e| format!("Can't put the new {file} in place: {e}"))?;
+                .map_err(|e| format!("Can't put the new {file} in place: {e}"))
+            {
+                rollback_placed(&opts.path, &placed, !new_folder).await;
+                return Err(e);
+            }
+            placed.push(file.as_str());
         }
         // An archive's release_info.json names its repository, which may be a fork's.
-        let info = staging.join("release_info.json");
-        if !opts.programs.is_empty() && info.is_file() {
-            tokio::fs::rename(&info, opts.path.join("release_info.json"))
+        if has_info
+            && let Err(e) = tokio::fs::rename(&info, opts.path.join("release_info.json"))
                 .await
-                .map_err(|e| format!("Can't write {}: {e}", opts.path.join("release_info.json").display()))?;
+                .map_err(|e| format!("Can't write {}: {e}", opts.path.join("release_info.json").display()))
+        {
+            rollback_placed(&opts.path, &placed, !new_folder).await;
+            return Err(e);
         }
-        record(&opts.path.join("release_info.json"), &i.repo, version, name).await
+        if let Err(e) = record(&opts.path.join("release_info.json"), &i.repo, version, name).await {
+            rollback_placed(&opts.path, &placed, !new_folder).await;
+            return Err(e);
+        }
+        Ok(())
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&staging).await;
     result
+}
+
+/// Best-effort rollback of `placed` files from `.previous/` (or removing them on a fresh install).
+async fn rollback_placed(path: &Path, placed: &[&str], had_previous: bool) {
+    let previous = path.join(PREVIOUS);
+    for file in placed {
+        let target = path.join(file);
+        if had_previous {
+            let prev = previous.join(file);
+            if prev.exists() {
+                let _ = tokio::fs::rename(&prev, &target).await;
+                continue;
+            }
+        }
+        let _ = tokio::fs::remove_file(&target).await;
+    }
+    if had_previous {
+        let prev_info = previous.join("release_info.json");
+        if prev_info.exists() {
+            let _ = tokio::fs::rename(&prev_info, path.join("release_info.json")).await;
+        }
+    }
 }
 
 /// Gives `new` the permissions of the file it replaces, executable for its owner and group,
@@ -689,9 +753,10 @@ async fn keep_previous(path: &Path, files: &[String]) -> Result<(), String> {
     let previous = path.join(PREVIOUS);
     tokio::fs::create_dir_all(&previous).await.map_err(|e| format!("Can't make {}: {e}", previous.display()))?;
     for file in files.iter().map(String::as_str).chain(["release_info.json"]) {
+        safe_filename(file, "filename")?;
         let (from, to) = (path.join(file), previous.join(file));
         let _ = tokio::fs::remove_file(&to).await;
-        if from.exists() {
+        if is_regular_file(&from).await? {
             tokio::fs::hard_link(&from, &to)
                 .await
                 .map_err(|e| format!("Can't keep the old {file} in {}: {e}", previous.display()))?;
@@ -704,7 +769,10 @@ async fn keep_previous(path: &Path, files: &[String]) -> Result<(), String> {
 /// `release_info.json`. A few small reads, so the status can show it.
 pub fn previous_version(path: &Path, files: &[String]) -> Option<String> {
     let previous = path.join(PREVIOUS);
-    if files.is_empty() || !files.iter().all(|f| previous.join(f).is_file()) {
+    if files.is_empty()
+        || files.iter().any(|f| safe_filename(f, "program name").is_err())
+        || !files.iter().all(|f| previous.join(f).is_file())
+    {
         return None;
     }
     let text = std::fs::read_to_string(previous.join("release_info.json")).ok()?;
@@ -716,11 +784,18 @@ pub fn previous_version(path: &Path, files: &[String]) -> Option<String> {
 /// passes for the old ones. `.previous/` is empty afterwards.
 pub async fn restore_previous(entry: &Entry, files: &[String], out: &Messages) -> Result<(), String> {
     let crate::config::Kind::Executable(opts) = &entry.kind else { return Err("Not an executable entry".into()) };
+    for file in files {
+        safe_filename(file, "program name")?;
+    }
     let previous = opts.path.join(PREVIOUS);
+    for file in files.iter().map(String::as_str).chain(["release_info.json"]) {
+        // Reject symlinks before running preflight or moving files.
+        is_regular_file(&previous.join(file)).await?;
+    }
     check(entry, files, &previous, out).await?;
     for file in files.iter().map(String::as_str).chain(["release_info.json"]) {
         let from = previous.join(file);
-        if from.exists() {
+        if is_regular_file(&from).await? {
             tokio::fs::rename(&from, opts.path.join(file))
                 .await
                 .map_err(|e| format!("Can't put the old {file} back from {}: {e}", previous.display()))?;
@@ -1291,5 +1366,102 @@ pub(crate) mod tests {
     fn utc_times() {
         assert_eq!(utc(0.0), "1970-01-01 00:00 UTC");
         assert_eq!(utc(1_795_000_000.0), "2026-11-18 11:06 UTC");
+    }
+
+    #[tokio::test]
+    async fn rejects_path_traversal_and_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app");
+        std::fs::create_dir_all(&path).unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, b"keep").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // Build a tarball containing a symlink `tool -> <secret>`.
+        let tar_dir = tempfile::tempdir().unwrap();
+        symlink(&secret, tar_dir.path().join("tool")).unwrap();
+        let tgz = dir.path().join("symlink.tar.gz");
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tgz)
+            .arg("-C")
+            .arg(tar_dir.path())
+            .arg("tool")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let tgz_bytes = std::fs::read(&tgz).unwrap();
+
+        let base = server(|_| HashMap::from([("/dl/sym".to_owned(), tgz_bytes.clone())])).await;
+        let gh = Github::with_api(&base).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let asset = Asset { url: format!("{base}dl/sym"), content_type: "?".into(), size: 0 };
+
+        // Unsafe asset_name is rejected before any download/staging.
+        for bad_asset in ["../evil", "dir/evil", "/tmp/evil", "..", "."] {
+            let e = own(&path, json!({"asset": bad_asset}));
+            let mut i = installed_release(&e).await;
+            i.asset_name = Some(bad_asset.to_owned());
+            let err = install(&gh, &e, &i, &asset, None, "v1.0.0", "app", &tx).await.unwrap_err();
+            assert!(err.contains("Unsafe asset name"), "{bad_asset}: {err}");
+        }
+
+        // Unsafe programs entry is rejected in install and restore_previous.
+        for bad_prog in ["../evil", "sub/tool", "/abs/tool"] {
+            let e = own(&path, json!({"programs": [bad_prog], "asset": "tool.tar.gz"}));
+            let i = Installed {
+                valid: true,
+                version: "v0.1.0".into(),
+                asset_name: Some("tool.tar.gz".into()),
+                repo: "ressu/printerkeep".into(),
+                warnings: Vec::new(),
+                anomalies: Vec::new(),
+                fresh: false,
+            };
+            let err = install(&gh, &e, &i, &asset, None, "v1.0.0", "app", &tx).await.unwrap_err();
+            assert!(err.contains("Unsafe program name"), "{bad_prog}: {err}");
+            let err = restore_previous(&e, &[bad_prog.to_owned()], &tx).await.unwrap_err();
+            assert!(err.contains("Unsafe program name"), "{bad_prog}: {err}");
+        }
+
+        // Tarball with a symlink for `tool` is rejected and does not chmod the target.
+        let e = own(&path, json!({"programs": ["tool"], "asset": "tool.tar.gz"}));
+        let i = Installed {
+            valid: true,
+            version: "v0.1.0".into(),
+            asset_name: Some("tool.tar.gz".into()),
+            repo: "ressu/printerkeep".into(),
+            warnings: Vec::new(),
+            anomalies: Vec::new(),
+            fresh: false,
+        };
+        let err = install(&gh, &e, &i, &asset, None, "v1.0.0", "app", &tx).await.unwrap_err();
+        assert!(err.contains("is a symlink"), "{err}");
+        assert_eq!(std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(!path.join("tool").exists());
+
+        // Symlink in .previous/ is rejected by restore_previous.
+        std::fs::create_dir_all(path.join(PREVIOUS)).unwrap();
+        symlink(&secret, path.join(PREVIOUS).join("tool")).unwrap();
+        let err = restore_previous(&e, &["tool".to_owned()], &tx).await.unwrap_err();
+        assert!(err.contains("is a symlink"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn rollback_placed_restores_previous_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        install_v1(path);
+        let files = vec!["printerkeep-linux-aarch64".to_owned()];
+        keep_previous(path, &files).await.unwrap();
+        let tmp = path.join("printerkeep.new");
+        std::fs::write(&tmp, b"new").unwrap();
+        std::fs::rename(&tmp, path.join("printerkeep-linux-aarch64")).unwrap();
+        std::fs::write(path.join("extra"), b"new").unwrap();
+        rollback_placed(path, &["printerkeep-linux-aarch64", "extra"], true).await;
+        assert_eq!(std::fs::read(path.join("printerkeep-linux-aarch64")).unwrap(), b"old");
+        assert!(!path.join("extra").exists());
     }
 }

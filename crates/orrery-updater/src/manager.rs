@@ -300,6 +300,21 @@ fn busy_error() -> MethodError {
     MethodError::new(503, "Server is busy, cannot perform refresh")
 }
 
+struct BusyGuard<'a>(&'a Mutex<bool>);
+
+impl<'a> BusyGuard<'a> {
+    fn acquire(busy: &'a Mutex<bool>) -> Self {
+        *busy.lock().expect("busy lock") = true;
+        Self(busy)
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().expect("busy lock") = false;
+    }
+}
+
 impl Manager {
     pub fn new() -> Arc<Self> {
         Self::with_github(Github::new())
@@ -675,6 +690,7 @@ impl Manager {
     /// Checks one entry, or all of them, and stores what it finds.
     async fn refresh_entries(&self, only: Option<&str>) {
         let mut entries = self.entries.lock().await;
+        let _busy = BusyGuard::acquire(&self.busy);
         if only.is_none() {
             *self.last_refresh_all.lock().expect("refresh lock") = Some(Instant::now());
         }
@@ -729,6 +745,9 @@ impl Manager {
                     release::restarted(&mut s.stored.release, valid_version(Some(&installed)));
                 }
                 if fetch {
+                    if s.stored.config_hash != s.entry.hash {
+                        s.stored.release.etag = None;
+                    }
                     match &self.github {
                         Ok(gh) => executable::refresh(gh, &s.entry, &installed, &mut s.stored.release).await,
                         Err(e) => s.stored.release.last_error.clone_from(e),
@@ -893,9 +912,16 @@ impl Manager {
     where
         F: AsyncFnOnce(&Arc<Self>, &mut Vec<EntryState>, &Progress) -> Result<Option<String>, Failure>,
     {
+        struct WaitingGuard<'a>(&'a AtomicUsize);
+        impl Drop for WaitingGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.waiting.fetch_add(1, Ordering::SeqCst);
+        let guard = WaitingGuard(&self.waiting);
         let mut entries = self.entries.lock().await;
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
+        drop(guard);
         *self.busy.lock().expect("busy lock") = true;
         let p = Progress {
             agent: self.agent(),
@@ -1064,6 +1090,7 @@ impl Manager {
         let before = Deps::read(&s.entry.kind.deps()).await;
         let done = git::rollback(opts, repo, &rollback).await.map_err(|e| Failure::new(500, e))?;
         if done {
+            s.stored.failed = None;
             self.update_deps(s, &before, false, p).await;
             self.read_repo(s, false).await;
             self.add_pending(&s.entry);
@@ -1397,6 +1424,7 @@ The new files stay in place. Update again to run it again."
             };
             let (restored, ()) = tokio::join!(work, forward);
             restored.map_err(|e| Failure::new(500, e))?;
+            s.stored.failed = None;
             self.update_deps(s, &before, false, p).await;
             self.read_repo(s, false).await;
             self.add_pending(&s.entry);
@@ -1578,6 +1606,7 @@ The new files stay in place. Update again to run it again."
             let mut checked = false;
             {
                 let mut entries = self.entries.lock().await;
+                let _busy = BusyGuard::acquire(&self.busy);
                 let t = now();
                 for s in entries.iter_mut() {
                     if is_due(&s.entry, &s.stored, t) && !self.is_printing() {
@@ -1956,5 +1985,95 @@ mod tests {
             }),
         };
         assert_eq!(Stored::from_json(&s.to_json()), s);
+    }
+
+    #[tokio::test]
+    async fn cancelled_run_decrements_waiting() {
+        let m = Manager::new();
+        let locked = m.entries.lock().await;
+        let run = tokio::spawn({
+            let m = m.clone();
+            async move { m.run("test", async |_, _, _| Ok(None)).await }
+        });
+        while m.waiting.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        run.abort();
+        let _ = run.await;
+        assert_eq!(m.waiting.load(Ordering::SeqCst), 0);
+        drop(locked);
+    }
+
+    #[test]
+    fn busy_guard_resets_on_drop() {
+        let m = Manager::new();
+        assert!(!m.is_busy());
+        {
+            let _g = BusyGuard::acquire(&m.busy);
+            assert!(m.is_busy());
+        }
+        assert!(!m.is_busy());
+    }
+
+    #[tokio::test]
+    async fn rollback_clears_failed_command_state() {
+        let r = git::tests::Repos::new();
+        let (mut entry, _) = r.entry("dev");
+        entry.upgrade = Some(Command::Shell("exit 1".into()));
+        r.sh("cd work && echo two >> file.txt && git add file.txt && git commit -q -m two && git push -q origin main");
+        let m = Manager::new();
+        let mut s = EntryState { entry, stored: Stored::default(), repo: None, installed: None };
+        let p = Progress { agent: None, application: "test".into(), proc_id: 1 };
+        assert!(m.update_entry(&mut s, &p).await.is_err());
+        assert!(s.stored.failed.is_some());
+        assert_eq!(s.stored.status["version"], executable::UNKNOWN_VERSION);
+
+        assert!(m.rollback_entry(&mut s, &p).await.unwrap());
+        assert!(s.stored.failed.is_none());
+        assert_ne!(s.stored.status["version"], executable::UNKNOWN_VERSION);
+    }
+
+    #[tokio::test]
+    async fn config_change_bypasses_etag_cache() {
+        use std::collections::HashMap;
+        let base = executable::tests::server(|base| {
+            let release = json!({"tag_name": "v1.2.0", "assets": [
+                {"name": "tool-a", "browser_download_url": format!("{base}dl/a"), "size": 1},
+                {"name": "tool-b", "browser_download_url": format!("{base}dl/b"), "size": 1},
+            ]});
+            HashMap::from([("/repos/example/tool/releases/latest".to_owned(), release.to_string().into_bytes())])
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("tool-a"), b"1").unwrap();
+        std::fs::write(path.join("tool-b"), b"1").unwrap();
+        std::fs::write(
+            path.join("release_info.json"),
+            r#"{"project_name":"tool","project_owner":"example","version":"v1.0.0","asset_name":"tool-a"}"#,
+        )
+        .unwrap();
+
+        let make_entry = |asset: &str| {
+            let g = config::global(&Map::new(), &mut Vec::new());
+            let map = json!({"type": "executable", "path": path, "repo": "example/tool", "asset": asset});
+            let map = map.as_object().unwrap();
+            let mut e = config::entry("tool", map, &g).unwrap();
+            let keys: Vec<String> = map.keys().cloned().collect();
+            config::own_options("update_manager tool", map, &keys, &mut e, &mut Vec::new()).unwrap();
+            e
+        };
+
+        let m = Manager::with_github(Github::with_api(&base));
+        let mut s = EntryState { entry: make_entry("tool-a"), stored: Stored::default(), repo: None, installed: None };
+        m.read_repo(&mut s, true).await;
+        assert!(s.stored.release.asset.as_ref().unwrap().url.ends_with("/dl/a"));
+        assert!(s.stored.release.etag.is_some());
+
+        // Changing `asset` changes `entry.hash`, so `read_repo` bypasses the ETag and picks `tool-b`.
+        s.entry = make_entry("tool-b");
+        m.read_repo(&mut s, true).await;
+        assert!(s.stored.release.asset.as_ref().unwrap().url.ends_with("/dl/b"));
     }
 }
