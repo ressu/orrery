@@ -288,8 +288,20 @@ impl Agent {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().expect("pending lock").insert(id, tx);
+        struct PendingGuard<'a> {
+            pending: &'a Mutex<HashMap<u64, oneshot::Sender<Result<Value, Value>>>>,
+            id: u64,
+            armed: bool,
+        }
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.pending.lock().expect("pending lock").remove(&self.id);
+                }
+            }
+        }
+        let mut guard = PendingGuard { pending: &self.inner.pending, id, armed: true };
         if *self.inner.closed.borrow() {
-            self.inner.pending.lock().expect("pending lock").remove(&id);
             return Err(Error::Closed);
         }
         let mut msg = json!({"jsonrpc": "2.0", "method": method, "id": id});
@@ -297,7 +309,9 @@ impl Agent {
             msg["params"] = params;
         }
         self.inner.out.send(msg.to_string()).map_err(|_| Error::Closed)?;
-        match rx.await {
+        let res = rx.await;
+        guard.armed = false;
+        match res {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(error)) => Err(Error::Rpc {
                 method: method.to_owned(),
@@ -544,5 +558,20 @@ pub fn init_logging() {
         log.without_time().with_ansi(false).init();
     } else {
         log.init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_call_removes_pending_entry() {
+        let (client, _server) = UnixStream::pair().unwrap();
+        let agent = Agent::start(client, HashMap::new());
+        let call = agent.call("server.info", Value::Null);
+        let timed_out = tokio::time::timeout(Duration::from_millis(10), call).await;
+        assert!(timed_out.is_err());
+        assert!(agent.inner.pending.lock().expect("pending lock").is_empty());
     }
 }
