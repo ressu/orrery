@@ -40,7 +40,7 @@ pub struct Database {
     protected: BTreeSet<String>,
     forbidden: BTreeSet<String>,
     /// Held while a write or a backup runs, so a backup copies a consistent file.
-    write_lock: tokio::sync::Mutex<()>,
+    write_lock: Mutex<()>,
     /// The time of each commit, for `/metrics`.
     pub commit_time: crate::metrics::Histogram,
 }
@@ -133,7 +133,7 @@ impl Database {
             namespaces: Mutex::new(namespaces),
             protected: ["moonraker".to_owned()].into(),
             forbidden: ["database".to_owned()].into(),
-            write_lock: tokio::sync::Mutex::new(()),
+            write_lock: Mutex::new(()),
             commit_time: crate::metrics::Histogram::new(),
         };
         if this.get_record("moonraker", "instance_id")?.is_none() {
@@ -230,6 +230,7 @@ impl Database {
         if value.is_null() {
             return Ok(());
         }
+        let _guard = self.write_lock.lock().expect("write lock");
         let record = if keys.len() == 1 {
             value
         } else {
@@ -257,6 +258,7 @@ impl Database {
     }
 
     pub fn delete_item(&self, namespace: &str, keys: &[String]) -> ApiResult {
+        let _guard = self.write_lock.lock().expect("write lock");
         let not_found =
             || ApiError::not_found(format!("Key '{}' in namespace '{namespace}' not found", keys.join(".")));
         let mut record = self.get_record(namespace, &keys[0])?.ok_or_else(not_found)?;
@@ -318,6 +320,7 @@ impl Database {
 
     /// Stores an item that's already JSON text.
     pub fn local_put_text(&self, namespace: &str, key: &str, json: &str) -> Result<()> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         tx.open_table(LOCAL)?.insert((namespace, key), json.as_bytes())?;
         self.commit(tx)?;
@@ -325,6 +328,7 @@ impl Database {
     }
 
     pub fn local_delete(&self, namespace: &str, keys: &[String]) -> Result<()> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(LOCAL)?;
@@ -347,6 +351,7 @@ impl Database {
     }
 
     pub fn history_put(&self, job_id: u64, row: &Value) -> Result<()> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         tx.open_table(JOB_HISTORY)?.insert((INSTANCE, job_id), serde_json::to_vec(row)?.as_slice())?;
         self.commit(tx)?;
@@ -379,6 +384,7 @@ impl Database {
 
     /// Removes one job. Returns false if there was none.
     pub fn history_delete(&self, job_id: u64) -> Result<bool> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         let removed = tx.open_table(JOB_HISTORY)?.remove((INSTANCE, job_id))?.is_some();
         self.commit(tx)?;
@@ -387,6 +393,7 @@ impl Database {
 
     /// Removes every job and returns their ids.
     pub fn history_delete_all(&self) -> Result<Vec<u64>> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         let mut ids = Vec::new();
         {
@@ -401,6 +408,7 @@ impl Database {
 
     /// Changes the status of every job that has `from`. Returns their ids.
     pub fn history_replace_status(&self, from: &str, to: &str) -> Result<Vec<u64>> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let mut changed = Vec::new();
         self.history_scan(false, |id, row| {
             if row.get("status").and_then(Value::as_str) == Some(from) {
@@ -438,6 +446,7 @@ impl Database {
 
     /// Replaces this instance's totals.
     pub fn totals_save(&self, rows: &[TotalsRow]) -> Result<()> {
+        let _guard = self.write_lock.lock().expect("write lock");
         let tx = self.db.begin_write()?;
         {
             let mut table = tx.open_table(JOB_TOTALS)?;
@@ -455,7 +464,7 @@ impl Database {
 
     /// Copies the store to `dest`. Writes wait until the copy is done.
     pub async fn backup(&self, dest: &Path) -> Result<()> {
-        let _guard = self.write_lock.lock().await;
+        let _guard = self.write_lock.lock().expect("write lock");
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -531,7 +540,6 @@ async fn item_request(app: Arc<App>, req: Request) -> ApiResult {
                 )));
             }
             let keys = parse_key(&key)?;
-            let _guard = db.write_lock.lock().await;
             if kind == RequestType::Post {
                 let value = req.args.require("value")?.clone();
                 db.insert_item(&namespace, &keys, value.clone())?;
@@ -652,5 +660,32 @@ mod tests {
     #[test]
     fn timestamp_shape() {
         assert_eq!(timestamp().len(), 15);
+    }
+
+    #[tokio::test]
+    async fn backup_and_writes_are_serialized() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(open(dir.path()));
+        let guard = db.write_lock.lock().unwrap();
+        let db_writer = db.clone();
+        let writer = std::thread::spawn(move || {
+            db_writer.history_put(1, &json!({"status": "completed"})).unwrap();
+            db_writer.local_put("meta", "k", &json!(42)).unwrap();
+            db_writer.totals_save(&[("p".into(), "f".into(), json!(1), json!(2))]).unwrap();
+        });
+        // While `write_lock` is held, the writer thread cannot commit `history_put`.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(db.history_get(1).unwrap().is_none());
+        drop(guard);
+        writer.join().unwrap();
+        assert_eq!(db.history_get(1).unwrap(), Some(json!({"status": "completed"})));
+
+        let backup_path = dir.path().join("backup.redb");
+        db.backup(&backup_path).await.unwrap();
+        let backed_up = redb::Database::open(&backup_path).unwrap();
+        let tx = backed_up.begin_read().unwrap();
+        let table = tx.open_table(JOB_HISTORY).unwrap();
+        let row: Value = serde_json::from_slice(table.get((INSTANCE, 1)).unwrap().unwrap().value()).unwrap();
+        assert_eq!(row, json!({"status": "completed"}));
     }
 }
