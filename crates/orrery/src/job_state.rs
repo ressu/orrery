@@ -96,9 +96,24 @@ async fn follow_events(app: Arc<App>, mut rx: broadcast::Receiver<Event>) {
                 crate::history::finish_job(&app, "klippy_disconnect", None).await;
             }
             Ok(_) => {}
-            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                tracing::warn!("Job state event receiver lagged by {n} events; resyncing print_stats");
+                resync_print_stats(&app).await;
+            }
             Err(broadcast::error::RecvError::Closed) => return,
         }
+    }
+}
+
+async fn resync_print_stats(app: &Arc<App>) {
+    let params = serde_json::json!({"objects": {"print_stats": null}});
+    match app.klippy.request("objects/query", params, None).await {
+        Ok(result) => {
+            if let Some(ps) = result["status"]["print_stats"].as_object() {
+                status_update(app, ps).await;
+            }
+        }
+        Err(e) => tracing::debug!("Could not resync print_stats after lag: {e}"),
     }
 }
 
