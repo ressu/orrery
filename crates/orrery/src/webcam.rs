@@ -5,7 +5,7 @@
 //! API. Each webcam has a uid: config webcams get a UUID5 from the instance id, so the uid stays
 //! the same across restarts, and saved webcams get a random UUID4.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -40,15 +40,20 @@ struct WebCam {
 }
 
 impl WebCam {
-    fn validate(self) -> Result<Self, ApiError> {
+    fn check(&self) -> Result<(), ApiError> {
         if ![0, 90, 180, 270].contains(&self.rotation) {
             return Err(ApiError::bad_request(format!("Invalid value for 'rotation': {}", self.rotation)));
         }
         let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
         match self.aspect_ratio.split_once(':') {
-            Some((a, b)) if digits(a) && digits(b) => Ok(self),
+            Some((a, b)) if digits(a) && digits(b) => Ok(()),
             _ => Err(ApiError::bad_request(format!("Invalid value for 'aspect_ratio': {}", self.aspect_ratio))),
         }
+    }
+
+    fn validate(self) -> Result<Self, ApiError> {
+        self.check()?;
+        Ok(self)
     }
 
     /// The webcam as Moonraker's `as_dict` gives it.
@@ -196,7 +201,7 @@ impl WebCam {
                 _ => {}
             }
         }
-        Ok(())
+        self.check()
     }
 }
 
@@ -237,14 +242,17 @@ impl Webcams {
         Value::Array(self.cams().iter().map(WebCam::as_dict).collect())
     }
 
-    fn guaranteed_uuid(&self) -> String {
-        let cams = self.cams();
+    fn next_uuid(cams: &[WebCam]) -> String {
         loop {
             let uid = uuid::Uuid::new_v4().to_string();
             if !cams.iter().any(|c| c.uid == uid) {
                 return uid;
             }
         }
+    }
+
+    fn guaranteed_uuid(&self) -> String {
+        Self::next_uuid(&self.cams())
     }
 }
 
@@ -318,79 +326,87 @@ async fn list(app: Arc<App>) -> ApiResult {
 }
 
 /// Moonraker's `_lookup_camera`: by `uid` when given, otherwise by `name`.
-fn lookup(app: &App, args: &Args, required: bool) -> Result<Option<WebCam>, ApiError> {
-    let cams = app.webcams.cams();
+fn lookup_in<'a>(cams: &'a [WebCam], args: &Args, required: bool) -> Result<Option<&'a WebCam>, ApiError> {
     if args.get("uid").is_some() {
         let uid = args.str("uid")?;
         return match cams.iter().find(|c| c.uid == uid) {
-            Some(c) => Ok(Some(c.clone())),
+            Some(c) => Ok(Some(c)),
             None => Err(ApiError::not_found(format!("Webcam with UID {uid} not found"))),
         };
     }
     let name = args.str("name")?;
     match cams.iter().find(|c| c.name == name) {
-        Some(c) => Ok(Some(c.clone())),
+        Some(c) => Ok(Some(c)),
         None if required => Err(ApiError::not_found(format!("Webcam {name} not found"))),
         None => Ok(None),
     }
 }
 
+fn lookup(app: &App, args: &Args, required: bool) -> Result<Option<WebCam>, ApiError> {
+    lookup_in(&app.webcams.cams(), args, required).map(|c| c.cloned())
+}
+
 async fn item(app: Arc<App>, req: Request) -> ApiResult {
     let args = &req.args;
-    let webcam = lookup(&app, args, req.kind != RequestType::Post)?;
-    let data = match req.kind {
-        RequestType::Get => webcam.expect("required").as_dict(),
-        RequestType::Post => {
-            let cam = match webcam {
-                Some(mut cam) => {
-                    if cam.source == "config" {
-                        return Err(ApiError::bad_request(format!(
-                            "Cannot overwrite webcam '{}' sourced from Moonraker configuration",
-                            cam.name
-                        )));
-                    }
-                    let old_name = cam.name.clone();
-                    if let Some(new_name) = args.opt_str("name")?
-                        && new_name != old_name
-                    {
-                        if app.webcams.cams().iter().any(|c| c.name == new_name) {
+    let (data, notify_list) = {
+        let mut cams = app.webcams.cams();
+        let webcam = lookup_in(&cams, args, req.kind != RequestType::Post)?.cloned();
+        match req.kind {
+            RequestType::Get => (webcam.expect("required").as_dict(), None),
+            RequestType::Post => {
+                let cam = match webcam {
+                    Some(mut cam) => {
+                        if cam.source == "config" {
                             return Err(ApiError::bad_request(format!(
-                                "Cannot rename webcam from '{old_name}' to '{new_name}'.  Webcam with requested \
-                                 name '{new_name}' already exists."
+                                "Cannot overwrite webcam '{}' sourced from Moonraker configuration",
+                                cam.name
                             )));
                         }
-                        app.webcams.cams().retain(|c| c.name != old_name);
+                        let old_name = cam.name.clone();
+                        cam.update(args)?;
+                        if cam.name != old_name && cams.iter().any(|c| c.name == cam.name) {
+                            return Err(ApiError::bad_request(format!(
+                                "Cannot rename webcam from '{old_name}' to '{}'.  Webcam with requested \
+                                 name '{}' already exists.",
+                                cam.name, cam.name
+                            )));
+                        }
+                        app.database.insert_item(NAMESPACE, std::slice::from_ref(&cam.uid), cam.db_record())?;
+                        if cam.name != old_name {
+                            cams.retain(|c| c.name != old_name);
+                        }
+                        cam
                     }
-                    cam.update(args)?;
-                    cam
-                }
-                None => WebCam::from_request(args, app.webcams.guaranteed_uuid())?,
-            };
-            {
-                let mut cams = app.webcams.cams();
+                    None => {
+                        let cam = WebCam::from_request(args, Webcams::next_uuid(&cams))?;
+                        app.database.insert_item(NAMESPACE, std::slice::from_ref(&cam.uid), cam.db_record())?;
+                        cam
+                    }
+                };
                 match cams.iter_mut().find(|c| c.name == cam.name) {
                     Some(existing) => *existing = cam.clone(),
                     None => cams.push(cam.clone()),
                 }
+                let list = Value::Array(cams.iter().map(WebCam::as_dict).collect());
+                (cam.as_dict(), Some(list))
             }
-            app.database.insert_item(NAMESPACE, std::slice::from_ref(&cam.uid), cam.db_record())?;
-            cam.as_dict()
-        }
-        RequestType::Delete => {
-            let cam = webcam.expect("required");
-            if cam.source == "config" {
-                return Err(ApiError::bad_request(format!(
-                    "Cannot delete webcam '{}' sourced from Moonraker configuration",
-                    cam.name
-                )));
+            RequestType::Delete => {
+                let cam = webcam.expect("required");
+                if cam.source == "config" {
+                    return Err(ApiError::bad_request(format!(
+                        "Cannot delete webcam '{}' sourced from Moonraker configuration",
+                        cam.name
+                    )));
+                }
+                let _ = app.database.delete_item(NAMESPACE, std::slice::from_ref(&cam.uid));
+                cams.retain(|c| c.name != cam.name);
+                let list = Value::Array(cams.iter().map(WebCam::as_dict).collect());
+                (cam.as_dict(), Some(list))
             }
-            app.webcams.cams().retain(|c| c.name != cam.name);
-            let _ = app.database.delete_item(NAMESPACE, std::slice::from_ref(&cam.uid));
-            cam.as_dict()
         }
     };
-    if req.kind != RequestType::Get {
-        app.notify("webcams_changed", vec![json!({"webcams": app.webcams.list()})]);
+    if let Some(list) = notify_list {
+        app.notify("webcams_changed", vec![json!({"webcams": list})]);
     }
     Ok(json!({"webcam": data}))
 }
@@ -409,6 +425,17 @@ async fn test(app: Arc<App>, req: Request) -> ApiResult {
     }))
 }
 
+static SCHEME_HOST_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\w+://[^/]+").expect("valid regex"));
+static URL_PARTS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\w+)://([^/]+)(/.*)?").expect("valid regex"));
+static BRACKET_HOST_PORT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(.+)\](:\d+)?").expect("valid regex"));
+static HOST_PORT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([^:]+)(:\d+)?").expect("valid regex"));
+static HTTP_URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^http://([^/:]+|\[[^\]]+\])(?::(\d+))?(/.*)?$").expect("valid regex"));
+
 /// Moonraker's `_get_url` with `convert_local`: a partial URL is on this host, and a URL for a
 /// local service becomes its loopback address.
 async fn full_url(app: &Arc<App>, url: &str) -> String {
@@ -416,7 +443,7 @@ async fn full_url(app: &Arc<App>, url: &str) -> String {
         tracing::info!("Error Processing url: Empty URL Provided");
         return String::new();
     }
-    let url = if Regex::new(r"^\w+://[^/]+").expect("valid regex").is_match(url) {
+    let url = if SCHEME_HOST_RE.is_match(url) {
         url.to_owned()
     } else {
         format!("{}/{}", default_host(), url.trim_start_matches('/'))
@@ -433,13 +460,12 @@ fn default_host() -> String {
 }
 
 async fn convert_local(app: &Arc<App>, url: &str) -> String {
-    let parts = Regex::new(r"^(\w+)://([^/]+)(/.*)?").expect("valid regex");
-    let Some(c) = parts.captures(url) else { return url.to_owned() };
+    let Some(c) = URL_PARTS_RE.captures(url) else { return url.to_owned() };
     let scheme = c[1].to_owned();
     let host_port = c[2].to_owned();
     let fragment = c.get(3).map_or("", |m| m.as_str()).to_owned();
-    let addr_re = if host_port.starts_with('[') { r"^\[(.+)\](:\d+)?" } else { r"^([^:]+)(:\d+)?" };
-    let Some(a) = Regex::new(addr_re).expect("valid regex").captures(&host_port) else { return url.to_owned() };
+    let addr_re = if host_port.starts_with('[') { &*BRACKET_HOST_PORT_RE } else { &*HOST_PORT_RE };
+    let Some(a) = addr_re.captures(&host_port) else { return url.to_owned() };
     let host = a[1].to_owned();
     let port = match a.get(2) {
         Some(p) => p.as_str().trim_start_matches(':').to_owned(),
@@ -481,8 +507,7 @@ async fn convert_local(app: &Arc<App>, url: &str) -> String {
 
 /// A GET with one-second timeouts. orrery has no TLS, so an `https` URL is never reachable.
 async fn url_reachable(url: &str) -> bool {
-    let Some(c) = Regex::new(r"^http://([^/:]+|\[[^\]]+\])(?::(\d+))?(/.*)?$").expect("valid regex").captures(url)
-    else {
+    let Some(c) = HTTP_URL_RE.captures(url) else {
         return false;
     };
     let host = c[1].trim_matches(['[', ']']).to_owned();
@@ -531,5 +556,45 @@ mod tests {
             WebCam::from_request(&bad, "u3".into()).unwrap_err().message,
             "Invalid value for 'aspect_ratio': wide"
         );
+    }
+
+    #[tokio::test]
+    async fn item_post_validates_updates_and_preserves_on_error() {
+        use crate::api::{Request, RequestType, Transport};
+        use crate::auth::Access;
+        use crate::server::{App, Paths};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+
+        let post = |args: Value| Request {
+            endpoint: "/server/webcams/item".into(),
+            kind: RequestType::Post,
+            args: Args(args.as_object().unwrap().clone()),
+            transport: Transport::Http,
+            conn: None,
+            access: Access::default(),
+        };
+
+        let created = item(app.clone(), post(json!({"name": "cam1", "stream_url": "/s1"}))).await.unwrap();
+        let uid = created["webcam"]["uid"].as_str().unwrap().to_owned();
+
+        // Invalid rotation on update must be rejected, and renaming in the same failed request
+        // must not delete the existing webcam from memory.
+        let err = item(app.clone(), post(json!({"uid": uid, "name": "cam2", "rotation": 45}))).await.unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(app.webcams.cams().iter().any(|c| c.name == "cam1" && c.rotation == 0));
+
+        // Invalid aspect_ratio on update must also be rejected.
+        let err = item(app.clone(), post(json!({"name": "cam1", "aspect_ratio": "wide"}))).await.unwrap_err();
+        assert_eq!(err.status, 400);
+
+        // Valid rename and update succeeds.
+        let updated = item(app.clone(), post(json!({"uid": uid, "name": "cam2", "rotation": 90}))).await.unwrap();
+        assert_eq!(updated["webcam"]["name"], "cam2");
+        assert_eq!(updated["webcam"]["rotation"], 90);
+        assert!(app.webcams.cams().iter().any(|c| c.name == "cam2" && c.rotation == 90));
+        assert!(!app.webcams.cams().iter().any(|c| c.name == "cam1"));
     }
 }
