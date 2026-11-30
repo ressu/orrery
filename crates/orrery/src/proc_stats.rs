@@ -185,7 +185,7 @@ async fn update_loop(app: Arc<App>) {
             for (dev, stats) in net.iter_mut() {
                 let total = |s: &Value| s["rx_bytes"].as_u64().unwrap_or(0) + s["tx_bytes"].as_u64().unwrap_or(0);
                 let bandwidth = match st.last_net.get(dev) {
-                    Some(last) => round2((total(stats) as f64 - total(last) as f64) / time_diff),
+                    Some(last) => round2(total(stats).saturating_sub(total(last)) as f64 / time_diff),
                     None => 0.0,
                 };
                 stats["bandwidth"] = json!(bandwidth);
@@ -307,6 +307,10 @@ fn parse_net_dev(text: &str) -> Map<String, Value> {
 /// System memory in kB, from `/proc/meminfo`.
 fn update_system_memory(st: &mut Stats) {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return };
+    parse_system_memory(&text, st);
+}
+
+fn parse_system_memory(text: &str, st: &mut Stats) {
     let field = |name: &str| {
         let line = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':'))?;
         line.split_whitespace().next()?.parse::<u64>().ok()
@@ -314,7 +318,7 @@ fn update_system_memory(st: &mut Stats) {
     if let (Some(total), Some(available)) = (field("MemTotal"), field("MemAvailable")) {
         st.memory_usage.insert("total".into(), json!(total));
         st.memory_usage.insert("available".into(), json!(available));
-        st.memory_usage.insert("used".into(), json!(total - available));
+        st.memory_usage.insert("used".into(), json!(total.saturating_sub(available)));
     }
 }
 
@@ -446,5 +450,12 @@ mod tests {
         let text = "  br-1a2b: 1 2 3 4 0 0 0 0 5 6 7 8 0 0 0 0\n  wlän0: 1 2 3 4 0 0 0 0 5 6 7 8 0 0 0 0\n";
         let net = parse_net_dev(text);
         assert_eq!(net.keys().collect::<Vec<_>>(), ["1a2b", "wlän0"]);
+    }
+
+    #[test]
+    fn system_memory_saturates_when_available_exceeds_total() {
+        let mut st = Stats::default();
+        parse_system_memory("MemTotal:       1000 kB\nMemAvailable:   1200 kB\n", &mut st);
+        assert_eq!(st.memory_usage["used"], json!(0));
     }
 }

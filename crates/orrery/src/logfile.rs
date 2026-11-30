@@ -123,7 +123,19 @@ fn rotate(path: &Path, day: u64) -> io::Result<()> {
 fn rotate_to(path: &Path, suffix: &str) -> io::Result<()> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let dir = path.parent().unwrap_or(Path::new("."));
-    fs::rename(path, dir.join(format!("{name}.{suffix}")))?;
+    let mut dest = dir.join(format!("{name}.{suffix}"));
+    if dest.exists() {
+        let mut n = 1u32;
+        loop {
+            let candidate = dir.join(format!("{name}.{suffix}.{n}"));
+            if !candidate.exists() {
+                dest = candidate;
+                break;
+            }
+            n += 1;
+        }
+    }
+    fs::rename(path, &dest)?;
     let prefix = format!("{name}.");
     let mut backups: Vec<(SystemTime, PathBuf)> = fs::read_dir(dir)?
         .flatten()
@@ -138,10 +150,14 @@ fn rotate_to(path: &Path, suffix: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether `s` is a backup's suffix: `YYYY-MM-DD`, or `YYYY-MM-DD_HH-MM-SS`.
+/// Whether `s` is a backup's suffix: `YYYY-MM-DD`, `YYYY-MM-DD_HH-MM-SS`, or either with `.N`.
 fn is_backup(s: &str) -> bool {
-    match s.split_once('_') {
-        None => is_date(s),
+    let base = match s.rsplit_once('.') {
+        Some((prefix, ext)) if !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_digit()) => prefix,
+        _ => s,
+    };
+    match base.split_once('_') {
+        None => is_date(base),
         Some((date, time)) => {
             is_date(date)
                 && time.len() == 8
@@ -161,7 +177,12 @@ fn is_date(s: &str) -> bool {
 
 /// The civil date of a day count since 1970-01-01, after Howard Hinnant's `civil_from_days`.
 pub fn civil(day: u64) -> (i64, u64, u64) {
-    let z = day as i64 + 719_468;
+    civil_days(day as i64)
+}
+
+/// The civil date of a signed day count since 1970-01-01, after Howard Hinnant's `civil_from_days`.
+pub fn civil_days(day: i64) -> (i64, u64, u64) {
+    let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -237,5 +258,18 @@ mod tests {
         log.write_all(b"line\n").unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("Log Start") && text.contains("orrery test\nline\n"), "{text}");
+    }
+
+    #[test]
+    fn rollover_disambiguates_same_second_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orrery.log");
+        fs::write(&path, "first").unwrap();
+        rotate_to(&path, "2026-11-30_12-00-00").unwrap();
+        fs::write(&path, "second").unwrap();
+        rotate_to(&path, "2026-11-30_12-00-00").unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("orrery.log.2026-11-30_12-00-00")).unwrap(), "first");
+        assert_eq!(fs::read_to_string(dir.path().join("orrery.log.2026-11-30_12-00-00.1")).unwrap(), "second");
+        assert!(is_backup("2026-11-30_12-00-00.1"));
     }
 }

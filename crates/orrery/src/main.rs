@@ -728,16 +728,7 @@ fn print_table(header: &[&str], rows: &[Vec<String>]) {
 
 /// A Unix time as a date, `2026-11-21`, in UTC.
 fn date(secs: f64) -> String {
-    // Howard Hinnant's days-to-civil algorithm.
-    let days = (secs / 86400.0).floor() as i64 + 719_468;
-    let era = days.div_euclid(146_097);
-    let doe = days.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = logfile::civil_days((secs / 86400.0).floor() as i64);
     format!("{year}-{month:02}-{day:02}")
 }
 
