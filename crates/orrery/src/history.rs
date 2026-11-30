@@ -39,12 +39,13 @@ struct Current {
     id: Option<u64>,
     /// Who asked for the print, from [`job_requested`].
     user: String,
+    user_seq: u64,
 }
 
 impl Default for History {
     fn default() -> Self {
         Self {
-            state: tokio::sync::Mutex::new(Current { job: None, id: None, user: NO_USER.into() }),
+            state: tokio::sync::Mutex::new(Current { job: None, id: None, user: NO_USER.into(), user_seq: 0 }),
             totals: Mutex::new(base_totals()),
         }
     }
@@ -208,10 +209,25 @@ pub async fn on_job_event(app: &Arc<App>, event: JobEvent, prev: &Map<String, Va
 
 /// Records who started the print, after Moonraker's `klippy_apis:job_start_complete`.
 pub async fn job_requested(app: &Arc<App>, user: &str) {
+    job_requested_with_ttl(app, user, std::time::Duration::from_secs(5)).await;
+}
+
+async fn job_requested_with_ttl(app: &Arc<App>, user: &str, ttl: std::time::Duration) {
     let mut cur = app.history.state.lock().await;
     cur.user = user.to_owned();
+    cur.user_seq += 1;
+    let seq = cur.user_seq;
     if let Some(job) = &mut cur.job {
         job.user = user.to_owned();
+    } else {
+        let app = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(ttl).await;
+            let mut cur = app.history.state.lock().await;
+            if cur.job.is_none() && cur.user_seq == seq {
+                cur.user = NO_USER.into();
+            }
+        });
     }
 }
 
@@ -299,6 +315,7 @@ fn reset(cur: &mut Current) {
     cur.job = None;
     cur.id = None;
     cur.user = NO_USER.into();
+    cur.user_seq += 1;
 }
 
 /// The file's metadata without the fields history keeps elsewhere.
@@ -493,5 +510,20 @@ mod tests {
         assert_eq!(rows[4], ("history".into(), "longest_job".into(), json!(0.0), Value::Null));
         assert_eq!(job_uid(10), "00000A");
         assert_eq!(parse_uid("00000A").unwrap(), 10);
+    }
+
+    #[tokio::test]
+    async fn job_requested_clears_user_when_no_job_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+        };
+        let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
+        job_requested_with_ttl(&app, "alice", std::time::Duration::from_millis(20)).await;
+        assert_eq!(app.history.state.lock().await.user, "alice");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(app.history.state.lock().await.user, NO_USER);
     }
 }

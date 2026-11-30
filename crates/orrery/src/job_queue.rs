@@ -161,9 +161,7 @@ async fn follow_events(app: Arc<App>, mut rx: broadcast::Receiver<Event>) {
         match rx.recv().await {
             Ok(Event::KlippyReady) => on_ready(&app).await,
             Ok(Event::KlippyShutdown) => {
-                let requested = app.job_queue.state().pause_requested;
-                pause_queue(app.clone()).await;
-                app.job_queue.state().pause_requested = requested;
+                pause_queue_with(app.clone(), None).await;
             }
             Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return,
@@ -324,6 +322,10 @@ async fn delete_jobs(app: &Arc<App>, job_ids: &[String], all: bool) {
 }
 
 pub async fn pause_queue(app: Arc<App>) {
+    pause_queue_with(app, Some(true)).await;
+}
+
+async fn pause_queue_with(app: Arc<App>, pause_requested: Option<bool>) {
     let q = &app.job_queue;
     q.set_queue_state("paused");
     if let Some(handle) = q.state().pop.take() {
@@ -331,7 +333,9 @@ pub async fn pause_queue(app: Arc<App>) {
     }
     // Wait for any operation in progress to finish.
     let _guard = q.lock.lock().await;
-    q.state().pause_requested = true;
+    if let Some(requested) = pause_requested {
+        q.state().pause_requested = requested;
+    }
 }
 
 pub async fn start_queue(app: Arc<App>) {
@@ -416,5 +420,21 @@ mod tests {
         let q = JobQueue::new(&c).unwrap();
         assert!(q.automatic);
         assert_eq!(q.job_delay, 0.01);
+    }
+
+    #[tokio::test]
+    async fn pause_queue_with_none_preserves_pause_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+        };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        app.job_queue.state().pause_requested = false;
+        pause_queue_with(app.clone(), None).await;
+        assert!(!app.job_queue.state().pause_requested);
+        pause_queue(app.clone()).await;
+        assert!(app.job_queue.state().pause_requested);
     }
 }
