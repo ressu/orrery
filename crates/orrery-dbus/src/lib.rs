@@ -86,6 +86,16 @@ struct Inner {
     /// Dropped when the connection closes, so subscribers see the end of their stream.
     signals: Mutex<Option<broadcast::Sender<Arc<Message>>>>,
     name: OnceLock<String>,
+    /// Aborted when the last [`Bus`] clone is dropped so an idle reader doesn't linger.
+    reader: OnceLock<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(handle) = self.reader.get() {
+            handle.abort();
+        }
+    }
 }
 
 /// A method call to make: who, what, and with which arguments.
@@ -139,8 +149,9 @@ impl Bus {
             pending: Mutex::new(Some(HashMap::new())),
             signals: Mutex::new(Some(signals)),
             name: OnceLock::new(),
+            reader: OnceLock::new(),
         });
-        tokio::spawn(read_messages(Arc::downgrade(&inner), read));
+        let _ = inner.reader.set(tokio::spawn(read_messages(Arc::downgrade(&inner), read)));
         let bus = Bus { inner };
         let reply = bus
             .call(Call {
@@ -365,5 +376,50 @@ mod tests {
         assert_eq!(socket_path("unix:path=/run/dbus/system_bus_socket").unwrap(), Path::new(SYSTEM_BUS));
         assert_eq!(socket_path("tcp:host=x;unix:guid=1,path=/tmp/a%20b").unwrap(), Path::new("/tmp/a b"));
         assert!(socket_path("unix:abstract=/tmp/x").is_err());
+    }
+
+    #[tokio::test]
+    async fn dropping_bus_aborts_reader_and_closes_socket() {
+        let dir = std::env::temp_dir().join(format!("orrery-dbus-drop-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock_path = dir.join("bus.sock");
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut read = BufReader::new(read);
+            let mut line = String::new();
+            read.read_line(&mut line).await.unwrap();
+            write.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n").await.unwrap();
+            line.clear();
+            read.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "BEGIN\r\n");
+
+            // Read the Hello call, then reply to it.
+            let mut head = [0u8; 16];
+            read.read_exact(&mut head).await.unwrap();
+            let len = Message::length(&head).unwrap();
+            let mut rest = vec![0u8; len - 16];
+            read.read_exact(&mut rest).await.unwrap();
+            let mut reply = Message::new(Kind::Return);
+            reply.serial = 1;
+            reply.reply_serial = Some(1);
+            reply.body = vec![Value::str(":1.1")];
+            write.write_all(&reply.encode()).await.unwrap();
+
+            // Wait for EOF once the client drops `Bus`.
+            let mut buf = [0u8; 1];
+            tokio::time::timeout(Duration::from_secs(2), read.read_exact(&mut buf)).await
+        });
+
+        let bus = Bus::connect(&sock_path).await.unwrap();
+        assert_eq!(bus.name(), ":1.1");
+        drop(bus);
+
+        let eof = server.await.unwrap().expect("server should see EOF promptly after Bus is dropped");
+        assert_eq!(eof.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

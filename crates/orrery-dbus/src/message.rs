@@ -140,16 +140,26 @@ fn split_type(sig: &str) -> Result<(&str, &str), FormatError> {
     let end = match bytes.first() {
         None => return Err(bad("missing type in signature")),
         Some(b'a') => 1 + split_type(&sig[1..])?.0.len(),
-        Some(&open @ (b'(' | b'{')) => {
-            let close = if open == b'(' { b')' } else { b'}' };
+        Some(b'(') => {
             let mut i = 1;
-            while bytes.get(i) != Some(&close) {
+            while bytes.get(i) != Some(&b')') {
                 if i >= bytes.len() {
-                    return Err(bad(format!("unclosed {} in signature {sig}", open as char)));
+                    return Err(bad(format!("unclosed ( in signature {sig}")));
                 }
                 i += split_type(&sig[i..])?.0.len();
             }
             i + 1
+        }
+        Some(b'{') => {
+            let (key, rest) = split_type(&sig[1..])?;
+            if key.len() != 1 || !b"ybnqiuxtdsog".contains(&key.as_bytes()[0]) {
+                return Err(bad(format!("dict key must be a basic type in signature {sig}")));
+            }
+            let (val, rest) = split_type(rest)?;
+            if !rest.starts_with('}') {
+                return Err(bad(format!("dict entry must have two types in signature {sig}")));
+            }
+            1 + key.len() + val.len() + 1
         }
         Some(c) if b"ybnqiuxtdsogv".contains(c) => 1,
         Some(c) => return Err(bad(format!("unknown type {} in signature {sig}", *c as char))),
@@ -299,8 +309,13 @@ impl<'a> Reader<'a> {
     }
 
     fn text(&mut self, len: usize) -> Result<String, FormatError> {
-        let bytes = self.buf.get(self.pos..self.pos + len + 1).ok_or_else(|| bad("string runs past the end"))?;
-        self.pos += len + 1;
+        let end = self
+            .pos
+            .checked_add(len)
+            .and_then(|n| n.checked_add(1))
+            .ok_or_else(|| bad("string runs past the end"))?;
+        let bytes = self.buf.get(self.pos..end).ok_or_else(|| bad("string runs past the end"))?;
+        self.pos = end;
         if bytes[len] != 0 {
             return Err(bad("string isn't nul-terminated"));
         }
@@ -382,7 +397,14 @@ impl<'a> Reader<'a> {
                     return Err(bad("array runs past the end"));
                 }
                 if elem.starts_with('{') {
-                    let (k, v) = split_type(&elem[1..elem.len() - 1])?;
+                    let inner = elem
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .ok_or_else(|| bad(format!("bad dict signature {sig}")))?;
+                    let (k, v) = split_type(inner)?;
+                    if v.is_empty() || !split_type(v)?.1.is_empty() {
+                        return Err(bad(format!("bad dict signature {sig}")));
+                    }
                     let mut entries = Vec::new();
                     while self.pos < end {
                         self.align(8)?;
@@ -504,7 +526,11 @@ impl Message {
             let b: [u8; 4] = head[i..i + 4].try_into().expect("4 bytes");
             (if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) }) as usize
         };
-        let len = (16 + word(12)).next_multiple_of(8) + word(4);
+        let fields_end = 16usize
+            .checked_add(word(12))
+            .and_then(|n| n.checked_next_multiple_of(8))
+            .ok_or_else(|| bad("message too large"))?;
+        let len = fields_end.checked_add(word(4)).ok_or_else(|| bad("message too large"))?;
         if len > MAX_MESSAGE {
             return Err(bad(format!("message of {len} bytes")));
         }
@@ -618,6 +644,18 @@ mod tests {
         }
         assert!(split_type("a(su").is_err());
         assert!(split_type("z").is_err());
+        for bad_dict in ["a{}", "a{s}", "a{svu}", "a{vv}", "a{(s)v}", "a{sv"] {
+            assert!(split_type(bad_dict).is_err(), "{bad_dict}");
+        }
+        // Non-empty array with a malformed dict signature returns an error instead of panicking.
+        let non_empty_array = [4, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, b'a', 0];
+        assert!(Reader::new(&non_empty_array, false).values("a{s}").is_err());
+        // Huge lengths in the header or string must not overflow or panic.
+        let mut huge_head = [b'l', 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff];
+        assert!(Message::length(&huge_head).is_err());
+        huge_head[4..8].copy_from_slice(&[0xff, 0xff, 0xff, 0xff]);
+        assert!(Message::length(&huge_head).is_err());
+        assert!(Reader::new(&[0; 8], false).text(usize::MAX).is_err());
         // A variant inside a variant, and so on: refused past the depth limit.
         let mut v = Value::U32(1);
         for _ in 0..100 {
