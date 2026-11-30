@@ -1129,6 +1129,10 @@ fn check_permissions(report: &mut Report, answer: Result<serde_json::Value>) {
         return;
     }
     let list = answer["permissions"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        report.found(Status::Unknown, format!("{SERVICE} gave no polkit permissions."));
+        return;
+    }
     let what = |allowed: bool| -> Vec<String> {
         list.iter().filter(|p| p["allowed"] == allowed).filter_map(|p| p["what"].as_str().map(str::to_owned)).collect()
     };
@@ -1154,13 +1158,20 @@ fn install(report: &mut Report, path: &Path, name: &str, contents: &str) -> Resu
     }
     let dir = path.parent().context("a system file has a folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("can't make {}", dir.display()))?;
-    let mut temp = tempfile_in(dir)?;
-    use std::io::Write as _;
-    temp.1.write_all(contents.as_bytes()).with_context(|| format!("can't write {}", temp.0.display()))?;
-    drop(temp.1);
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(&temp.0, std::fs::Permissions::from_mode(0o644))?;
-    std::fs::rename(&temp.0, path).with_context(|| format!("can't write {}", path.display()))?;
+    let (temp_path, mut temp_file) = tempfile_in(dir)?;
+    let write_and_rename = (|| -> Result<()> {
+        use std::io::Write as _;
+        temp_file.write_all(contents.as_bytes()).with_context(|| format!("can't write {}", temp_path.display()))?;
+        drop(temp_file);
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o644))?;
+        std::fs::rename(&temp_path, path).with_context(|| format!("can't write {}", path.display()))?;
+        Ok(())
+    })();
+    if write_and_rename.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    write_and_rename?;
     report.line(format!("  {} {name}.", if old.is_some() { "Updated" } else { "Installed" }));
     Ok(true)
 }
@@ -1851,5 +1862,20 @@ mod tests {
         std::fs::write(&toml, NO_ALIAS).unwrap();
         run(&Options { log_cleanup: Some(false), ..base }, root.path(), &mut host).unwrap();
         assert!(!cleanup.exists());
+    }
+
+    #[test]
+    fn empty_permissions_is_unknown_and_install_cleans_temp_on_error() {
+        let mut report = Report { ok: true, ..Report::default() };
+        check_permissions(&mut report, Ok(json!({"checked": true, "permissions": []})));
+        assert!(report.lines.iter().any(|l| l.contains("unknown") && l.contains("no polkit permissions")));
+
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("is-a-dir");
+        std::fs::create_dir(&target_dir).unwrap();
+        let mut r = Report::default();
+        assert!(install(&mut r, &target_dir, "test", "contents").is_err());
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["is-a-dir"], "temp file should be removed on rename error");
     }
 }
