@@ -1148,21 +1148,26 @@ async fn file_metadata(app: Arc<App>, req: Request) -> ApiResult {
 async fn metascan(app: Arc<App>, req: Request) -> ApiResult {
     let _guard = app.files.op_lock.lock().await;
     let filename = req.args.str("filename")?;
-    let path = app.files.gcodes_dir().join(&filename);
+    let gcodes = app.files.gcodes_dir();
+    let path = normalize(&gcodes.join(&filename));
+    if !path.starts_with(gcodes) {
+        return Err(ApiError::bad_request(format!("Invalid file path '{filename}'")));
+    }
     if !path.is_file() {
         return Err(ApiError::not_found(format!("File '{filename}' does not exist")));
     }
-    if !app.files.is_printable(&filename) {
+    let rel = app.files.relative_path("gcodes", &path);
+    if !app.files.is_printable(&rel) {
         return Err(ApiError::bad_request(format!("File {} is not a valid gcode file", path.display())));
     }
-    app.files.remove_file_metadata(&app.database, &filename);
+    app.files.remove_file_metadata(&app.database, &rel);
     parse_metadata(&app, &path).await;
     let mut md = app
         .files
-        .get_metadata(&filename)
+        .get_metadata(&rel)
         .ok_or_else(|| ApiError::new(500, format!("Failed to parse metadata for file '{filename}'")))?;
-    md.insert("filename".into(), json!(filename));
-    md.insert("file_info".into(), app.files.file_info("gcodes", &filename));
+    md.insert("filename".into(), json!(rel));
+    md.insert("file_info".into(), app.files.file_info("gcodes", &rel));
     Ok(Value::Object(md))
 }
 
@@ -1349,9 +1354,6 @@ async fn move_copy(app: Arc<App>, req: Request) -> ApiResult {
     if !src_path.exists() {
         return Err(ApiError::bad_request(format!("File {} does not exist", src_path.display())));
     }
-    if dest_path.exists() {
-        fm.operation_check(&app, &dest_path)?;
-    }
     let is_move = req.endpoint == "/server/files/move";
     // As with Python's shutil, a folder destination means "into this folder".
     let into_dir = |dest: &Path| {
@@ -1367,9 +1369,14 @@ async fn move_copy(app: Arc<App>, req: Request) -> ApiResult {
     } else if src_path.is_dir() {
         ("create_dir", dest_path.clone())
     } else {
-        let action = if into_dir(&dest_path).is_file() { "modify_file" } else { "create_file" };
-        (action, into_dir(&dest_path))
+        let full_dest = into_dir(&dest_path);
+        let action = if full_dest.is_file() { "modify_file" } else { "create_file" };
+        (action, full_dest)
     };
+    fm.check_reserved(&full_dest, true)?;
+    if full_dest.exists() {
+        fm.operation_check(&app, &full_dest)?;
+    }
     let _own = fm.own_change(&[&src_path, &full_dest]);
     let (from, to) = (src_path.clone(), full_dest.clone());
     let op = tokio::task::spawn_blocking(move || {
@@ -1455,18 +1462,27 @@ async fn zip_files(app: Arc<App>, req: Request) -> ApiResult {
     }
     let _own = fm.own_change(&[&dest_path]);
     let dest_for_task = dest_path.clone();
-    tokio::task::spawn_blocking(move || write_zip(&sources, &dest_for_task, store_only))
+    let temp = work::unique(&app.paths.data, "zip");
+    let _ = std::fs::create_dir_all(work::root(&app.paths.data));
+    tokio::task::spawn_blocking(move || write_zip(&sources, &dest_for_task, &temp, store_only))
         .await
         .map_err(|e| ApiError::new(500, e.to_string()))??;
     let info = changed_event(&app, "create_file", &dest_root, &dest_path, None);
     Ok(json!({"destination": info["item"], "action": "zip_files"}))
 }
 
-fn write_zip(sources: &[(PathBuf, PathBuf)], dest: &Path, store_only: bool) -> Result<(), ApiError> {
+struct TempZip(PathBuf);
+
+impl Drop for TempZip {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_zip(sources: &[(PathBuf, PathBuf)], dest: &Path, temp_path: &Path, store_only: bool) -> Result<(), ApiError> {
     let fail = |e: &dyn std::fmt::Display| ApiError::new(500, e.to_string());
-    let name = dest.file_name().unwrap_or_default();
-    let temp = std::env::temp_dir().join(name);
-    let file = std::fs::File::create(&temp).map_err(|e| fail(&e))?;
+    let temp = TempZip(temp_path.to_path_buf());
+    let file = std::fs::File::create(&temp.0).map_err(|e| fail(&e))?;
     let mut zip = zip::ZipWriter::new(file);
     let method = if store_only { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
     let mut seen = HashSet::new();
@@ -1482,7 +1498,7 @@ fn write_zip(sources: &[(PathBuf, PathBuf)], dest: &Path, store_only: bool) -> R
         io::copy(&mut src, &mut zip).map_err(|e| fail(&e))?;
     }
     zip.finish().map_err(|e| fail(&e))?;
-    move_path(&temp, dest).map_err(|e| fail(&e))
+    move_path(&temp.0, dest).map_err(|e| fail(&e))
 }
 
 async fn delete_request(app: Arc<App>, req: Request) -> ApiResult {
@@ -1683,5 +1699,73 @@ mod tests {
              {:.1} ms = {l:.1} ms listing + {b:.1} ms answer",
             l + b
         );
+    }
+
+    #[tokio::test]
+    async fn metascan_rejects_path_traversal_and_normalizes_relative_paths() {
+        use crate::api::{Args, Request, RequestType, Transport};
+        use crate::auth::Access;
+        use crate::server::App;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let gcodes = app.files.gcodes_dir().to_path_buf();
+        std::fs::create_dir_all(gcodes.join("sub")).unwrap();
+        std::fs::write(gcodes.join("a.gcode"), "G28\n").unwrap();
+        std::fs::write(dir.path().join("config/evil.gcode"), "G28\n").unwrap();
+
+        let req = |filename: &str| Request {
+            endpoint: "/server/files/metascan".into(),
+            kind: RequestType::Post,
+            args: Args(json!({"filename": filename}).as_object().unwrap().clone()),
+            transport: Transport::Http,
+            conn: None,
+            access: Access::default(),
+        };
+
+        assert_eq!(metascan(app.clone(), req("../config/evil.gcode")).await.unwrap_err().status, 400);
+        assert_eq!(metascan(app.clone(), req("/etc/passwd")).await.unwrap_err().status, 400);
+
+        let res = metascan(app.clone(), req("sub/../a.gcode")).await.unwrap();
+        assert_eq!(res["filename"], "a.gcode");
+        assert!(app.files.get_metadata("a.gcode").is_some());
+    }
+
+    #[tokio::test]
+    async fn move_copy_into_directory_resolves_destination_file() {
+        use crate::api::{Args, Request, RequestType, Transport};
+        use crate::auth::Access;
+        use crate::server::App;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let gcodes = app.files.gcodes_dir().to_path_buf();
+        std::fs::create_dir_all(gcodes.join("sub")).unwrap();
+        std::fs::write(gcodes.join("sub/other.gcode"), "G28\n").unwrap();
+
+        let req = Request {
+            endpoint: "/server/files/move".into(),
+            kind: RequestType::Post,
+            args: Args(json!({"source": "gcodes/sub/other.gcode", "dest": "gcodes"}).as_object().unwrap().clone()),
+            transport: Transport::Http,
+            conn: None,
+            access: Access::default(),
+        };
+        let res = move_copy(app.clone(), req).await.unwrap();
+        assert_eq!(res["item"]["path"], "other.gcode");
+        assert!(gcodes.join("other.gcode").is_file());
+        assert!(!gcodes.join("sub/other.gcode").exists());
+    }
+
+    #[test]
+    fn write_zip_cleans_temp_file_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("zip-temp");
+        // Missing parent directory for dest forces move_path to fail.
+        let dest = dir.path().join("nonexistent/out.zip");
+        assert!(write_zip(&[], &dest, &temp, false).is_err());
+        assert!(!temp.exists());
     }
 }

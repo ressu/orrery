@@ -233,7 +233,16 @@ async fn finalize_upload(
             ApiError::new(500, "Unable to save file")
         })?;
     }
-    let target = if is_link { std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone()) } else { dest.clone() };
+    let target = if is_link {
+        let real = std::fs::canonicalize(&dest)
+            .map_err(|_| ApiError::bad_request(format!("Cannot write to path: {}", dest.display())))?;
+        if !real.starts_with(&root_path) {
+            return Err(ApiError::bad_request(format!("Cannot write to path: {}", dest.display())));
+        }
+        real
+    } else {
+        dest.clone()
+    };
     // A file with a reader is read before it replaces anything. Fluidd's editor shows a
     // `cube.gcode.3mf` as its gcode, and Save uploads that text under the same name: it must
     // not take the 3MF file's place.
@@ -335,7 +344,7 @@ fn parse_range(header: &str, size: u64) -> Option<Result<(u64, u64), ()>> {
         (s, "") => (s.parse().ok()?, size),
         (s, e) => {
             let e: u64 = e.parse().ok()?;
-            (s.parse().ok()?, (e + 1).min(size))
+            (s.parse().ok()?, e.saturating_add(1).min(size))
         }
     };
     if start >= size || start >= end {
@@ -483,7 +492,25 @@ mod tests {
         assert_eq!(parse_range("bytes=90-", 100), Some(Ok((90, 100))));
         assert_eq!(parse_range("bytes=-10", 100), Some(Ok((90, 100))));
         assert_eq!(parse_range("bytes=100-", 100), Some(Err(())));
+        assert_eq!(parse_range("bytes=0-18446744073709551615", 100), Some(Ok((0, 100))));
         assert_eq!(parse_range("items=1-2", 100), None);
+    }
+
+    #[tokio::test]
+    async fn finalize_upload_rejects_symlink_escaping_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths =
+            crate::server::Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let outside = dir.path().join("secret.gcode");
+        std::fs::write(&outside, "secret").unwrap();
+        std::os::unix::fs::symlink(&outside, app.files.gcodes_dir().join("escape.gcode")).unwrap();
+        let temp = dir.path().join("upload.tmp");
+        std::fs::write(&temp, "G28\n").unwrap();
+        let access = crate::auth::Access { role: Some(crate::auth::Role::Admin), ..Default::default() };
+        let err = finalize_upload(&app, &access, &Map::new(), "escape.gcode", &temp).await.unwrap_err();
+        assert_eq!(err.status, 400);
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "secret");
     }
 
     #[test]

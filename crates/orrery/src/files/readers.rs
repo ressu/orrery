@@ -22,6 +22,10 @@ pub const OUTPUT_VERSION: u64 = 1;
 
 /// A UFP file can take a while, as in Moonraker, which gives it 300 seconds.
 const DEFAULT_TIMEOUT: f64 = 300.0;
+/// Maximum stdout/stderr bytes read from an external reader command.
+const MAX_READER_OUTPUT: u64 = 16 * 1024 * 1024;
+/// Maximum uncompressed bytes extracted from a single archive entry.
+const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
 
 /// The readers Orrery has without a table: name, extension, and what runs.
 const BUILT_IN: &[(&str, &str, Run)] =
@@ -220,9 +224,17 @@ impl Reader {
     }
 
     async fn run_command(&self, command: &[String], input: &Path, dir: &Path, cwd: &Path) -> Result<Output, String> {
+        use tokio::io::AsyncReadExt as _;
+
         let program = crate::expand_home(Path::new(&command[0])).map_err(|e| e.to_string())?;
         let mut cmd = tokio::process::Command::new(&program);
-        cmd.args(&command[1..]).arg(input).arg(dir).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        cmd.args(&command[1..])
+            .arg(input)
+            .arg(dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
         if cwd.is_dir() {
             cmd.current_dir(cwd);
         }
@@ -234,14 +246,34 @@ impl Reader {
                 Ok(())
             });
         }
-        let out = match tokio::time::timeout(self.timeout, cmd.output()).await {
+        let mut child = cmd.spawn().map_err(|e| format!("can't run {}: {e}", program.display()))?;
+        let stdout_pipe = child.stdout.take().expect("stdout piped");
+        let stderr_pipe = child.stderr.take().expect("stderr piped");
+        let read_capped = |pipe: tokio::process::ChildStdout| async move {
+            let mut buf = Vec::new();
+            pipe.take(MAX_READER_OUTPUT + 1).read_to_end(&mut buf).await?;
+            Ok::<_, std::io::Error>(buf)
+        };
+        let read_err = |pipe: tokio::process::ChildStderr| async move {
+            let mut buf = Vec::new();
+            pipe.take(MAX_READER_OUTPUT + 1).read_to_end(&mut buf).await?;
+            Ok::<_, std::io::Error>(buf)
+        };
+        let run = async {
+            let (out_res, err_res, status_res) = tokio::join!(read_capped(stdout_pipe), read_err(stderr_pipe), child.wait());
+            Ok::<_, std::io::Error>((out_res?, err_res?, status_res?))
+        };
+        let (stdout, stderr_bytes, status) = match tokio::time::timeout(self.timeout, run).await {
             Err(_) => return Err(self.too_long()),
             Ok(Err(e)) => return Err(format!("can't run {}: {e}", program.display())),
-            Ok(Ok(out)) => out,
+            Ok(Ok(res)) => res,
         };
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-        if !out.status.success() {
-            let status = out.status.code().map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"));
+        if stdout.len() as u64 > MAX_READER_OUTPUT {
+            return Err(format!("[reader.{}] printed too much output", self.name));
+        }
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+        if !status.success() {
+            let status = status.code().map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"));
             return Err(if stderr.is_empty() {
                 format!("[reader.{}] failed with {status}", self.name)
             } else {
@@ -251,7 +283,7 @@ impl Reader {
         if !stderr.is_empty() {
             tracing::info!("[reader.{}]: {stderr}", self.name);
         }
-        serde_json::from_slice(&out.stdout)
+        serde_json::from_slice(&stdout)
             .map_err(|e| format!("[reader.{}] printed no result Orrery can read: {e}", self.name))
     }
 }
@@ -271,15 +303,18 @@ fn read_ufp(input: &Path, dir: &Path) -> Result<Output> {
     let mut output = Output { version: Some(OUTPUT_VERSION), gcode: Some("model.gcode".into()), ..Output::default() };
     if let Some(name) = picture {
         let path = dir.join("picture.png");
-        copy_entry(&mut zip, &name, &path)?;
-        match image::image_dimensions(&path) {
-            Ok((width, height)) => {
-                if let Ok((w, h)) = super::metadata::make_miniature(&path, &dir.join("small.png")) {
-                    output.thumbnails.push(Thumbnail { file: "small.png".into(), width: w, height: h });
+        if let Err(e) = copy_entry(&mut zip, &name, &path) {
+            tracing::info!("The UFP file's picture can't be read: {e}");
+        } else {
+            match image::image_dimensions(&path) {
+                Ok((width, height)) => {
+                    if let Ok((w, h)) = super::metadata::make_miniature(&path, &dir.join("small.png")) {
+                        output.thumbnails.push(Thumbnail { file: "small.png".into(), width: w, height: h });
+                    }
+                    output.thumbnails.push(Thumbnail { file: "picture.png".into(), width, height });
                 }
-                output.thumbnails.push(Thumbnail { file: "picture.png".into(), width, height });
+                Err(e) => tracing::info!("The UFP file's picture can't be read: {e}"),
             }
-            Err(e) => tracing::info!("The UFP file's picture can't be read: {e}"),
         }
     }
     Ok(output)
@@ -311,7 +346,10 @@ fn read_sliced_3mf(input: &Path, dir: &Path) -> Result<Output> {
         (format!("Metadata/plate_{number}.png"), "plate.png"),
     ] {
         let Some(entry) = names.iter().find(|n| n.trim_start_matches('/') == want) else { continue };
-        copy_entry(&mut zip, entry, &dir.join(file))?;
+        if let Err(e) = copy_entry(&mut zip, entry, &dir.join(file)) {
+            tracing::info!("The 3MF file's picture {want} can't be read: {e}");
+            continue;
+        }
         match image::image_dimensions(dir.join(file)) {
             Ok((width, height)) => output.thumbnails.push(Thumbnail { file: file.into(), width, height }),
             Err(e) => tracing::info!("The 3MF file's picture {want} can't be read: {e}"),
@@ -346,13 +384,21 @@ fn read_bgcode(input: &Path, dir: &Path) -> Result<Output> {
 
 fn copy_entry(zip: &mut zip::ZipArchive<std::fs::File>, name: &str, dest: &Path) -> Result<()> {
     let shown = name.trim_start_matches('/');
-    let mut entry = zip.by_name(name).map_err(|e| anyhow::anyhow!("can't read /{shown}: {e}"))?;
+    let entry = zip.by_name(name).map_err(|e| anyhow::anyhow!("can't read /{shown}: {e}"))?;
+    let mut limited = entry.take(MAX_ENTRY_SIZE + 1);
     let mut out = std::fs::File::create(dest).map_err(|e| anyhow::anyhow!("can't write {}: {e}", dest.display()))?;
     let mut buf = vec![0; 64 * 1024];
+    let mut total = 0u64;
     loop {
-        let n = entry.read(&mut buf).map_err(|e| anyhow::anyhow!("can't unpack /{shown}: {e}"))?;
+        let n = limited.read(&mut buf).map_err(|e| anyhow::anyhow!("can't unpack /{shown}: {e}"))?;
         if n == 0 {
             break;
+        }
+        total += n as u64;
+        if total > MAX_ENTRY_SIZE {
+            drop(out);
+            let _ = std::fs::remove_file(dest);
+            bail!("/{shown} is too large (over {MAX_ENTRY_SIZE} bytes)");
         }
         out.write_all(&buf[..n])?;
     }
@@ -535,6 +581,17 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\nsleep 5\n").unwrap();
         let quick = Reader { timeout: Duration::from_millis(100), ..reader };
         assert!(quick.read(&file, &work, dir.path()).await.unwrap_err().contains("took longer than 0.1s"));
+    }
+
+    #[test]
+    fn ufp_skips_corrupt_thumbnail_and_keeps_gcode() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("bad-thumb.ufp");
+        write_zip(&input, &[("/3D/model.gcode", b"G28\n"), ("/Metadata/thumbnail.png", b"not-a-png")]);
+        let out = tempfile::tempdir().unwrap();
+        let output = read_ufp(&input, out.path()).unwrap();
+        assert_eq!(output.gcode.as_deref(), Some("model.gcode"));
+        assert!(output.thumbnails.is_empty());
     }
 
     #[test]

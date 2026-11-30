@@ -5,9 +5,11 @@
 //! OrcaSlicer, and others that keep PrusaSlicer's layout), Slic3r, Slic3r PE, BambuStudio, and
 //! Cura. Files from other slicers get the fields any gcode file has.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
@@ -35,8 +37,16 @@ const PRUSA_EXCLUSIONS: &[&str] = &["slic3r prusa edition", "slic3r", "bambustud
 const PRUSA_ALIASES: &[&str] =
     &["PrusaSlicer", "SuperSlicer", "OrcaSlicer", "MomentSlicer", "SliCR-3D", "A3dp-Slicer", "QIDISlicer"];
 
+static REGEX_CACHE: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn re(pattern: &str) -> Regex {
-    Regex::new(pattern).expect("metadata patterns are valid")
+    let mut cache = REGEX_CACHE.lock().expect("regex cache lock");
+    if let Some(r) = cache.get(pattern) {
+        return r.clone();
+    }
+    let compiled = Regex::new(pattern).expect("metadata patterns are valid");
+    cache.insert(pattern.to_owned(), compiled.clone());
+    compiled
 }
 
 /// Moonraker's placeholders: `(%F)` a float, `(%D)` an integer, `(%S)` the rest of the line.
