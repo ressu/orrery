@@ -315,22 +315,7 @@ fn render_printer(app: &App, out: &mut String) {
     if let Some(fan) = app.klippy.cached("fan") {
         objects.push(("fan".to_owned(), fan));
     }
-    for (field, name, help) in [
-        ("temperature", "klipper_temperature_celsius", "A sensor's or heater's temperature."),
-        ("target", "klipper_target_temperature_celsius", "A heater's target temperature."),
-        ("power", "klipper_heater_power_ratio", "A heater's power, 0 to 1."),
-        ("speed", "klipper_fan_speed_ratio", "A fan's speed, 0 to 1."),
-    ] {
-        let values: Vec<(&str, f64)> =
-            objects.iter().filter_map(|(o, v)| Some((o.as_str(), v.get(field)?.as_f64()?))).collect();
-        if values.is_empty() {
-            continue;
-        }
-        header(out, name, "gauge", help);
-        for (object, value) in values {
-            let _ = writeln!(out, "{name}{{object=\"{}\"}} {value}", escape(object));
-        }
-    }
+    render_objects(&objects, &app.data_store.heater_names(), out);
 
     let Some(stats) = app.klippy.cached("print_stats") else { return };
     let state = stats.get("state").and_then(Value::as_str).unwrap_or("");
@@ -352,6 +337,30 @@ fn render_printer(app: &App, out: &mut String) {
         if let Some(value) = value {
             header(out, name, "gauge", help);
             let _ = writeln!(out, "{name} {value}");
+        }
+    }
+}
+
+/// Each object's temperature, target, heater power, and fan speed. Only `heaters` get a power:
+/// newer Klipper and Kalico report one for fans too.
+fn render_objects(objects: &[(String, Value)], heaters: &[String], out: &mut String) {
+    for (field, name, help) in [
+        ("temperature", "klipper_temperature_celsius", "A sensor's or heater's temperature."),
+        ("target", "klipper_target_temperature_celsius", "A heater's or temperature fan's target temperature."),
+        ("power", "klipper_heater_power_ratio", "A heater's power, 0 to 1."),
+        ("speed", "klipper_fan_speed_ratio", "A fan's speed, 0 to 1."),
+    ] {
+        let values: Vec<(&str, f64)> = objects
+            .iter()
+            .filter(|(o, _)| field != "power" || heaters.contains(o))
+            .filter_map(|(o, v)| Some((o.as_str(), v.get(field)?.as_f64()?)))
+            .collect();
+        if values.is_empty() {
+            continue;
+        }
+        header(out, name, "gauge", help);
+        for (object, value) in values {
+            let _ = writeln!(out, "{name}{{object=\"{}\"}} {value}", escape(object));
         }
     }
 }
@@ -459,6 +468,7 @@ fn parse_switches(status: &str) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn histogram_buckets_are_cumulative() {
@@ -580,5 +590,24 @@ mod tests {
         m.enabled = false;
         m.record_request("/server/info", "get", "http", 200, Duration::from_millis(1));
         assert_eq!(m.requests.lock().unwrap().values().next().unwrap().codes[&200], 2);
+    }
+
+    #[test]
+    fn fans_are_not_heaters() {
+        let objects = vec![
+            ("extruder".to_owned(), json!({"temperature": 210.5, "target": 210.0, "power": 0.4})),
+            ("fan".to_owned(), json!({"power": 0.5, "value": 0.5, "speed": 0.5, "rpm": null})),
+            (
+                "temperature_fan sbc_fan".to_owned(),
+                json!({"power": 0.0, "speed": 0.0, "temperature": 54.09, "target": 55.0}),
+            ),
+        ];
+        let mut out = String::new();
+        render_objects(&objects, &["extruder".to_owned()], &mut out);
+        let power: Vec<&str> = out.lines().filter(|l| l.starts_with("klipper_heater_power_ratio{")).collect();
+        assert_eq!(power, ["klipper_heater_power_ratio{object=\"extruder\"} 0.4"]);
+        assert!(out.contains("klipper_fan_speed_ratio{object=\"fan\"} 0.5"));
+        assert!(out.contains("klipper_fan_speed_ratio{object=\"temperature_fan sbc_fan\"} 0"));
+        assert!(out.contains("klipper_target_temperature_celsius{object=\"temperature_fan sbc_fan\"} 55"));
     }
 }

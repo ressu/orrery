@@ -25,6 +25,7 @@ pub struct DataStore {
     gcode: Mutex<VecDeque<Value>>,
     temperatures: Mutex<Vec<(String, SensorStore)>>,
     monitors: Mutex<Vec<String>>,
+    heaters: Mutex<Vec<String>>,
 }
 
 impl DataStore {
@@ -38,6 +39,7 @@ impl DataStore {
             gcode: Mutex::new(VecDeque::new()),
             temperatures: Mutex::new(Vec::new()),
             monitors: Mutex::new(Vec::new()),
+            heaters: Mutex::new(Vec::new()),
         })
     }
 
@@ -53,6 +55,11 @@ impl DataStore {
     /// The sensors orrery follows: Klipper's `available_sensors` and `available_monitors`.
     pub fn sensor_names(&self) -> Vec<String> {
         self.temperatures.lock().expect("temperature store lock").iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// Klipper's `available_heaters`: the objects whose `power` is a heater's.
+    pub fn heater_names(&self) -> Vec<String> {
+        self.heaters.lock().expect("heaters lock").clone()
     }
 
     /// Appends one sample per field, from the latest Klippy status.
@@ -134,6 +141,7 @@ async fn init_sensors(app: &Arc<App>) -> Result<(), crate::api::ApiError> {
     let mut sensors = names("available_sensors");
     sensors.extend(monitors.iter().cloned());
     *app.data_store.monitors.lock().expect("monitors lock") = monitors;
+    *app.data_store.heaters.lock().expect("heaters lock") = names("available_heaters");
     if sensors.is_empty() {
         app.data_store.temperatures.lock().expect("temperature store lock").clear();
         return Ok(());
