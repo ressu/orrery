@@ -87,7 +87,7 @@ async fn upload_at(
     }
     // In the data folder, so the upload moves into place with a rename (super::work).
     let temp = TempUpload(super::work::unique(&app.paths.data, "upload"));
-    let _ = std::fs::create_dir_all(super::work::root(&app.paths.data));
+    let _ = tokio::fs::create_dir_all(super::work::root(&app.paths.data)).await;
     let mut fields: Map<String, Value> = Map::new();
     let mut filename: Option<String> = None;
     let mut digest = Sha256::new();
@@ -226,15 +226,16 @@ async fn finalize_upload(
             Err(_) => {}
         }
     }
-    let is_link = dest.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink());
+    let is_link = tokio::fs::symlink_metadata(&dest).await.is_ok_and(|m| m.file_type().is_symlink());
     if !dir_path.is_empty() {
-        std::fs::create_dir_all(root_path.join(&dir_path)).map_err(|e| {
+        tokio::fs::create_dir_all(root_path.join(&dir_path)).await.map_err(|e| {
             tracing::info!("Upload Write Error: {e}");
             ApiError::new(500, "Unable to save file")
         })?;
     }
     let target = if is_link {
-        let real = std::fs::canonicalize(&dest)
+        let real = tokio::fs::canonicalize(&dest)
+            .await
             .map_err(|_| ApiError::bad_request(format!("Cannot write to path: {}", dest.display())))?;
         if !real.starts_with(&root_path) {
             return Err(ApiError::bad_request(format!("Cannot write to path: {}", dest.display())));
@@ -261,10 +262,14 @@ async fn finalize_upload(
         }
     }
     let _own = fm.own_change(&[&dest, &target]);
-    super::move_path(temp, &target).map_err(|e| {
-        tracing::info!("Upload Write Error: {e}");
-        ApiError::new(500, "Unable to save file")
-    })?;
+    let (temp_path, target_path) = (temp.to_path_buf(), target.clone());
+    tokio::task::spawn_blocking(move || super::move_path(&temp_path, &target_path))
+        .await
+        .map_err(|e| ApiError::new(500, e.to_string()))?
+        .map_err(|e| {
+            tracing::info!("Upload Write Error: {e}");
+            ApiError::new(500, "Unable to save file")
+        })?;
     if !is_gcode_upload {
         return Ok(changed_event(app, "create_file", &root, &dest, None));
     }
@@ -272,7 +277,7 @@ async fn finalize_upload(
         // A file its reader can't read isn't kept: it can't be printed.
         if let Err(e) = super::read_file(app, &dest).await {
             tracing::info!("The upload {filename} can't be read: {e}");
-            let _ = std::fs::remove_file(&target);
+            let _ = tokio::fs::remove_file(&target).await;
             super::clear_metadata(app, "gcodes", &dest, false);
             return Err(ApiError::bad_request(format!("{filename} can't be printed: {e}")));
         }
@@ -378,7 +383,7 @@ pub async fn file_request(
         if method != Method::GET && method != Method::HEAD {
             return Some(error_response(405, "Method Not Allowed"));
         }
-        if !path.is_file() {
+        if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
             return Some(error_response(404, "Not Found"));
         }
         return Some(send_file(&path, None, headers, method == Method::HEAD).await);
@@ -410,7 +415,7 @@ async fn download(
         Ok(p) => p,
         Err(_) => return error_response(404, "Not Found"),
     };
-    if !full.is_file() {
+    if !tokio::fs::metadata(&full).await.is_ok_and(|m| m.is_file()) {
         return error_response(404, "Not Found");
     }
     if let Err(e) = app.files.check_reserved(&full, false) {

@@ -216,9 +216,11 @@ pub fn start(app: &Arc<App>) {
         warned: false,
         announce,
     };
-    watcher.watch_roots();
-    tracing::info!("Watching {} folders for changes", watcher.dirs.len());
-    tokio::spawn(watcher.run());
+    tokio::spawn(async move {
+        watcher.watch_roots().await;
+        tracing::info!("Watching {} folders for changes", watcher.dirs.len());
+        watcher.run().await;
+    });
 }
 
 impl Watcher {
@@ -252,7 +254,7 @@ impl Watcher {
                 }
             };
             for event in events {
-                self.handle(event);
+                self.handle(event).await;
             }
         }
     }
@@ -262,30 +264,38 @@ impl Watcher {
         Some((self.last + QUIET).min(first + MAX_WAIT))
     }
 
-    fn watch_roots(&mut self) {
+    async fn watch_roots(&mut self) {
         let roots: Vec<(String, PathBuf)> =
             self.app.files.roots.iter().map(|r| (r.name.clone(), r.path.clone())).collect();
         for (root, path) in roots {
-            self.watch_tree(&root, &path);
+            self.watch_tree(&root, &path).await;
         }
     }
 
     /// Watches `top` and the folders below it. Each folder is watched before it's listed, so a
     /// folder made inside it meanwhile is either listed or reported.
-    fn watch_tree(&mut self, root: &str, top: &Path) {
+    async fn watch_tree(&mut self, root: &str, top: &Path) {
         let mut stack = vec![top.to_path_buf()];
         while let Some(dir) = stack.pop() {
             if !self.add_watch(root, &dir) {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_dir() && !self.ignored(&path) {
-                    stack.push(path);
+            let app = self.app.clone();
+            let subdirs = tokio::task::spawn_blocking(move || {
+                let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+                let mut out = Vec::new();
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                    if meta.file_type().is_dir() && app.files.is_reserved(&path, true).is_none() {
+                        out.push(path);
+                    }
                 }
-            }
+                out
+            })
+            .await
+            .unwrap_or_default();
+            stack.extend(subdirs);
         }
     }
 
@@ -344,9 +354,9 @@ impl Watcher {
         }
     }
 
-    fn handle(&mut self, event: Event) {
+    async fn handle(&mut self, event: Event) {
         if event.mask.contains(ReadFlags::QUEUE_OVERFLOW) {
-            self.overflow();
+            self.overflow().await;
             return;
         }
         if event.mask.contains(ReadFlags::IGNORED) {
@@ -363,7 +373,7 @@ impl Watcher {
         self.first.get_or_insert(now);
         if event.mask.contains(ReadFlags::CREATE) {
             if is_dir {
-                self.new_dir(root, path);
+                self.new_dir(root, path).await;
             } else if path.is_symlink() {
                 // A symlink is complete when it's made; it's never written.
                 self.push_file(root, path, "create_file");
@@ -384,17 +394,17 @@ impl Watcher {
             match away.map(|i| self.changes.remove(i)) {
                 Some(Change::Away { root: src_root, path: src, .. }) => self.moved(src_root, src, root, path, is_dir),
                 // Moved in from outside the roots.
-                _ if is_dir => self.new_dir(root, path),
+                _ if is_dir => self.new_dir(root, path).await,
                 _ => self.push_file(root, path, "create_file"),
             }
         }
     }
 
-    fn new_dir(&mut self, root: String, path: PathBuf) {
+    async fn new_dir(&mut self, root: String, path: PathBuf) {
         if self.ignored(&path) {
             return;
         }
-        self.watch_tree(&root, &path);
+        self.watch_tree(&root, &path).await;
         self.changes.push(Change::Dir { root, path });
     }
 
@@ -449,7 +459,7 @@ impl Watcher {
 
     /// Too many changes at once for the kernel's queue: watch everything again, and have
     /// clients list the roots again.
-    fn overflow(&mut self) {
+    async fn overflow(&mut self) {
         tracing::warn!("Too many file changes at once to follow one by one, so orrery checks every folder again");
         let wds: Vec<i32> = self.dirs.keys().copied().collect();
         for wd in wds {
@@ -458,7 +468,7 @@ impl Watcher {
         self.dirs.clear();
         self.open.clear();
         self.changes.clear();
-        self.watch_roots();
+        self.watch_roots().await;
         for r in &self.app.files.roots {
             self.changes.push(Change::RootUpdate { root: r.name.clone(), path: r.path.clone() });
         }
@@ -694,7 +704,7 @@ mod tests {
             warned: false,
             announce,
         };
-        watcher.watch_tree("gcodes", &gcodes);
+        watcher.watch_tree("gcodes", &gcodes).await;
         let watched: Vec<&Path> = watcher.dirs.values().map(|d| d.path.as_path()).collect();
         assert!(watched.contains(&gcodes.join("real_sub").as_path()));
         assert!(!watched.contains(&gcodes.join("link_sub").as_path()));

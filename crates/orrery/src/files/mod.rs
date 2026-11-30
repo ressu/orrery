@@ -1098,52 +1098,56 @@ fn client_metadata(mut md: Map<String, Value>) -> Map<String, Value> {
 async fn file_list(app: Arc<App>, req: Request) -> ApiResult {
     let root = req.args.opt_str("root")?.unwrap_or_else(|| "gcodes".into());
     let with_file_info = req.args.opt_bool("file_info")?.unwrap_or(false);
-    let fm = &app.files;
-    let Some(r) = fm.root(&root).filter(|r| r.path.is_dir()) else {
-        return Err(ApiError::bad_request(format!("Failed to build file list, invalid path: {root}: None")));
-    };
-    let base = r.path.clone();
-    let mut files: Vec<(String, Map<String, Value>)> = Vec::new();
-    let mut visited = HashSet::new();
-    if let Ok(m) = std::fs::metadata(&base) {
-        visited.insert((m.dev(), m.ino()));
-    }
-    let mut stack = vec![base.clone()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::metadata(&path) else { continue };
-            if meta.is_dir() {
-                if visited.insert((meta.dev(), meta.ino())) && fm.is_reserved(&path, false).is_none() {
-                    stack.push(path);
+    tokio::task::spawn_blocking(move || {
+        let fm = &app.files;
+        let Some(r) = fm.root(&root).filter(|r| r.path.is_dir()) else {
+            return Err(ApiError::bad_request(format!("Failed to build file list, invalid path: {root}: None")));
+        };
+        let base = r.path.clone();
+        let mut files: Vec<(String, Map<String, Value>)> = Vec::new();
+        let mut visited = HashSet::new();
+        if let Ok(m) = std::fs::metadata(&base) {
+            visited.insert((m.dev(), m.ino()));
+        }
+        let mut stack = vec![base.clone()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = std::fs::metadata(&path) else { continue };
+                if meta.is_dir() {
+                    if visited.insert((meta.dev(), meta.ino())) && fm.is_reserved(&path, false).is_none() {
+                        stack.push(path);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if root == "gcodes" && !fm.is_printable(&name) {
-                continue;
-            }
-            let rel = path.strip_prefix(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(name);
-            if let Ok(info) = fm.path_info(&path, &root) {
-                files.push((rel, info));
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if root == "gcodes" && !fm.is_printable(&name) {
+                    continue;
+                }
+                let rel = path.strip_prefix(&base).map(|p| p.to_string_lossy().into_owned()).unwrap_or(name);
+                if let Ok(info) = fm.path_info(&path, &root) {
+                    files.push((rel, info));
+                }
             }
         }
-    }
-    files.sort_by_key(|(name, _)| name.to_lowercase());
-    let list: Vec<Value> = files
-        .into_iter()
-        .map(|(path, info)| {
-            let mut m = Map::new();
-            m.insert("path".into(), json!(path));
-            m.extend(info);
-            if with_file_info {
-                m.insert("file_info".into(), fm.file_info(&root, &path));
-            }
-            Value::Object(m)
-        })
-        .collect();
-    Ok(Value::Array(list))
+        files.sort_by_key(|(name, _)| name.to_lowercase());
+        let list: Vec<Value> = files
+            .into_iter()
+            .map(|(path, info)| {
+                let mut m = Map::new();
+                m.insert("path".into(), json!(path));
+                m.extend(info);
+                if with_file_info {
+                    m.insert("file_info".into(), fm.file_info(&root, &path));
+                }
+                Value::Object(m)
+            })
+            .collect();
+        Ok(Value::Array(list))
+    })
+    .await
+    .map_err(|e| ApiError::new(500, e.to_string()))?
 }
 
 async fn file_metadata(app: Arc<App>, req: Request) -> ApiResult {
@@ -1323,7 +1327,12 @@ async fn directory(app: Arc<App>, req: Request) -> Result<String, ApiError> {
     if req.kind == RequestType::Get {
         let extended = req.args.opt_bool("extended")?.unwrap_or(false);
         let with_file_info = req.args.opt_bool("file_info")?.unwrap_or(false);
-        return list_directory(&app, &dir_path, &root, extended, with_file_info);
+        let app_clone = app.clone();
+        return tokio::task::spawn_blocking(move || {
+            list_directory(&app_clone, &dir_path, &root, extended, with_file_info)
+        })
+        .await
+        .map_err(|e| ApiError::new(500, e.to_string()))?;
     }
     let fm = &app.files;
     let _guard = fm.op_lock.lock().await;
