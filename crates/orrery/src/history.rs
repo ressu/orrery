@@ -447,33 +447,39 @@ async fn jobs_list(app: Arc<App>, req: Request) -> ApiResult {
     if order != "ASC" && order != "DESC" {
         return Err(ApiError::bad_request(format!("Invalid `order` value: {order}")));
     }
-    let mut skip = if limit > 0 { start.max(0) } else { 0 };
-    let mut jobs = Vec::new();
-    let mut matched = Vec::new();
-    app.database
-        .history_scan(order == "DESC", |id, row| {
-            let num = |k: &str| row.get(k).and_then(Value::as_f64);
-            // SQL comparisons with a NULL end_time are false.
-            if before != -1.0 && !num("end_time").is_some_and(|e| e < before) {
-                return true;
-            }
-            if since != -1.0 && !num("start_time").is_some_and(|s| s > since) {
-                return true;
-            }
-            if skip > 0 {
-                skip -= 1;
-                return true;
-            }
-            matched.push((id, row));
-            limit <= 0 || (matched.len() as i64) < limit
-        })
-        .map_err(db_error)?;
-    for (id, row) in matched {
-        jobs.push(Value::Object(row_job(&app, id, row)));
-    }
-    let mut result = json!({"count": jobs.len(), "jobs": jobs});
-    app.files.add_file_info(&mut result, "jobs");
-    Ok(result)
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut skip = if limit > 0 { start.max(0) } else { 0 };
+        let mut jobs = Vec::new();
+        let mut matched = Vec::new();
+        app_clone
+            .database
+            .history_scan(order == "DESC", |id, row| {
+                let num = |k: &str| row.get(k).and_then(Value::as_f64);
+                // SQL comparisons with a NULL end_time are false.
+                if before != -1.0 && !num("end_time").is_some_and(|e| e < before) {
+                    return true;
+                }
+                if since != -1.0 && !num("start_time").is_some_and(|s| s > since) {
+                    return true;
+                }
+                if skip > 0 {
+                    skip -= 1;
+                    return true;
+                }
+                matched.push((id, row));
+                limit <= 0 || (matched.len() as i64) < limit
+            })
+            .map_err(db_error)?;
+        for (id, row) in matched {
+            jobs.push(Value::Object(row_job(&app_clone, id, row)));
+        }
+        let mut result = json!({"count": jobs.len(), "jobs": jobs});
+        app_clone.files.add_file_info(&mut result, "jobs");
+        Ok(result)
+    })
+    .await
+    .map_err(|e| ApiError::new(500, e.to_string()))?
 }
 
 async fn job_totals(app: Arc<App>, _req: Request) -> ApiResult {
