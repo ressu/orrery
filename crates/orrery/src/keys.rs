@@ -14,7 +14,7 @@
 //! and takes effect at once (docs/design/2026-11-29-key-management.md).
 
 use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use anyhow::{Result, bail};
 use redb::{ReadableTable, TableDefinition};
@@ -59,6 +59,7 @@ impl Secret {
 pub struct Keys {
     specs: RwLock<Vec<Spec>>,
     secrets: RwLock<HashMap<String, Secret>>,
+    manage_lock: Mutex<()>,
 }
 
 impl Keys {
@@ -97,7 +98,12 @@ impl Keys {
             }
         }
         db.commit(tx)?;
-        Ok(Self { specs: RwLock::new(specs), secrets: RwLock::new(secrets) })
+        Ok(Self { specs: RwLock::new(specs), secrets: RwLock::new(secrets), manage_lock: Mutex::new(()) })
+    }
+
+    /// Serializes key management operations across config edits, database writes, and memory.
+    pub fn lock_mutations(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.manage_lock.lock().expect("key manage lock")
     }
 
     /// The startup log line: every key, with its role.
@@ -183,11 +189,11 @@ impl Keys {
 
     /// Removes a key that `orrery.toml` no longer lists, with its secret.
     pub fn delete(&self, db: &Database, name: &str) -> Result<()> {
-        self.specs.write().expect("specs lock").retain(|s| s.name != name);
-        self.secrets.write().expect("secrets lock").remove(name);
         let tx = db.raw().begin_write()?;
         tx.open_table(CREDENTIALS)?.remove(name)?;
         db.commit(tx)?;
+        self.specs.write().expect("specs lock").retain(|s| s.name != name);
+        self.secrets.write().expect("secrets lock").remove(name);
         Ok(())
     }
 

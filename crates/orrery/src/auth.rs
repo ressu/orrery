@@ -29,6 +29,8 @@ use crate::server::App;
 
 /// How often repeated refusals are summed up in the log.
 const REFUSAL_SUMMARY: Duration = Duration::from_secs(3600);
+/// Maximum distinct keys tracked in `Auth::logged` to bound memory.
+const MAX_LOGGED_KEYS: usize = 1024;
 
 /// What a client may do. Each role includes the ones before it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -850,7 +852,7 @@ impl Auth {
 
     /// Logs a line once per orrery run for each `key`.
     pub fn log_once(&self, key: String, line: impl FnOnce() -> String) {
-        if self.logged.lock().expect("logged lock").insert(key) {
+        if self.first_time(key) {
             tracing::warn!(target: "orrery::auth", "{}", line());
         }
     }
@@ -863,7 +865,8 @@ impl Auth {
         } else {
             format!("{} ({})", access.client, access.source)
         };
-        let first = self.logged.lock().expect("logged lock").insert(format!("refused {who} {}", error.message));
+        let key = format!("refused {who} {}", error.message);
+        let first = self.first_time(key);
         if first {
             // The client is told only the kind of source; the log names it, for the admin.
             let message = error.message.trim_end_matches('.');
@@ -895,7 +898,11 @@ impl Auth {
 
     /// Whether this is the first time `key` is seen, for log lines written once.
     pub fn first_time(&self, key: String) -> bool {
-        self.logged.lock().expect("logged lock").insert(key)
+        let mut logged = self.logged.lock().expect("logged lock");
+        if logged.len() >= MAX_LOGGED_KEYS && !logged.contains(&key) {
+            return false;
+        }
+        logged.insert(key)
     }
 
     fn is_proxy(&self, ip: IpAddr) -> bool {
@@ -908,8 +915,10 @@ impl Auth {
         let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim);
         let real_ip = header("x-real-ip").filter(|v| !v.is_empty());
         // The last address: the one the proxy added. Earlier ones are the client's own words.
+        // Prefer X-Forwarded-For over X-Real-Ip so a proxy that only appends X-Forwarded-For
+        // doesn't let a client-spoofed X-Real-Ip override it.
         let forwarded = header("x-forwarded-for").and_then(|v| v.rsplit(',').next()).map(str::trim);
-        let Some(claimed) = real_ip.or(forwarded).filter(|v| !v.is_empty()) else {
+        let Some(claimed) = forwarded.or(real_ip).filter(|v| !v.is_empty()) else {
             if self.explicit_proxies && self.is_proxy(peer) {
                 self.log_once(format!("no-headers {peer}"), || {
                     format!("Trusted proxy {peer} sent a request without X-Real-Ip or X-Forwarded-For, so orrery judges it by {peer} itself. That's expected from programs on the proxy's host.")
@@ -1122,9 +1131,11 @@ mod tests {
         let h = headers(&[("x-forwarded-for", "10.9.9.9, 192.168.1.5")]);
         // From a trusted proxy, the last forwarded address counts.
         assert_eq!(a.client_address(ip("127.0.0.1"), &h), ip("192.168.1.5"));
-        // X-Real-Ip wins, as in Tornado.
+        // X-Forwarded-For takes precedence over X-Real-Ip; X-Real-Ip is used when X-Forwarded-For is absent.
         let h2 = headers(&[("x-real-ip", "8.8.8.8"), ("x-forwarded-for", "192.168.1.5")]);
-        assert_eq!(a.client_address(ip("127.0.0.1"), &h2), ip("8.8.8.8"));
+        assert_eq!(a.client_address(ip("127.0.0.1"), &h2), ip("192.168.1.5"));
+        let h3 = headers(&[("x-real-ip", "8.8.8.8")]);
+        assert_eq!(a.client_address(ip("127.0.0.1"), &h3), ip("8.8.8.8"));
         // From anyone else, the headers are ignored.
         assert_eq!(a.client_address(ip("10.1.1.1"), &h), ip("10.1.1.1"));
         // Without headers, the proxy is judged by its own address.
@@ -1260,5 +1271,14 @@ mod tests {
             Need::Role(Role::Operator)
         );
         assert_eq!(need("upload", RequestType::Post, args(json!({"root": "config"}))), Need::Role(Role::Admin));
+    }
+
+    #[test]
+    fn logged_keys_are_bounded() {
+        let a = auth("");
+        for i in 0..(MAX_LOGGED_KEYS + 50) {
+            a.first_time(format!("k{i}"));
+        }
+        assert_eq!(a.logged.lock().unwrap().len(), MAX_LOGGED_KEYS);
     }
 }

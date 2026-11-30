@@ -37,6 +37,8 @@ const RESERVED: &[&str] = &["_API_KEY_USER_", "_TRUSTED_USER_"];
 
 /// How long an access token lasts, as in Moonraker.
 const ACCESS_TOKEN_SECS: u64 = 3600;
+/// Maximum distinct client addresses tracked in `Users::failed` to bound memory.
+const MAX_FAILED_CLIENTS: usize = 1024;
 
 /// Argon2id's parameters, as OWASP recommends: 19 MiB, 2 passes, 1 lane.
 const ARGON2_MEMORY_KIB: u32 = 19 * 1024;
@@ -236,10 +238,24 @@ impl Users {
     pub fn login_failed(&self, client: &str) {
         let Some(max) = self.max_logins else { return };
         let mut failed = self.failed.lock().expect("failed logins lock");
+        let now = Instant::now();
+        if failed.len() >= MAX_FAILED_CLIENTS && !failed.contains_key(client) {
+            failed.retain(|_, (_, until)| until.is_none_or(|u| u > now));
+            if failed.len() >= MAX_FAILED_CLIENTS {
+                let victim = failed
+                    .iter()
+                    .find(|(_, (_, until))| until.is_none())
+                    .or_else(|| failed.iter().next())
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = victim {
+                    failed.remove(&k);
+                }
+            }
+        }
         let entry = failed.entry(client.to_owned()).or_insert((0, None));
         entry.0 += 1;
         if entry.0 >= max && entry.1.is_none() {
-            entry.1 = Some(Instant::now() + self.lockout);
+            entry.1 = Some(now + self.lockout);
             tracing::warn!(
                 target: "orrery::auth",
                 "Locked out logins from {client} for {} minutes, after {} failed logins",
@@ -297,18 +313,57 @@ impl Users {
 
     /// Stores a user, replacing one of the same name.
     pub fn store(&self, db: &Database, user: User) -> Result<()> {
-        let tx = db.raw().begin_write()?;
-        tx.open_table(USERS)?.insert(user.username.as_str(), serde_json::to_string(&user)?.as_str())?;
-        db.commit(tx)?;
-        self.users.write().expect("users lock").insert(user.username.clone(), user);
+        let mut users = self.users.write().expect("users lock");
+        write_user_to_db(db, &user)?;
+        users.insert(user.username.clone(), user);
         Ok(())
     }
 
+    /// Replaces `name`'s password hash only if the user still exists and its stored password
+    /// still matches `expected_old`. Returns `false` if the user was deleted or its password
+    /// changed concurrently.
+    pub fn upgrade_password(&self, db: &Database, name: &str, expected_old: &str, new_hash: String) -> Result<bool> {
+        let mut users = self.users.write().expect("users lock");
+        let Some(existing) = users.get(name) else {
+            return Ok(false);
+        };
+        if existing.password.as_deref() != Some(expected_old) {
+            return Ok(false);
+        }
+        let mut updated = existing.clone();
+        updated.password = Some(new_hash);
+        write_user_to_db(db, &updated)?;
+        users.insert(name.to_owned(), updated);
+        Ok(true)
+    }
+
+    /// Atomically sets `name`'s password hash and rotates any existing signing key so other
+    /// sessions are invalidated. Returns `false` if the user doesn't exist.
+    pub fn set_password(&self, db: &Database, name: &str, hash: String) -> Result<bool> {
+        let mut users = self.users.write().expect("users lock");
+        let Some(existing) = users.get(name) else {
+            return Ok(false);
+        };
+        let mut updated = existing.clone();
+        updated.password = Some(hash);
+        if existing.jwt_secret.is_some() {
+            updated.jwt_secret = Some(hex(&random_bytes::<32>()?));
+            updated.jwk_id = Some(URL_SAFE_NO_PAD.encode(random_bytes::<32>()?));
+        } else {
+            updated.jwt_secret = None;
+            updated.jwk_id = None;
+        }
+        write_user_to_db(db, &updated)?;
+        users.insert(name.to_owned(), updated);
+        Ok(true)
+    }
+
     pub fn remove(&self, db: &Database, name: &str) -> Result<bool> {
+        let mut users = self.users.write().expect("users lock");
         let tx = db.raw().begin_write()?;
         let found = tx.open_table(USERS)?.remove(name)?.is_some();
         db.commit(tx)?;
-        self.users.write().expect("users lock").remove(name);
+        users.remove(name);
         Ok(found)
     }
 
@@ -361,12 +416,18 @@ impl Users {
 
     /// Gives a user a signing key if they have none, and makes their tokens.
     pub fn log_in(&self, db: &Database, name: &str) -> Result<Tokens> {
-        let mut user = self.get(name).with_context(|| format!("no user {name}"))?;
-        if user.jwt_secret.is_none() || user.jwk_id.is_none() {
-            user.jwt_secret = Some(hex(&random_bytes::<32>()?));
-            user.jwk_id = Some(URL_SAFE_NO_PAD.encode(random_bytes::<32>()?));
-            self.store(db, user.clone())?;
-        }
+        let mut users = self.users.write().expect("users lock");
+        let existing = users.get(name).with_context(|| format!("no user {name}"))?;
+        let user = if existing.jwt_secret.is_none() || existing.jwk_id.is_none() {
+            let mut updated = existing.clone();
+            updated.jwt_secret = Some(hex(&random_bytes::<32>()?));
+            updated.jwk_id = Some(URL_SAFE_NO_PAD.encode(random_bytes::<32>()?));
+            write_user_to_db(db, &updated)?;
+            users.insert(name.to_owned(), updated.clone());
+            updated
+        } else {
+            existing.clone()
+        };
         Ok(Tokens {
             token: self.token(&user, TokenType::Access, ACCESS_TOKEN_SECS)?,
             refresh_token: self.token(&user, TokenType::Refresh, self.refresh_secs)?,
@@ -381,10 +442,13 @@ impl Users {
 
     /// Forgets a user's signing key, so every token they have stops working: a logout.
     pub fn forget_key(&self, db: &Database, name: &str) -> Result<()> {
-        if let Some(mut user) = self.get(name) {
-            user.jwt_secret = None;
-            user.jwk_id = None;
-            self.store(db, user)?;
+        let mut users = self.users.write().expect("users lock");
+        if let Some(existing) = users.get(name) {
+            let mut updated = existing.clone();
+            updated.jwt_secret = None;
+            updated.jwk_id = None;
+            write_user_to_db(db, &updated)?;
+            users.insert(name.to_owned(), updated);
         }
         Ok(())
     }
@@ -447,6 +511,13 @@ impl Users {
         }
         Ok(name.to_owned())
     }
+}
+
+fn write_user_to_db(db: &Database, user: &User) -> Result<()> {
+    let tx = db.raw().begin_write()?;
+    tx.open_table(USERS)?.insert(user.username.as_str(), serde_json::to_string(user)?.as_str())?;
+    db.commit(tx)?;
+    Ok(())
 }
 
 /// Reads `[authorization.users]`: the users for each role.
@@ -741,5 +812,46 @@ mod tests {
             let db = Database::open(&config, &paths).unwrap();
             assert!(Users::new(&config, |n| n == "homeassistant", &db).is_err(), "{toml}");
         }
+    }
+
+    #[test]
+    fn upgrade_and_set_password_do_not_resurrect_or_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let (users, db) = setup("", "", dir.path());
+        users.store(&db, Users::new_local("sami", "pbkdf2-sha256$100000$00$00".into())).unwrap();
+        let tokens = users.log_in(&db, "sami").unwrap();
+        let old_kid = users.get("sami").unwrap().jwk_id.clone();
+
+        // If the password changed concurrently, upgrade_password refuses to overwrite it.
+        assert!(!users.upgrade_password(&db, "sami", "wrong-old-hash", "new-argon".into()).unwrap());
+        assert_eq!(users.get("sami").unwrap().password.as_deref(), Some("pbkdf2-sha256$100000$00$00"));
+
+        // Matching old hash upgrades cleanly and preserves existing signing key.
+        assert!(users.upgrade_password(&db, "sami", "pbkdf2-sha256$100000$00$00", "argon-v1".into()).unwrap());
+        assert_eq!(users.get("sami").unwrap().password.as_deref(), Some("argon-v1"));
+        assert_eq!(users.get("sami").unwrap().jwk_id, old_kid);
+
+        // set_password updates password and rotates signing key atomically.
+        assert!(users.set_password(&db, "sami", "argon-v2".into()).unwrap());
+        let updated = users.get("sami").unwrap();
+        assert_eq!(updated.password.as_deref(), Some("argon-v2"));
+        assert_ne!(updated.jwk_id, old_kid);
+        assert!(users.check_token(&tokens.token, TokenType::Access, true).is_err());
+
+        // Neither upgrade_password nor set_password resurrects a deleted user.
+        assert!(users.remove(&db, "sami").unwrap());
+        assert!(!users.upgrade_password(&db, "sami", "argon-v2", "argon-v3".into()).unwrap());
+        assert!(!users.set_password(&db, "sami", "argon-v3".into()).unwrap());
+        assert!(users.get("sami").is_none());
+    }
+
+    #[test]
+    fn failed_logins_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (users, _db) = setup("[authorization]\nmax_login_attempts: 5\n", "", dir.path());
+        for i in 0..(MAX_FAILED_CLIENTS + 50) {
+            users.login_failed(&format!("10.0.{}.{}", i / 256, i % 256));
+        }
+        assert_eq!(users.failed.lock().unwrap().len(), MAX_FAILED_CLIENTS);
     }
 }

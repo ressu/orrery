@@ -77,8 +77,17 @@ impl Cors {
             return true;
         }
         // An origin whose host is a trusted IP is allowed too.
-        let host = origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"));
-        let host = host.map(|h| h.split(['/', ':']).next().unwrap_or_default());
+        let authority = origin
+            .strip_prefix("https://")
+            .or_else(|| origin.strip_prefix("http://"))
+            .map(|h| h.split('/').next().unwrap_or_default());
+        let host = authority.and_then(|h| {
+            if let Some(rest) = h.strip_prefix('[') {
+                rest.split_once(']').map(|(ip, _)| ip)
+            } else {
+                h.split(':').next()
+            }
+        });
         host.and_then(|h| h.parse::<IpAddr>().ok()).is_some_and(|ip| self.trusted.iter().any(|n| n.contains(ip)))
     }
 }
@@ -165,6 +174,7 @@ async fn key_rotate(app: Arc<App>, req: Request) -> ApiResult {
 }
 
 fn rotate(app: &App, _req: &Request, name: &str) -> ApiResult {
+    let _guard = app.keys.lock_mutations();
     let secret = app.keys.rotate(&app.database, name)?;
     tracing::info!(target: "orrery::auth", "Rotated the key {name}");
     app.revoke_key(name, "rotated");
@@ -185,6 +195,7 @@ async fn key_create(app: Arc<App>, req: Request) -> ApiResult {
             "The name moonraker is for Moonraker's API key, which [moonraker_compat] legacy_api_key sets",
         ));
     }
+    let _guard = app.keys.lock_mutations();
     if let Ok(old) = app.keys.listed_role(&name) {
         return Err(ApiError::bad_request(format!("The key {name} is already listed under {old} in orrery.toml.")));
     }
@@ -197,7 +208,13 @@ async fn key_create(app: Arc<App>, req: Request) -> ApiResult {
         )));
     }
     app.config_edits.edit_keys(KeyChange::Add { name: &name, role: role.as_str() })?;
-    let secret = app.keys.create(&app.database, &name, role)?;
+    let secret = match app.keys.create(&app.database, &name, role) {
+        Ok(secret) => secret,
+        Err(e) => {
+            let _ = app.config_edits.edit_keys(KeyChange::Remove { name: &name });
+            return Err(e.into());
+        }
+    };
     tracing::info!(target: "orrery::auth", "Created the key {name} ({role}) in orrery.toml");
     Ok(json!({"name": name, "role": role.as_str(), "key": secret}))
 }
@@ -207,9 +224,13 @@ async fn key_create(app: Arc<App>, req: Request) -> ApiResult {
 async fn key_delete(app: Arc<App>, req: Request) -> ApiResult {
     app.config_edits.check_enabled()?;
     let name = req.args.str("name")?;
+    let _guard = app.keys.lock_mutations();
     let role = app.keys.listed_role(&name)?;
     app.config_edits.edit_keys(KeyChange::Remove { name: &name })?;
-    app.keys.delete(&app.database, &name)?;
+    if let Err(e) = app.keys.delete(&app.database, &name) {
+        let _ = app.config_edits.edit_keys(KeyChange::Add { name: &name, role: role.as_str() });
+        return Err(e.into());
+    }
     tracing::info!(target: "orrery::auth", "Deleted the key {name} ({role}) from orrery.toml");
     app.revoke_key(&name, "deleted");
     Ok(json!({"name": name, "role": role.as_str()}))
@@ -221,6 +242,7 @@ async fn key_set_role(app: Arc<App>, req: Request) -> ApiResult {
     app.config_edits.check_enabled()?;
     let name = req.args.str("name")?;
     let role = role_arg(&req)?;
+    let _guard = app.keys.lock_mutations();
     let old = app.keys.listed_role(&name)?;
     if old != role {
         app.config_edits.edit_keys(KeyChange::Move { name: &name, role: role.as_str() })?;
@@ -287,22 +309,31 @@ async fn post_user(app: Arc<App>, req: Request) -> ApiResult {
     check_password_text(&password)?;
     let hash = hash_off_thread(password).await?;
     app.users.store(&app.database, Users::new_local(&name, hash))?;
-    match app.users.role_of(&name).ok() {
+    let has_role = match app.users.role_of(&name).ok() {
         Some(role) => {
-            tracing::info!(target: "orrery::auth", "Added the user {name}, with the {role} role")
+            tracing::info!(target: "orrery::auth", "Added the user {name}, with the {role} role");
+            true
         }
-        None => tracing::warn!(
-            target: "orrery::auth",
-            "Added the user {name}. orrery.toml gives them no role, so they can't log in until an admin lists them under [authorization.users]"
-        ),
-    }
-    let tokens = app.users.log_in(&app.database, &name)?;
+        None => {
+            tracing::warn!(
+                target: "orrery::auth",
+                "Added the user {name}. orrery.toml gives them no role, so they can't log in until an admin lists them under [authorization.users]"
+            );
+            false
+        }
+    };
+    let (token, refresh_token) = if has_role {
+        let tokens = app.users.log_in(&app.database, &name)?;
+        (json!(tokens.token), json!(tokens.refresh_token))
+    } else {
+        (Value::Null, Value::Null)
+    };
     app.notify("user_created", vec![json!({"username": name})]);
     Ok(json!({
         "username": name,
-        "token": tokens.token,
+        "token": token,
         "source": app.compat.source_name(LOCAL_SOURCE),
-        "refresh_token": tokens.refresh_token,
+        "refresh_token": refresh_token,
         "action": "user_created",
     }))
 }
@@ -390,6 +421,7 @@ async fn try_login(app: &Arc<App>, req: &Request) -> ApiResult {
     let Some(stored) = user.password.clone() else { return Err(refuse("the user has no password")) };
     let checked = {
         let password = password.clone();
+        let stored = stored.clone();
         tokio::task::spawn_blocking(move || crate::users::check_password(&password, &stored))
             .await
             .map_err(|e| ApiError::from(anyhow::anyhow!("password check: {e}")))?
@@ -402,12 +434,12 @@ async fn try_login(app: &Arc<App>, req: &Request) -> ApiResult {
         tracing::info!(target: "orrery::auth", "Refused a login as {name} from {client}: orrery.toml gives the user no role");
     })?;
     if outdated {
-        let mut user = user;
-        user.password = Some(hash_off_thread(password).await?);
-        app.users.store(&app.database, user)?;
-        tracing::info!(target: "orrery::auth", "Replaced the user {name}'s imported password hash with an Argon2id one");
+        let hash = hash_off_thread(password).await?;
+        if app.users.upgrade_password(&app.database, &name, &stored, hash)? {
+            tracing::info!(target: "orrery::auth", "Replaced the user {name}'s imported password hash with an Argon2id one");
+        }
     }
-    let tokens = app.users.log_in(&app.database, &name)?;
+    let tokens = app.users.log_in(&app.database, &name).map_err(|_| refuse("no such user"))?;
     if let Some(conn) = req.conn {
         app.set_client_user(conn, &name, role);
     }
@@ -508,14 +540,8 @@ async fn replace_password(
     keep: Option<crate::api::ConnId>,
 ) -> Result<(), ApiError> {
     let hash = hash_off_thread(password).await?;
-    let mut user = app.users.get(name).ok_or_else(|| ApiError::not_found(format!("No user named {name}")))?;
-    user.password = Some(hash);
-    let had_key = user.jwt_secret.is_some();
-    user.jwt_secret = None;
-    user.jwk_id = None;
-    app.users.store(&app.database, user)?;
-    if had_key {
-        app.users.log_in(&app.database, name)?;
+    if !app.users.set_password(&app.database, name, hash)? {
+        return Err(ApiError::not_found(format!("No user named {name}")));
     }
     app.revoke_user(name, keep, "the user's password changed");
     Ok(())
@@ -715,6 +741,12 @@ mod tests {
         assert!(c.allows("http://192.168.1.50:8080"));
         assert!(c.allows("http://10.1.2.3"));
         assert!(!c.allows("http://10.1.2.4"));
+        let v6 = cors(
+            "[authorization]\ncors_domains:\n  https://app.fluidd.xyz\ntrusted_clients:\n  ::1\n  fd00::/8\n",
+        );
+        assert!(v6.allows("http://[::1]:7125"));
+        assert!(v6.allows("https://[fd00::1]"));
+        assert!(!v6.allows("http://[fe80::1]:7125"));
         // Without cors_domains, Moonraker sends no CORS headers at all.
         assert!(!cors("[authorization]\ntrusted_clients:\n  192.168.1.0/24\n").allows("http://192.168.1.50"));
         let (_, warnings) = Cors::new(
@@ -728,5 +760,40 @@ mod tests {
     fn encodes_base32() {
         assert_eq!(base32(b"fooba"), "MZXW6YTB");
         assert_eq!(base32(&[0; 20]).len(), 32);
+    }
+
+    #[tokio::test]
+    async fn login_upgrades_pbkdf2_and_replace_password_handles_missing_user() {
+        let (_dir, app, admin) = app_with("");
+        let mut out = [0u8; 32];
+        pbkdf2::pbkdf2_hmac::<sha2::Sha256>(b"secret", &[0x11; 32], 100_000, &mut out);
+        let pbkdf2_hash = format!(
+            "pbkdf2-sha256$100000${}${}",
+            "11".repeat(32),
+            out.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        app.users.store(&app.database, crate::users::Users::new_local("alice", pbkdf2_hash)).unwrap();
+
+        let login = call(&app, admin, "access.login", json!({"username": "alice", "password": "secret"})).await;
+        assert!(login["result"]["token"].is_string(), "{login}");
+        let stored = app.users.get("alice").unwrap().password.unwrap();
+        assert!(stored.starts_with("argon2id$"), "{stored}");
+
+        // replace_password on a deleted user returns 404 without resurrecting it.
+        app.users.remove(&app.database, "alice").unwrap();
+        let err = replace_password(&app, "alice", "newpw".into(), None).await.unwrap_err();
+        assert_eq!(err.status, 404);
+        assert!(app.users.get("alice").is_none());
+    }
+
+    #[tokio::test]
+    async fn post_user_without_role_does_not_issue_tokens() {
+        let (_dir, app, admin) = app_with("[authorization.users]\nadmin = [\"sami\"]\n");
+        let reply = call(&app, admin, "access.post_user", json!({"username": "kid", "password": "secret"})).await;
+        assert_eq!(reply["result"]["username"], "kid");
+        assert_eq!(reply["result"]["token"], Value::Null);
+        assert_eq!(reply["result"]["refresh_token"], Value::Null);
+        let user = app.users.get("kid").unwrap();
+        assert_eq!((user.jwt_secret, user.jwk_id), (None, None));
     }
 }
