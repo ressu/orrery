@@ -13,12 +13,12 @@ pub mod readers;
 mod watch;
 pub mod work;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Result;
@@ -75,8 +75,8 @@ pub struct FileManager {
     metadata: Mutex<BTreeMap<String, StoredMetadata>>,
     /// Held during each file operation, as Moonraker's `sync_lock` is.
     op_lock: tokio::sync::Mutex<()>,
-    /// Metadata is parsed one file at a time.
-    parse_lock: tokio::sync::Mutex<()>,
+    /// Metadata is parsed one file at a time per relative path, so slow readers don't block other files.
+    parse_locks: PathLocks,
     pub max_upload_size: usize,
     /// Uploads that ask to print go into the job queue when the print can't start.
     pub queue_gcodes: bool,
@@ -88,6 +88,26 @@ pub struct FileManager {
     next_own_change: AtomicU64,
     /// `[reader.<name>]`: the formats other than gcode that Orrery prints.
     pub readers: readers::Readers,
+}
+
+#[derive(Default)]
+struct PathLocks(Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>);
+
+impl PathLocks {
+    async fn lock(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let mutex = {
+            let mut map = self.0.lock().expect("path locks");
+            map.retain(|_, w| w.strong_count() > 0);
+            if let Some(m) = map.get(key).and_then(Weak::upgrade) {
+                m
+            } else {
+                let m = Arc::new(tokio::sync::Mutex::new(()));
+                map.insert(key.to_owned(), Arc::downgrade(&m));
+                m
+            }
+        };
+        mutex.lock_owned().await
+    }
 }
 
 /// The file extension, lowercase and with its dot, as Python's `os.path.splitext` gives it.
@@ -188,7 +208,7 @@ impl FileManager {
             reserved,
             metadata: Mutex::new(BTreeMap::new()),
             op_lock: tokio::sync::Mutex::new(()),
-            parse_lock: tokio::sync::Mutex::new(()),
+            parse_locks: PathLocks::default(),
             max_upload_size,
             queue_gcodes,
             observer,
@@ -830,7 +850,7 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     if !fm.is_printable(&rel) || info.get("size").and_then(Value::as_u64) == Some(0) {
         return Ok(());
     }
-    let _guard = fm.parse_lock.lock().await;
+    let _guard = fm.parse_locks.lock(&rel).await;
     if fm.has_valid_metadata(&rel, &info) {
         return Ok(());
     }
@@ -922,7 +942,7 @@ pub async fn printable_gcode(app: &Arc<App>, rel: &str) -> Result<PathBuf, Strin
     if cache.is_file() {
         return Ok(cache);
     }
-    let _guard = fm.parse_lock.lock().await;
+    let _guard = fm.parse_locks.lock(rel).await;
     if cache.is_file() {
         return Ok(cache);
     }
@@ -1767,5 +1787,25 @@ mod tests {
         let dest = dir.path().join("nonexistent/out.zip");
         assert!(write_zip(&[], &dest, &temp, false).is_err());
         assert!(!temp.exists());
+    }
+
+    #[tokio::test]
+    async fn path_locks_serialize_same_key_and_allow_different_keys() {
+        let locks = PathLocks::default();
+        let g1 = locks.lock("a.gcode").await;
+        // Different key can be locked concurrently while "a.gcode" is held.
+        let g2 = tokio::time::timeout(Duration::from_millis(100), locks.lock("b.gcode"))
+            .await
+            .expect("different key should not block");
+        // Same key must wait until g1 is dropped.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), locks.lock("a.gcode")).await.is_err(),
+            "same key should block while held"
+        );
+        drop(g1);
+        drop(g2);
+        let _g1_again = tokio::time::timeout(Duration::from_millis(100), locks.lock("a.gcode"))
+            .await
+            .expect("same key should unlock after drop");
     }
 }

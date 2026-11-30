@@ -45,7 +45,8 @@ const WATCH_FLAGS: WatchFlags = WatchFlags::CREATE
     .union(WatchFlags::MOVED_FROM)
     .union(WatchFlags::MOVED_TO)
     .union(WatchFlags::CLOSE_WRITE)
-    .union(WatchFlags::ONLYDIR);
+    .union(WatchFlags::ONLYDIR)
+    .union(WatchFlags::DONT_FOLLOW);
 
 /// A path the API is changing. `until` is set when the request ends.
 pub(super) struct OwnChange {
@@ -280,7 +281,8 @@ impl Watcher {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.is_dir() && !self.ignored(&path) {
+                let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
+                if meta.file_type().is_dir() && !self.ignored(&path) {
                     stack.push(path);
                 }
             }
@@ -662,5 +664,39 @@ mod tests {
             deleted("/g/old", true),
         ]);
         assert_eq!(out, [dir("/g/d"), deleted("/g/old", true)]);
+    }
+
+    #[tokio::test]
+    async fn watch_tree_skips_directory_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+        };
+        let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let gcodes = app.files.gcodes_dir().to_path_buf();
+        std::fs::create_dir_all(gcodes.join("real_sub")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), gcodes.join("link_sub")).unwrap();
+
+        let fd = inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).unwrap();
+        let fd = unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }.unwrap();
+        let (announce, _) = mpsc::unbounded_channel();
+        let mut watcher = Watcher {
+            app: app.clone(),
+            fd,
+            dirs: HashMap::new(),
+            open: HashSet::new(),
+            changes: Vec::new(),
+            first: None,
+            last: Instant::now(),
+            warned: false,
+            announce,
+        };
+        watcher.watch_tree("gcodes", &gcodes);
+        let watched: Vec<&Path> = watcher.dirs.values().map(|d| d.path.as_path()).collect();
+        assert!(watched.contains(&gcodes.join("real_sub").as_path()));
+        assert!(!watched.contains(&gcodes.join("link_sub").as_path()));
     }
 }
