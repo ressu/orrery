@@ -809,7 +809,8 @@ mod tests {
         std::fs::create_dir_all(&path).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(path.join("a"), "old-a").unwrap();
-        let old = Record { repo: "a/b".into(), version: "v1".into(), asset: "a.tar.gz".into(), files: vec!["a".into()] };
+        let old =
+            Record { repo: "a/b".into(), version: "v1".into(), asset: "a.tar.gz".into(), files: vec!["a".into()] };
         old.write(&path).unwrap();
 
         // New set has `added` and `a`, but `missing` does not exist in `root`, so `place` fails mid-loop.

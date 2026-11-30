@@ -647,11 +647,7 @@ async fn recovery_ref(path: &Path, upstream: &str, pinned: Option<&str>, current
 
 /// Rejects branch or commit arguments that start with `-` so git cannot parse them as options.
 fn no_flag<'a>(arg: &'a str, what: &str) -> Result<&'a str, String> {
-    if arg.starts_with('-') {
-        Err(format!("Invalid {what} {arg:?}: must not start with '-'"))
-    } else {
-        Ok(arg)
-    }
+    if arg.starts_with('-') { Err(format!("Invalid {what} {arg:?}: must not start with '-'")) } else { Ok(arg) }
 }
 
 /// Puts the repo's branch back at `commit`, after an update whose preflight failed.

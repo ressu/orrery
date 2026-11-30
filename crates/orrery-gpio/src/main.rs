@@ -46,9 +46,7 @@ impl Button {
         let seconds = |key: &str, default: f64| -> Result<Duration, String> {
             let n = match options.get(key) {
                 None => default,
-                Some(Value::Number(n)) => {
-                    n.as_f64().ok_or_else(|| format!("{key}: {n} isn't a number of seconds"))?
-                }
+                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| format!("{key}: {n} isn't a number of seconds"))?,
                 Some(Value::String(s)) => {
                     s.trim().parse::<f64>().map_err(|_| format!("{key}: {s:?} isn't a number of seconds"))?
                 }
@@ -254,8 +252,14 @@ mod tests {
             (b.debounce, b.minimum_event_time, b.long_press_time),
             (Duration::from_millis(100), Duration::from_millis(250), Some(Duration::from_millis(2500)))
         );
-        assert!(Button::parse("bad_str", json!({"pin": "gpio26", "debounce_period": "abc"}).as_object().unwrap()).is_err());
-        assert!(Button::parse("bad_bool", json!({"pin": "gpio26", "debounce_period": true}).as_object().unwrap()).is_err());
-        assert!(Button::parse("bad_neg", json!({"pin": "gpio26", "minimum_event_time": -1}).as_object().unwrap()).is_err());
+        assert!(
+            Button::parse("bad_str", json!({"pin": "gpio26", "debounce_period": "abc"}).as_object().unwrap()).is_err()
+        );
+        assert!(
+            Button::parse("bad_bool", json!({"pin": "gpio26", "debounce_period": true}).as_object().unwrap()).is_err()
+        );
+        assert!(
+            Button::parse("bad_neg", json!({"pin": "gpio26", "minimum_event_time": -1}).as_object().unwrap()).is_err()
+        );
     }
 }

@@ -260,7 +260,8 @@ impl Reader {
             Ok::<_, std::io::Error>(buf)
         };
         let run = async {
-            let (out_res, err_res, status_res) = tokio::join!(read_capped(stdout_pipe), read_err(stderr_pipe), child.wait());
+            let (out_res, err_res, status_res) =
+                tokio::join!(read_capped(stdout_pipe), read_err(stderr_pipe), child.wait());
             Ok::<_, std::io::Error>((out_res?, err_res?, status_res?))
         };
         let (stdout, stderr_bytes, status) = match tokio::time::timeout(self.timeout, run).await {

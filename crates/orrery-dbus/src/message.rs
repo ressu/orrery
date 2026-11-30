@@ -309,11 +309,8 @@ impl<'a> Reader<'a> {
     }
 
     fn text(&mut self, len: usize) -> Result<String, FormatError> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| bad("string runs past the end"))?;
+        let end =
+            self.pos.checked_add(len).and_then(|n| n.checked_add(1)).ok_or_else(|| bad("string runs past the end"))?;
         let bytes = self.buf.get(self.pos..end).ok_or_else(|| bad("string runs past the end"))?;
         self.pos = end;
         if bytes[len] != 0 {

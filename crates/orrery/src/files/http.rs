@@ -504,8 +504,11 @@ mod tests {
     #[tokio::test]
     async fn finalize_upload_rejects_symlink_escaping_root() {
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            crate::server::Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+        };
         let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
         let outside = dir.path().join("secret.gcode");
         std::fs::write(&outside, "secret").unwrap();

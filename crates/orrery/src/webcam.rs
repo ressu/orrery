@@ -425,14 +425,10 @@ async fn test(app: Arc<App>, req: Request) -> ApiResult {
     }))
 }
 
-static SCHEME_HOST_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\w+://[^/]+").expect("valid regex"));
-static URL_PARTS_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(\w+)://([^/]+)(/.*)?").expect("valid regex"));
-static BRACKET_HOST_PORT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[(.+)\](:\d+)?").expect("valid regex"));
-static HOST_PORT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([^:]+)(:\d+)?").expect("valid regex"));
+static SCHEME_HOST_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w+://[^/]+").expect("valid regex"));
+static URL_PARTS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\w+)://([^/]+)(/.*)?").expect("valid regex"));
+static BRACKET_HOST_PORT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(.+)\](:\d+)?").expect("valid regex"));
+static HOST_PORT_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([^:]+)(:\d+)?").expect("valid regex"));
 static HTTP_URL_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^http://([^/:]+|\[[^\]]+\])(?::(\d+))?(/.*)?$").expect("valid regex"));
 

@@ -742,9 +742,8 @@ mod tests {
         assert!(c.allows("http://192.168.1.50:8080"));
         assert!(c.allows("http://10.1.2.3"));
         assert!(!c.allows("http://10.1.2.4"));
-        let v6 = cors(
-            "[authorization]\ncors_domains:\n  https://app.fluidd.xyz\ntrusted_clients:\n  ::1\n  fd00::/8\n",
-        );
+        let v6 =
+            cors("[authorization]\ncors_domains:\n  https://app.fluidd.xyz\ntrusted_clients:\n  ::1\n  fd00::/8\n");
         assert!(v6.allows("http://[::1]:7125"));
         assert!(v6.allows("https://[fd00::1]"));
         assert!(!v6.allows("http://[fe80::1]:7125"));
@@ -802,7 +801,11 @@ mod tests {
     async fn user_password_respects_local_logins_false() {
         let (_dir, app, _admin) = app_with("[authorization]\nlocal_logins = false\n");
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let conn = app.add_client(tx, Default::default(), crate::auth::Access::admin("test").with_user("sami", crate::auth::Role::Admin));
+        let conn = app.add_client(
+            tx,
+            Default::default(),
+            crate::auth::Access::admin("test").with_user("sami", crate::auth::Role::Admin),
+        );
         let reply = call(&app, conn, "access.user.password", json!({"password": "a", "new_password": "b"})).await;
         assert!(reply["error"]["message"].as_str().unwrap().contains("local_logins = false"), "{reply}");
     }

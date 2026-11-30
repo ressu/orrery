@@ -585,9 +585,7 @@ mod tests {
         let paths =
             Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
         let mut config = Config::parse("[server]\n").unwrap();
-        config
-            .parse_toml("[authorization.users]\nadmin = [\"alice\"]\n", std::path::Path::new("orrery.toml"))
-            .unwrap();
+        config.parse_toml("[authorization.users]\nadmin = [\"alice\"]\n", std::path::Path::new("orrery.toml")).unwrap();
         let app = App::new(config, paths).unwrap();
         let user: crate::users::User =
             serde_json::from_value(json!({"username": "alice", "source": "local", "created_on": 0.0})).unwrap();
@@ -614,8 +612,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths =
             Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
-        let app = App::new(Config::parse("[server]\n[authorization]\ntrusted_clients: 127.0.0.1\n").unwrap(), paths)
-            .unwrap();
+        let app =
+            App::new(Config::parse("[server]\n[authorization]\ntrusted_clients: 127.0.0.1\n").unwrap(), paths).unwrap();
         let peer = SocketAddr::from(([127, 0, 0, 1], 12345));
         let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
