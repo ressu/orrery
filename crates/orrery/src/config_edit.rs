@@ -44,6 +44,14 @@ pub struct ConfigEdits {
     digest: Mutex<Option<[u8; 32]>>,
 }
 
+/// An owned change to `[authorization.keys]`, for async callers offloading via `spawn_blocking`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnedKeyChange {
+    Add { name: String, role: String },
+    Remove { name: String },
+    Move { name: String, role: String },
+}
+
 impl ConfigEdits {
     /// Reads `[server] config_edits`, from `orrery.toml` only: Moonraker has no such option.
     pub fn new(config: &Config) -> anyhow::Result<Self> {
@@ -89,6 +97,24 @@ impl ConfigEdits {
         write_unchanged(path, *known, &new.text)?;
         *known = Some(digest(new.text.as_bytes()));
         Ok(before)
+    }
+
+    /// Offloads [`Self::edit_keys`] to Tokio's blocking thread pool.
+    pub async fn edit_keys_async(
+        app: &std::sync::Arc<crate::server::App>,
+        change: OwnedKeyChange,
+    ) -> Result<Option<String>, ApiError> {
+        let app = app.clone();
+        tokio::task::spawn_blocking(move || {
+            let borrowed = match &change {
+                OwnedKeyChange::Add { name, role } => KeyChange::Add { name, role },
+                OwnedKeyChange::Remove { name } => KeyChange::Remove { name },
+                OwnedKeyChange::Move { name, role } => KeyChange::Move { name, role },
+            };
+            app.config_edits.edit_keys(borrowed)
+        })
+        .await
+        .map_err(|e| ApiError::new(500, e.to_string()))?
     }
 }
 
