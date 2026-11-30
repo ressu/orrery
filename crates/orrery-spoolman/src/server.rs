@@ -115,12 +115,12 @@ impl Server {
     /// Opens the websocket where Spoolman reports changes to spools.
     pub async fn connect_ws(&self) -> Result<Socket, String> {
         let url = reqwest::Url::parse(&self.ws).map_err(|e| format!("{}: {e}", self.ws))?;
-        let host = url.host_str().ok_or_else(|| format!("{}: no host", self.ws))?.to_owned();
+        let host = url.host_str().ok_or_else(|| format!("{}: no host", self.ws))?.trim_matches(['[', ']']).to_owned();
         let port = url.port_or_known_default().unwrap_or(80);
         let attempt = async {
-            let tcp = TcpStream::connect((host.trim_matches(['[', ']']), port)).await.map_err(|e| e.to_string())?;
+            let tcp = TcpStream::connect((host.as_str(), port)).await.map_err(|e| e.to_string())?;
             let stream: Box<dyn Io> = if url.scheme() == "wss" {
-                let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|e| e.to_string())?;
+                let name = server_name(&host)?;
                 let connector = tokio_rustls::TlsConnector::from(self.tls.clone());
                 Box::new(connector.connect(name, tcp).await.map_err(|e| e.to_string())?)
             } else {
@@ -132,6 +132,11 @@ impl Server {
         };
         tokio::time::timeout(Duration::from_secs(5), attempt).await.map_err(|_| "timed out".to_owned())?
     }
+}
+
+/// Parses a TLS server name from an unbracketed hostname or IP literal.
+fn server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, String> {
+    rustls::pki_types::ServerName::try_from(host.trim_matches(['[', ']']).to_owned()).map_err(|e| e.to_string())
 }
 
 /// TLS with a pure-Rust crypto provider, and the system's trusted certificates.
@@ -197,5 +202,13 @@ mod tests {
     fn header_names() {
         assert_eq!(header_case("x-total-count"), "X-Total-Count");
         assert_eq!(header_case("content-type"), "Content-Type");
+    }
+
+    #[test]
+    fn ipv6_server_name() {
+        let url = reqwest::Url::parse("wss://[::1]:7912/api/v1/spool").unwrap();
+        let host = url.host_str().unwrap();
+        assert!(matches!(server_name(host), Ok(rustls::pki_types::ServerName::IpAddress(_))));
+        assert!(matches!(server_name("spoolman.example"), Ok(rustls::pki_types::ServerName::DnsName(_))));
     }
 }
