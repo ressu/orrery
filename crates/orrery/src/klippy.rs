@@ -221,14 +221,17 @@ impl Klippy {
         let _guard = self.subscription_lock.lock().await;
         let mut objects = objects;
         let union = {
-            let mut i = self.lock();
-            let previous = i.subscriptions.remove(&sub);
-            if merge && let Some(mut prev) = previous {
-                prev.extend(objects);
-                objects = prev;
+            let i = self.lock();
+            if merge && let Some(prev) = i.subscriptions.get(&sub) {
+                let mut merged = prev.clone();
+                merged.extend(objects);
+                objects = merged;
             }
             let mut all = objects.clone();
-            for s in i.subscriptions.values() {
+            for (k, s) in &i.subscriptions {
+                if *k == sub {
+                    continue;
+                }
                 for (obj, fields) in s {
                     let merged = match (all.get(obj), fields) {
                         (None, f) => f.clone(),
@@ -254,6 +257,9 @@ impl Klippy {
         let mut diff = Map::new();
         {
             let mut i = self.lock();
+            // Remove `sub` before `process_status_update` so it doesn't receive `diff` twice;
+            // it's re-inserted below once `diff` is sent.
+            i.subscriptions.remove(&sub);
             for (obj, fields) in &all_status {
                 let fields = fields.as_object().cloned().unwrap_or_default();
                 if let Some(Value::Object(cached)) = i.cache.get(obj) {
@@ -711,11 +717,16 @@ async fn klippy_call(app: Arc<App>, endpoint: &'static str) -> ApiResult {
 
 async fn print_start(app: Arc<App>, req: Request) -> ApiResult {
     let filename = req.args.str("filename")?;
-    start_print(&app, &filename).await
+    let user = req.access.user.as_deref().unwrap_or(crate::access::TRUSTED_USER);
+    start_print_as(&app, &filename, user).await
 }
 
 /// Starts printing a file from the gcodes folder.
 pub async fn start_print(app: &Arc<App>, filename: &str) -> ApiResult {
+    start_print_as(app, filename, crate::access::TRUSTED_USER).await
+}
+
+async fn start_print_as(app: &Arc<App>, filename: &str, user: &str) -> ApiResult {
     let filename = filename.strip_prefix('/').unwrap_or(filename);
     // A format a reader reads is printed from its cached gcode, which Klipper reports under
     // the file's own name (map_printed_names).
@@ -730,8 +741,7 @@ pub async fn start_print(app: &Arc<App>, filename: &str) -> ApiResult {
     let name = printed.replace('"', "\\\"");
     tracing::info!("Requesting Job Start, filename = {name}");
     let result = run_gcode(app, &format!("SDCARD_PRINT_FILE FILENAME=\"{name}\"")).await;
-    // Every client is trusted until orrery has authorization.
-    crate::history::job_requested(app, crate::access::TRUSTED_USER).await;
+    crate::history::job_requested(app, user).await;
     result
 }
 
@@ -787,5 +797,64 @@ mod tests {
         }
         assert_eq!(app.klippy.cached("extruder").unwrap(), json!({"temperature": 21.0, "target": 0.0}));
         assert_eq!(app.klippy.cached("heater_bed").unwrap(), json!({"temperature": 30.0}));
+    }
+
+    #[tokio::test]
+    async fn failed_subscribe_keeps_previous_subscription() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let host_sub = json!({"webhooks": null}).as_object().cloned().unwrap();
+        let conn_sub = json!({"extruder": null}).as_object().cloned().unwrap();
+        {
+            let mut i = app.klippy.lock();
+            i.subscriptions.insert(Subscriber::Host, host_sub.clone());
+            i.subscriptions.insert(Subscriber::Conn(1), conn_sub.clone());
+        }
+
+        // Klippy is disconnected, so `objects/subscribe` fails; existing subscriptions must stay.
+        let new_host = json!({"fan": null}).as_object().cloned().unwrap();
+        assert!(app.klippy.subscribe_host(&app, new_host).await.is_err());
+        assert_eq!(app.klippy.lock().subscriptions.get(&Subscriber::Host), Some(&host_sub));
+
+        let new_conn = json!({"heater_bed": null}).as_object().cloned().unwrap();
+        assert!(app.klippy.subscribe(&app, Subscriber::Conn(1), new_conn).await.is_err());
+        assert_eq!(app.klippy.lock().subscriptions.get(&Subscriber::Conn(1)), Some(&conn_sub));
+    }
+
+    #[tokio::test]
+    async fn print_start_records_authenticated_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        crate::job_state::start(&app);
+        crate::history::start(&app);
+        // Yield so `job_state` and `history` subscribe before we send `PrintStats`.
+        tokio::task::yield_now().await;
+
+        let req = Request {
+            endpoint: "/printer/print/start".into(),
+            kind: RequestType::Post,
+            args: crate::api::Args(json!({"filename": "benchy.gcode"}).as_object().unwrap().clone()),
+            transport: Transport::Http,
+            conn: None,
+            access: crate::auth::Access::default().with_user("alice", crate::auth::Role::Operator),
+        };
+        let _ = print_start(app.clone(), req).await;
+        app.send_event(Event::PrintStats(
+            json!({"state": "printing", "filename": "benchy.gcode"}).as_object().unwrap().clone(),
+        ));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut users = Vec::new();
+        app.database
+            .history_scan(false, |_, row| {
+                if let Some(u) = row.get("user").and_then(Value::as_str) {
+                    users.push(u.to_owned());
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!(users, ["alice"]);
     }
 }
