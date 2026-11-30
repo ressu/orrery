@@ -643,6 +643,9 @@ pub async fn install(
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&staging).await;
+    if new_folder && result.is_err() {
+        let _ = tokio::fs::remove_dir(&opts.path).await;
+    }
     result
 }
 
@@ -801,6 +804,7 @@ pub async fn restore_previous(entry: &Entry, files: &[String], out: &Messages) -
                 .map_err(|e| format!("Can't put the old {file} back from {}: {e}", previous.display()))?;
         }
     }
+    let _ = tokio::fs::remove_dir_all(&previous).await;
     Ok(())
 }
 
@@ -1110,10 +1114,13 @@ pub(crate) mod tests {
         let i = installed_release(&e).await;
         assert!(i.valid && i.warnings.is_empty(), "{i:?}");
         assert_eq!(status(&e, &i, &Saved::default())["version"], MISSING_VERSION);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let bad = Asset { url: format!("{base}dl/missing"), content_type: "?".into(), size: 0 };
+        assert!(install(&gh, &e, &i, &bad, None, "v1.2.0", "printerkeep", &tx).await.is_err());
+        assert!(!path.exists());
         let mut saved = Saved::default();
         refresh(&gh, &e, &i, &mut saved).await;
         assert_eq!(saved.remote_version, "v1.2.0");
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         install(&gh, &e, &i, saved.asset.as_ref().unwrap(), None, "v1.2.0", "printerkeep", &tx).await.unwrap();
         assert_eq!(std::fs::read(path.join("printerkeep-linux-aarch64")).unwrap(), b"new120");
         // release_info.json is written from the release, as Moonraker reads it.
@@ -1209,6 +1216,7 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read(&program).unwrap(), b"old");
         assert_eq!(installed(opts(&e)).await.version, "v1.1.0");
         assert_eq!(previous_version(dir.path(), &files), None);
+        assert!(!previous.exists());
     }
 
     /// A set of programs in `dir`, each a script that prints its name and `tag`. `tool` is

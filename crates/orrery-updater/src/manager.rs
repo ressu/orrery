@@ -255,6 +255,18 @@ impl Progress {
             let _ = agent.send_event("update_response", Some(data)).await;
         }
     }
+
+    /// Runs `work` while forwarding any lines it sends to `tx` into `self.output(...)`.
+    async fn forward<T>(&self, work: impl AsyncFnOnce(tokio::sync::mpsc::UnboundedSender<String>) -> T) -> T {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let work = async move { work(tx).await };
+        let forward = async {
+            while let Some(line) = rx.recv().await {
+                self.output(&line).await;
+            }
+        };
+        tokio::join!(work, forward).0
+    }
 }
 
 /// Why a command stopped: the messages for the update dialog, the last one completing it, and
@@ -1131,25 +1143,20 @@ impl Manager {
             ("ORRERY_VERSION".to_owned(), version.to_owned()),
             ("ORRERY_PREVIOUS_VERSION".to_owned(), previous.to_owned()),
         ];
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let spec = cmd.spec(&path);
-        let work = async move {
-            let run = command::Run {
-                what: &what,
-                dir: &path,
-                bin: None,
-                env: &env,
-                limit: command::COMMAND_LIMIT,
-                out: Some(&tx),
-            };
-            command::run(&spec, &run).await
-        };
-        let forward = async {
-            while let Some(line) = rx.recv().await {
-                p.output(&line).await;
-            }
-        };
-        let (ran, ()) = tokio::join!(work, forward);
+        let ran = p
+            .forward(async |tx| {
+                let run = command::Run {
+                    what: &what,
+                    dir: &path,
+                    bin: None,
+                    env: &env,
+                    limit: command::COMMAND_LIMIT,
+                    out: Some(&tx),
+                };
+                command::run(&spec, &run).await
+            })
+            .await;
         match ran {
             Ok(()) => {
                 s.stored.failed = None;
@@ -1243,10 +1250,7 @@ The new files stay in place. Update again to run it again."
         if added.packages.is_empty() && added.modules.is_empty() {
             return;
         }
-        // The installs report their output through a channel, which this passes on as they
-        // run.
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let work = async move {
+        p.forward(async |tx| {
             if !added.packages.is_empty() {
                 p.send(&format!("{prefix}Installing system dependencies..."), false).await;
                 let installed = match PackageKit::connect().await {
@@ -1265,13 +1269,8 @@ The new files stay in place. Update again to run it again."
                     p.send(&format!("{prefix}Error updating python requirements: {e}"), false).await;
                 }
             }
-        };
-        let forward = async {
-            while let Some(line) = rx.recv().await {
-                p.output(&line).await;
-            }
-        };
-        tokio::join!(work, forward);
+        })
+        .await;
     }
 
     /// Updates an executable to the newest release, or, with `to`, to the version and download
@@ -1323,22 +1322,17 @@ The new files stay in place. Update again to run it again."
         p.send(&format!("{prefix}Downloading Release..."), false).await;
         let before = Deps::read(&s.entry.kind.deps()).await;
         let new_version = version.clone();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let work = async move {
-            let sums = checksums.as_ref();
-            match &entry.kind {
-                Kind::Archive(_) => {
-                    archive::install(gh, entry, &installed, &asset, sums, &version, &p.application, &tx).await
+        let installed_ok = p
+            .forward(async |tx| {
+                let sums = checksums.as_ref();
+                match &entry.kind {
+                    Kind::Archive(_) => {
+                        archive::install(gh, entry, &installed, &asset, sums, &version, &p.application, &tx).await
+                    }
+                    _ => executable::install(gh, entry, &installed, &asset, sums, &version, &p.application, &tx).await,
                 }
-                _ => executable::install(gh, entry, &installed, &asset, sums, &version, &p.application, &tx).await,
-            }
-        };
-        let forward = async {
-            while let Some(line) = rx.recv().await {
-                p.output(&line).await;
-            }
-        };
-        let (installed_ok, ()) = tokio::join!(work, forward);
+            })
+            .await;
         installed_ok.map_err(|e| Failure::new(500, e))?;
         let previous = s.installed.as_ref().expect("just read").version.clone();
         if !rolling_back {
@@ -1366,17 +1360,12 @@ The new files stay in place. Update again to run it again."
             return Ok(false);
         }
         p.send("Updating packages...", false).await;
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-        let work = async move {
-            let pk = PackageKit::connect().await?;
-            pk.upgrade(&tx).await
-        };
-        let forward = async {
-            while let Some(line) = rx.recv().await {
-                p.output(&line).await;
-            }
-        };
-        let (upgraded, ()) = tokio::join!(work, forward);
+        let upgraded = p
+            .forward(async |tx| {
+                let pk = PackageKit::connect().await?;
+                pk.upgrade(&tx).await
+            })
+            .await;
         // Moonraker says only "Error updating system packages", without the reason.
         upgraded.map_err(|e| Failure::new(400, format!("Error updating system packages: {e}")))?;
         s.stored.packages.clear();
@@ -1409,20 +1398,13 @@ The new files stay in place. Update again to run it again."
             p.send(&format!("{prefix}Rolling Back..."), false).await;
             p.send(&format!("{prefix}Restoring {previous} from {}...", executable::PREVIOUS), false).await;
             let before = Deps::read(&s.entry.kind.deps()).await;
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let entry = &s.entry;
-            let work = async move {
-                match &entry.kind {
+            let restored = p
+                .forward(async |tx| match &entry.kind {
                     Kind::Archive(_) => archive::restore_previous(entry, &tx).await,
                     _ => executable::restore_previous(entry, &files, &tx).await,
-                }
-            };
-            let forward = async {
-                while let Some(line) = rx.recv().await {
-                    p.output(&line).await;
-                }
-            };
-            let (restored, ()) = tokio::join!(work, forward);
+                })
+                .await;
             restored.map_err(|e| Failure::new(500, e))?;
             s.stored.failed = None;
             self.update_deps(s, &before, false, p).await;

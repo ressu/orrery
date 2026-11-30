@@ -212,6 +212,9 @@ pub async fn install(
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&staging).await;
+    if new_folder && result.is_err() {
+        let _ = tokio::fs::remove_dir(&opts.path).await;
+    }
     result
 }
 
@@ -731,7 +734,7 @@ mod tests {
             err,
             "aldis.tar.gz doesn't have 1 wrapper folder: it has 2 files at its top, so nothing was changed."
         );
-        assert!(!path.join("aldis").exists());
+        assert!(!path.exists());
         // 0 keeps a lone folder as it is.
         install(
             &gh,
