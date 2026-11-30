@@ -111,20 +111,24 @@ pub fn start(app: &Arc<App>) {
 }
 
 async fn stat_request(app: Arc<App>) -> ApiResult {
-    let ps = &app.proc_stats;
-    let throttled = ps.throttled_state().await;
-    let cpu_temp = ps.cpu_temperature();
-    let st = ps.stats();
-    Ok(json!({
-        "moonraker_stats": Vec::from(st.queue.clone()),
-        "throttled_state": throttled,
-        "cpu_temp": cpu_temp,
-        "network": st.last_net,
-        "system_cpu_usage": st.cpu_usage,
-        "system_uptime": seconds(rustix::time::clock_gettime(rustix::time::ClockId::Boottime)),
-        "system_memory": st.memory_usage,
-        "websocket_connections": app.client_count(),
-    }))
+    let throttled = app.proc_stats.throttled_state().await;
+    tokio::task::spawn_blocking(move || {
+        let ps = &app.proc_stats;
+        let cpu_temp = ps.cpu_temperature();
+        let st = ps.stats();
+        Ok(json!({
+            "moonraker_stats": Vec::from(st.queue.clone()),
+            "throttled_state": throttled,
+            "cpu_temp": cpu_temp,
+            "network": st.last_net,
+            "system_cpu_usage": st.cpu_usage,
+            "system_uptime": seconds(rustix::time::clock_gettime(rustix::time::ClockId::Boottime)),
+            "system_memory": st.memory_usage,
+            "websocket_connections": app.client_count(),
+        }))
+    })
+    .await
+    .map_err(|e| crate::api::ApiError::new(500, e.to_string()))?
 }
 
 /// Logs the recent stats when Klippy shuts down, as Moonraker does.
@@ -168,46 +172,55 @@ fn python_option<T: std::fmt::Display>(v: Option<T>) -> String {
 
 /// Moonraker's `_handle_stat_update`, once a second.
 async fn update_loop(app: Arc<App>) {
-    let ps = &app.proc_stats;
     let mut last_update = Instant::now();
     let mut last_proc = process_time();
     let mut sequence: u64 = 0;
     loop {
-        let now = Instant::now();
-        let proc_time = process_time();
-        let time_diff = now.duration_since(last_update).as_secs_f64().max(f64::EPSILON);
-        let usage = round2((proc_time - last_proc) / time_diff * 100.0);
-        let (memory, units) = memory_usage();
-        let cpu_temp = ps.cpu_temperature();
-        let mut net = net_stats();
-        let notification = {
-            let mut st = ps.stats();
-            for (dev, stats) in net.iter_mut() {
-                let total = |s: &Value| s["rx_bytes"].as_u64().unwrap_or(0) + s["tx_bytes"].as_u64().unwrap_or(0);
-                let bandwidth = match st.last_net.get(dev) {
-                    Some(last) => round2(total(stats).saturating_sub(total(last)) as f64 / time_diff),
-                    None => 0.0,
-                };
-                stats["bandwidth"] = json!(bandwidth);
-            }
-            st.last_net = net.clone();
-            update_cpu_stats(&mut st);
-            update_system_memory(&mut st);
-            let result = json!({"time": unix_time(), "cpu_usage": usage, "memory": memory, "mem_units": units});
-            if st.queue.len() == REPORT_QUEUE_SIZE {
-                st.queue.pop_front();
-            }
-            st.queue.push_back(result.clone());
-            json!({
-                "moonraker_stats": result,
-                "cpu_temp": cpu_temp,
-                "network": net,
-                "system_cpu_usage": st.cpu_usage,
-                "system_memory": st.memory_usage,
-                "websocket_connections": app.client_count(),
-            })
+        let app_blocking = app.clone();
+        let Ok((now, proc_time, notification)) = tokio::task::spawn_blocking(move || {
+            let ps = &app_blocking.proc_stats;
+            let now = Instant::now();
+            let proc_time = process_time();
+            let time_diff = now.duration_since(last_update).as_secs_f64().max(f64::EPSILON);
+            let usage = round2((proc_time - last_proc) / time_diff * 100.0);
+            let (memory, units) = memory_usage();
+            let cpu_temp = ps.cpu_temperature();
+            let mut net = net_stats();
+            let notification = {
+                let mut st = ps.stats();
+                for (dev, stats) in net.iter_mut() {
+                    let total = |s: &Value| s["rx_bytes"].as_u64().unwrap_or(0) + s["tx_bytes"].as_u64().unwrap_or(0);
+                    let bandwidth = match st.last_net.get(dev) {
+                        Some(last) => round2(total(stats).saturating_sub(total(last)) as f64 / time_diff),
+                        None => 0.0,
+                    };
+                    stats["bandwidth"] = json!(bandwidth);
+                }
+                st.last_net = net.clone();
+                update_cpu_stats(&mut st);
+                update_system_memory(&mut st);
+                let result = json!({"time": unix_time(), "cpu_usage": usage, "memory": memory, "mem_units": units});
+                if st.queue.len() == REPORT_QUEUE_SIZE {
+                    st.queue.pop_front();
+                }
+                st.queue.push_back(result.clone());
+                json!({
+                    "moonraker_stats": result,
+                    "cpu_temp": cpu_temp,
+                    "network": net,
+                    "system_cpu_usage": st.cpu_usage,
+                    "system_memory": st.memory_usage,
+                    "websocket_connections": app_blocking.client_count(),
+                })
+            };
+            (now, proc_time, notification)
+        })
+        .await
+        else {
+            return;
         };
         app.notify("proc_stat_update", vec![notification]);
+        let ps = &app.proc_stats;
         if sequence.is_multiple_of(THROTTLE_CHECK_INTERVAL)
             && let Some(ts) = ps.throttled_state().await
         {

@@ -81,7 +81,11 @@ async fn metrics(
         app.auth.log_refusal(&access, "GET /metrics", &e);
         return error_response(e.status, &e.message);
     }
-    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], crate::metrics::render(&app)).into_response()
+    let rendered = match tokio::task::spawn_blocking(move || crate::metrics::render(&app)).await {
+        Ok(text) => text,
+        Err(e) => return error_response(500, &format!("metrics render failed: {e}")),
+    };
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], rendered).into_response()
 }
 
 /// Adds CORS headers for allowed origins and answers their preflight requests, as Moonraker's
