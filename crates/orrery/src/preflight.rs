@@ -55,14 +55,17 @@ pub fn run(paths: &Paths, toml: (&Path, bool)) -> Report {
 
 /// The config files parse, as orrery reads them when it starts.
 fn config(report: &mut Report, paths: &Paths, (toml, required): (&Path, bool)) -> Option<Config> {
-    let mut config = match Config::load(&paths.config_file) {
+    let mut config = match Config::load_optional(&paths.config_file) {
         Ok(c) => c,
         Err(e) => {
             report.fail(format!("The config doesn't parse: {e:#}"));
             return None;
         }
     };
-    let mut files = vec![paths.config_file.display().to_string()];
+    let mut files = Vec::new();
+    if config.read_moonraker_conf() {
+        files.push(paths.config_file.display().to_string());
+    }
     if required || toml.exists() {
         if let Err(e) = config.load_toml(toml) {
             report.fail(format!("orrery.toml doesn't parse: {e:#}"));
@@ -75,7 +78,11 @@ fn config(report: &mut Report, paths: &Paths, (toml, required): (&Path, bool)) -
         report.fail(format!("The config doesn't parse: {e:#}"));
         return None;
     }
-    report.pass(format!("The config parses: {}.", files.join(" and ")));
+    if files.is_empty() {
+        report.pass("No config files found; using defaults.".to_owned());
+    } else {
+        report.pass(format!("The config parses: {}.", files.join(" and ")));
+    }
     Some(config)
 }
 
@@ -133,5 +140,26 @@ mod tests {
         // --config names a file that must be there.
         let r = run(&p, (&dir.path().join("missing.toml"), true));
         assert!(!r.ok && r.lines[1].starts_with("orrery.toml doesn't parse: "), "{:?}", r.lines);
+    }
+
+    #[test]
+    fn runs_without_moonraker_conf() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("config/moonraker.conf"),
+            log_file: None,
+        };
+        let toml = dir.path().join("config/orrery.toml");
+
+        let r = run(&p, (&toml, false));
+        assert!(r.ok, "{:?}", r.lines);
+        assert_eq!(r.lines[1], "No config files found; using defaults.");
+
+        std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
+        std::fs::write(&toml, "[server]\nport = 7125\n").unwrap();
+        let r = run(&p, (&toml, false));
+        assert!(r.ok, "{:?}", r.lines);
+        assert!(r.lines[1].starts_with("The config parses: ") && r.lines[1].contains("orrery.toml"), "{:?}", r.lines);
     }
 }

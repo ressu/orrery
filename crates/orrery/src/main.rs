@@ -18,9 +18,8 @@ struct Cli {
     #[arg(short = 'd', long = "data", env = "ORRERY_DATA_PATH", value_name = "data folder", global = true)]
     data_path: Option<PathBuf>,
     /// orrery's config, which wins over moonraker.conf. The default is config/orrery.toml in the
-    /// data folder. It's optional, unless this option names it. moonraker.conf is
-    /// config/moonraker.conf in the data folder, unless [moonraker_compat] moonraker_conf names
-    /// another.
+    /// data folder. It's optional, unless this option names it. moonraker.conf is in the same
+    /// folder, unless [moonraker_compat] moonraker_conf names another.
     #[arg(short = 'c', long = "config", env = "ORRERY_CONFIG", value_name = "orrery.toml", global = true)]
     orrery_config: Option<PathBuf>,
     /// The log file. The default is logs/orrery.log in the data folder.
@@ -164,7 +163,7 @@ enum KeyAction {
 fn resolve_paths(cli: &Cli) -> Result<Paths> {
     let data = expand_home(cli.data_path.as_deref().unwrap_or(Path::new("~/printer_data")))?;
     let (toml, _) = orrery_config_path(cli, &data)?;
-    let config_file = orrery::config::moonraker_conf_path(&data, &toml, &expand_home(Path::new("~"))?)?;
+    let config_file = orrery::config::moonraker_conf_path(&toml, &expand_home(Path::new("~"))?)?;
     let log_file = match &cli.log_file {
         _ if cli.no_log_file => None,
         Some(path) => Some(expand_home(path)?),
@@ -337,7 +336,7 @@ async fn run(
     {
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let mut config = Config::load(&paths.config_file)?;
+    let mut config = Config::load_optional(&paths.config_file)?;
     let (toml_path, required) = toml;
     if required || toml_path.exists() {
         config.load_toml(&toml_path)?;
@@ -564,7 +563,7 @@ fn key_command(socket: &Path, action: &KeyAction) -> ExitCode {
                 .map(|k| {
                     let name = k["name"].as_str().unwrap_or_default();
                     let note = if name == "moonraker" {
-                        "Moonraker's API key; [moonraker_compat] legacy_api_key = false turns it off"
+                        "Moonraker's API key; [moonraker_compat] legacy_key_role = false turns it off"
                     } else {
                         ""
                     };

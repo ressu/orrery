@@ -47,6 +47,18 @@ impl Config {
         Ok(config)
     }
 
+    /// Reads `moonraker.conf` if it exists; a missing file gives an empty config.
+    pub fn load_optional(path: &Path) -> Result<Self> {
+        let mut config = Config::default();
+        let mut visited = BTreeSet::new();
+        match path.canonicalize() {
+            Ok(_) => config.parse_file(path, &mut visited)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("can't open {}", path.display())),
+        }
+        Ok(config)
+    }
+
     /// Reads `orrery.toml` over the `moonraker.conf` already loaded.
     pub fn load_toml(&mut self, path: &Path) -> Result<()> {
         let text = std::fs::read_to_string(path).with_context(|| format!("can't read {}", path.display()))?;
@@ -551,11 +563,12 @@ const MOONRAKER_OPTIONS: &[(&str, &[(&str, Moonraker)])] = &[
 ];
 
 /// Where `moonraker.conf` is: `[moonraker_compat] moonraker_conf` in `orrery.toml`, or else
-/// `config/moonraker.conf` in the data folder. A relative path is relative to `orrery.toml`'s
+/// `moonraker.conf` in `orrery.toml`'s folder. A relative path is relative to `orrery.toml`'s
 /// folder, and `~` is `home`, the printer's user's home. An `orrery.toml` that doesn't parse
 /// gives the usual path: reading it later says what's wrong.
-pub fn moonraker_conf_path(data: &Path, toml_path: &Path, home: &Path) -> Result<PathBuf> {
-    let usual = data.join("config/moonraker.conf");
+pub fn moonraker_conf_path(toml_path: &Path, home: &Path) -> Result<PathBuf> {
+    let folder = toml_path.parent().unwrap_or(Path::new("/"));
+    let usual = folder.join("moonraker.conf");
     let Ok(text) = std::fs::read_to_string(toml_path) else { return Ok(usual) };
     let Ok(table) = toml::from_str::<toml::Table>(&text) else { return Ok(usual) };
     let Some(value) = table.get("moonraker_compat").and_then(|t| t.get("moonraker_conf")) else { return Ok(usual) };
@@ -565,7 +578,7 @@ pub fn moonraker_conf_path(data: &Path, toml_path: &Path, home: &Path) -> Result
     let path = Path::new(path);
     Ok(match path.strip_prefix("~") {
         Ok(rest) => home.join(rest),
-        Err(_) => toml_path.parent().unwrap_or(Path::new("/")).join(path),
+        Err(_) => folder.join(path),
     })
 }
 
@@ -579,12 +592,14 @@ mod tests {
         let data = dir.path().join("printer_data");
         let toml = data.join("config/orrery.toml");
         let home = Path::new("/home/printer");
-        // No orrery.toml, or one without the option: the usual place.
-        assert_eq!(moonraker_conf_path(&data, &toml, home).unwrap(), data.join("config/moonraker.conf"));
+        // No orrery.toml, or one without the option: moonraker.conf next to orrery.toml.
+        assert_eq!(moonraker_conf_path(&toml, home).unwrap(), data.join("config/moonraker.conf"));
+        let custom_toml = dir.path().join("custom/my-orrery.toml");
+        assert_eq!(moonraker_conf_path(&custom_toml, home).unwrap(), dir.path().join("custom/moonraker.conf"));
         std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
         let with = |text: &str| {
             std::fs::write(&toml, text).unwrap();
-            moonraker_conf_path(&data, &toml, home)
+            moonraker_conf_path(&toml, home)
         };
         assert_eq!(with("[server]\nport = 7125\n").unwrap(), data.join("config/moonraker.conf"));
         // Relative to orrery.toml's folder, ~ is the printer's user's home, and absolute is as written.

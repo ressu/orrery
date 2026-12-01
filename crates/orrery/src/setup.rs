@@ -1003,7 +1003,7 @@ fn config_paths(account: &Account, args: &[String]) -> Result<(PathBuf, PathBuf,
         Some(path) => (path, true),
         None => (data.join("config/orrery.toml"), false),
     };
-    let config_file = crate::config::moonraker_conf_path(&data, &toml, &account.home)?;
+    let config_file = crate::config::moonraker_conf_path(&toml, &account.home)?;
     Ok((config_file, toml, named))
 }
 
@@ -1035,7 +1035,7 @@ fn report_config(report: &mut Report, account: &Account, args: &[String], check:
 /// The config the service will read, as orrery reads it: `moonraker.conf`, then `orrery.toml`.
 fn load_config(account: &Account, args: &[String]) -> Result<crate::config::Config> {
     let (config_file, toml, required) = config_paths(account, args)?;
-    let mut config = crate::config::Config::load(&config_file).with_context(|| {
+    let mut config = crate::config::Config::load_optional(&config_file).with_context(|| {
         format!("setup reads the service's config, as orrery does, and can't read {}", config_file.display())
     })?;
     if required || toml.exists() {
@@ -1702,7 +1702,10 @@ mod tests {
         host.polkit = "pkaction version 122\n";
         assert!(run(&check, root.path(), &mut host).unwrap().lines[0].contains("printer"));
         // A config that can't be read stops setup before it changes anything.
-        let e = run(&options(), root.path(), &mut host).unwrap_err();
+        let bad = tempfile::tempdir().unwrap();
+        let bad_opts = options_in(bad.path(), "");
+        std::fs::write(bad.path().join("printer_data/config/moonraker.conf"), "[broken\n").unwrap();
+        let e = run(&bad_opts, root.path(), &mut host).unwrap_err();
         assert!(format!("{e:#}").contains("setup reads the service's config"), "{e:#}");
         assert!(host.ran.is_empty(), "nothing changes: {:?}", host.ran);
     }

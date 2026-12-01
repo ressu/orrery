@@ -123,7 +123,9 @@ pub fn register_endpoints(app: &Arc<App>) {
 async fn api_key(app: Arc<App>, req: Request) -> ApiResult {
     let name = crate::keys::MOONRAKER_KEY;
     if !app.keys.exists(name) {
-        return Err(ApiError::bad_request("orrery has no Moonraker API key: [moonraker_compat] legacy_api_key is off"));
+        return Err(ApiError::bad_request(
+            "orrery has no Moonraker API key: [moonraker_compat] legacy_key_role is off",
+        ));
     }
     if req.kind == RequestType::Post {
         return rotate(&app, &req, name);
@@ -192,7 +194,7 @@ async fn key_create(app: Arc<App>, req: Request) -> ApiResult {
     }
     if name == crate::keys::MOONRAKER_KEY {
         return Err(ApiError::bad_request(
-            "The name moonraker is for Moonraker's API key, which [moonraker_compat] legacy_api_key sets",
+            "The name moonraker is for Moonraker's API key, which [moonraker_compat] legacy_key_role sets",
         ));
     }
     let _guard = app.keys.lock_mutations();
@@ -685,7 +687,7 @@ mod tests {
             ("orrery.access.key.create", json!({"name": "moonraker", "role": "admin"}), "Moonraker's API key"),
             ("orrery.access.key.create", json!({"name": "a b", "role": "admin"}), "letters, digits"),
             ("orrery.access.key.create", json!({"name": "x", "role": "agent"}), "isn't a role"),
-            ("orrery.access.key.delete", json!({"name": "moonraker"}), "legacy_api_key"),
+            ("orrery.access.key.delete", json!({"name": "moonraker"}), "legacy_key_role"),
             ("orrery.access.key.set_role", json!({"name": "nobody", "role": "admin"}), "No key named nobody"),
         ] {
             let reply = call(&app, admin, method, params.clone()).await;

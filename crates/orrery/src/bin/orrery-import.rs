@@ -46,13 +46,10 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let data = orrery::expand_home(cli.data_path.as_deref().unwrap_or(Path::new("~/printer_data")))?;
-    let config_file = orrery::config::moonraker_conf_path(
-        &data,
-        &data.join("config/orrery.toml"),
-        &orrery::expand_home(Path::new("~"))?,
-    )?;
+    let config_file =
+        orrery::config::moonraker_conf_path(&data.join("config/orrery.toml"), &orrery::expand_home(Path::new("~"))?)?;
     let source = orrery::expand_home(&cli.source)?;
-    let config = if config_file.exists() { Config::load(&config_file)? } else { Config::default() };
+    let config = Config::load_optional(&config_file)?;
     let paths = Paths { data, config_file, log_file: None };
     let store = Database::open(&config, &paths).map_err(|e| {
         if format!("{e:#}").contains("already open") {

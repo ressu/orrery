@@ -5,7 +5,7 @@
 //!   `operator = ["homeassistant"]`. Each key's name is the one listed.
 //! - Each `[agent.<name>]`, with the agent's rights. Its name is `agent.<name>`.
 //! - `moonraker`: Moonraker's one API key, which Fluidd shows, with the role
-//!   `[moonraker_compat] legacy_api_key` gives it ([`crate::compat`]).
+//!   `[moonraker_compat] legacy_key_role` gives it ([`crate::compat`]).
 //!
 //! orrery makes each key's secret on startup, and keeps the secrets in a redb table of their
 //! own, which `server.database.*` can't reach. A secret whose key is gone from the config is
@@ -169,7 +169,7 @@ impl Keys {
                  remove the agent, there"
             ))),
             Some(s) if s.name == MOONRAKER_KEY => Err(ApiError::bad_request(
-                "moonraker is Moonraker's API key, which [moonraker_compat] legacy_api_key sets: set its role there, \
+                "moonraker is Moonraker's API key, which [moonraker_compat] legacy_key_role sets: set its role there, \
                  or false to turn it off",
             )),
             Some(s) => Ok(s.role),
@@ -262,7 +262,7 @@ fn specs(config: &Config, agents: &Agents, compat: &MoonrakerCompat) -> Result<V
             if name == MOONRAKER_KEY {
                 bail!(
                     "[authorization.keys] {role_name}: the name moonraker is for Moonraker's API key, which \
-                     [moonraker_compat] legacy_api_key sets"
+                     [moonraker_compat] legacy_key_role sets"
                 );
             }
             if let Some(other) = specs.iter().find(|s: &&Spec| s.name == name) {
@@ -355,7 +355,7 @@ mod tests {
 
         // Secrets survive a restart; a key removed from the config is deleted. orrery.toml can
         // turn the moonraker key off as well as moonraker.conf can.
-        let toml = "[moonraker_compat]\nlegacy_api_key = false\n[authorization.keys]\noperator = \"homeassistant\"\n";
+        let toml = "[moonraker_compat]\nlegacy_key_role = false\n[authorization.keys]\noperator = \"homeassistant\"\n";
         let (config, db) = setup("", toml, dir.path());
         let (agents, _) = Agents::new(&config, None).unwrap();
         let keys = Keys::new(&config, &agents, &MoonrakerCompat::new(&config).unwrap(), &db).unwrap();

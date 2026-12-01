@@ -5,7 +5,7 @@
 //!
 //! ```toml
 //! [moonraker_compat]
-//! legacy_api_key = "admin"  # Moonraker's one API key and its role; false: no such key
+//! legacy_key_role = "admin" # Moonraker's one API key and its role; false: no such key
 //! user_source_fix = true    # Moonraker's replies call local users' source "moonraker"
 //! service_alias = true      # `orrery setup` makes moonraker.service a name for orrery.service
 //! remote_methods = true     # Moonraker's remote methods for Klipper's macros, as actions
@@ -70,13 +70,13 @@ impl MoonrakerCompat {
     pub fn new(config: &Config) -> Result<Self> {
         if config.toml_has("authorization", "enable_api_key") {
             bail!(
-                "orrery.toml's [authorization] enable_api_key is now [moonraker_compat] legacy_api_key, which takes \
-                 the key's role, such as legacy_api_key = \"admin\", or false for no key"
+                "orrery.toml's [authorization] enable_api_key is now [moonraker_compat] legacy_key_role, which takes \
+                 the key's role, such as legacy_key_role = \"admin\", or false for no key"
             );
         }
         let table = config.section_json("moonraker_compat");
         let enabled = match table.as_ref().and_then(|t| t.get("enabled")) {
-            None => config.read_moonraker_conf() || table.is_some(),
+            None => true,
             Some(Value::Bool(on)) => *on,
             Some(other) => bail!("[moonraker_compat] enabled: {other} isn't true or false"),
         };
@@ -91,19 +91,19 @@ impl MoonrakerCompat {
                 moonraker_version: ReportedVersion::Orrery,
             });
         }
-        let api_key = match table.as_ref().and_then(|t| t.get("legacy_api_key")) {
+        let api_key = match table.as_ref().and_then(|t| t.get("legacy_key_role")) {
             // Moonraker's own option, from moonraker.conf: on unless it's turned off.
             None => config.section("authorization").get_bool("enable_api_key", true)?.then_some(Role::Admin),
             Some(Value::Bool(false)) => None,
             Some(Value::String(role)) => Some(Role::parse(role).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "[moonraker_compat] legacy_api_key: {role:?} isn't a role. Use viewer, operator, or admin, or false for \
-                     no key"
+                    "[moonraker_compat] legacy_key_role: {role:?} isn't a role. Use viewer, operator, or admin, or \
+                     false for no key"
                 )
             })?),
             Some(other) => bail!(
-                "[moonraker_compat] legacy_api_key: {other} isn't a role. Use a role such as \"admin\", or false for no \
-                 key"
+                "[moonraker_compat] legacy_key_role: {other} isn't a role. Use a role such as \"admin\", or false for \
+                 no key"
             ),
         };
         let flag = |key: &str| match table.as_ref().and_then(|t| t.get(key)) {
@@ -196,17 +196,21 @@ mod tests {
         assert_eq!((c.enabled, c.api_key, c.source_name(LOCAL_SOURCE)), (true, Some(Role::Admin), "moonraker"));
         let c = compat(Some("[authorization]\nenable_api_key: False\n"), "").unwrap();
         assert_eq!((c.enabled, c.api_key), (true, None));
-        // Without a moonraker.conf, only the section turns it on.
-        assert!(!compat(None, "").unwrap().enabled);
+        // Without a moonraker.conf, compatibility is still on by default unless disabled.
+        assert!(compat(None, "").unwrap().enabled);
         assert!(compat(None, "[moonraker_compat]\n").unwrap().enabled);
+        assert!(!compat(None, "[moonraker_compat]\nenabled = false\n").unwrap().enabled);
     }
 
     #[test]
     fn features_turn_off_one_by_one() {
-        let c = compat(Some(""), "[moonraker_compat]\nlegacy_api_key = false\n").unwrap();
+        let c = compat(Some(""), "[moonraker_compat]\nlegacy_key_role = false\n").unwrap();
         assert_eq!((c.api_key, c.source_name(LOCAL_SOURCE)), (None, "moonraker"));
+        // Old name legacy_api_key has no fallback or alias.
+        let c = compat(Some(""), "[moonraker_compat]\nlegacy_api_key = false\n").unwrap();
+        assert_eq!(c.api_key, Some(Role::Admin));
         let c =
-            compat(Some(""), "[moonraker_compat]\nlegacy_api_key = \"operator\"\nuser_source_fix = false\n").unwrap();
+            compat(Some(""), "[moonraker_compat]\nlegacy_key_role = \"operator\"\nuser_source_fix = false\n").unwrap();
         assert_eq!((c.api_key, c.source_name(LOCAL_SOURCE)), (Some(Role::Operator), "local"));
         assert_eq!(c.parse_source("moonraker"), "moonraker");
         let c = compat(Some(""), "[moonraker_compat]\nenabled = false\n").unwrap();
@@ -237,8 +241,8 @@ mod tests {
             own
         );
         for bad in [
-            "[moonraker_compat]\nlegacy_api_key = \"owner\"\n",
-            "[moonraker_compat]\nlegacy_api_key = true\n",
+            "[moonraker_compat]\nlegacy_key_role = \"owner\"\n",
+            "[moonraker_compat]\nlegacy_key_role = true\n",
             "[moonraker_compat]\nuser_source_fix = \"moonraker\"\n",
             "[moonraker_compat]\nservice_alias = \"yes\"\n",
             "[moonraker_compat]\nmoonraker_version = \"\"\n",
