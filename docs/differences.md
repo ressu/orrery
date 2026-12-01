@@ -338,3 +338,22 @@ Moonraker, see [Orrery compared with Moonraker](comparison.md). The words are de
 - **Why:** docs/design/2026-11-22-update-manager.md, "Differences from Moonraker".
 - **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/tests/update.rs`,
   check the refusals while printing.
+
+### avahi: mDNS discovery runs through Avahi over D-Bus, with no SSDP
+
+- **Area:** discovery
+- **Moonraker:** with `[zeroconf]`, runs its own mDNS responder (`_moonraker._tcp.local.`),
+  polls network interfaces every 10 seconds for address changes, and with `enable_ssdp: True`
+  answers UPnP/SSDP searches and serves `/server/zeroconf/ssdp`.
+- **Orrery:** configured with `[avahi]` in `orrery.toml` (with legacy `[zeroconf]` in
+  `moonraker.conf` mapped to `[avahi]`), publishes `_moonraker._tcp` through the host's
+  `avahi-daemon` over D-Bus as `Orrery @ <host>`, with `uuid` and `version` in the TXT record, and
+  lists `zeroconf` in `server.info` `components`. `https_port` and `route_prefix` are omitted
+  because Orrery does not serve HTTPS natively or implement `route_prefix` (both belong in a
+  reverse proxy). There is no UPnP/SSDP support and no `/server/zeroconf/ssdp` endpoint;
+  `[zeroconf] enable_ssdp = true` adds a warning in `server.info`.
+- **Why:** standard printer OS images ship `avahi-daemon`, so delegating mDNS over D-Bus avoids
+  polling interfaces, binding port 5353, and duplicating an mDNS stack. Modern Klipper clients
+  use mDNS rather than SSDP (`docs/design/2026-11-30-zeroconf.md`).
+- **Cases:** none against Moonraker. Orrery's own tests, in `crates/orrery/src/avahi.rs`, check
+  config parsing and the Avahi D-Bus protocol.

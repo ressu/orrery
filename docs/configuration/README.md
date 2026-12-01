@@ -23,6 +23,7 @@ sudo systemctl restart orrery
 | [Access and logins](access.md) | Roles, trusted networks, API keys, users, proxies, and Moonraker compatibility |
 | [Actions](actions.md) | Named steps that buttons, macros, and clients run |
 | [Agents](agents.md) | Programs that add features to Orrery, and how Orrery starts them |
+| [Avahi discovery](avahi.md) | Announcing Orrery on the local network with `avahi-daemon` |
 | [Buttons](buttons.md) | Buttons on the printer computer's GPIO lines |
 | [Metrics](metrics.md) | Orrery's and the printer's numbers for Prometheus |
 | [OctoPrint's API](octoprint.md) | Uploading and printing from PrusaSlicer and other slicers |
@@ -84,6 +85,24 @@ Orrery doesn't use Moonraker's other options, such as `ssl_port`, but it keeps t
 | `max_upload_size` | `1024` | The largest upload, in MiB |
 | `use_xheaders` | `true` | Whether Orrery reads a proxy's `X-Real-Ip` and `X-Forwarded-For`; see [Proxies](access.md#proxies) |
 | `config_edits` | `true` | Orrery's own, only in `orrery.toml`. `false` stops Orrery from editing `orrery.toml`, such as for `orrery key create`; see [API keys](access.md#api-keys) |
+
+Orrery does not serve HTTPS natively and does not implement `route_prefix`. Put a reverse proxy
+in front of Orrery for TLS or to serve multiple instances under path prefixes; for example, with
+Caddy:
+
+```caddyfile
+printer.local {
+    handle_path /printer1/* {
+        reverse_proxy 127.0.0.1:7125
+    }
+    handle_path /printer2/* {
+        reverse_proxy 127.0.0.1:7126
+    }
+}
+```
+
+`handle_path` strips the prefix before forwarding both HTTP requests and WebSocket upgrades, so
+each Orrery instance stays at `/`.
 
 ### `[file_manager]`
 
@@ -149,6 +168,16 @@ These have pages of their own: [Access and logins](access.md), [Buttons](buttons
 [OctoPrint's API](octoprint.md), [Spoolman](spoolman.md), and
 [The update manager](update-manager.md).
 
+### Translating `moonraker.conf` sections
+
+When Orrery reads a legacy `moonraker.conf`, these sections and options map to `orrery.toml`:
+
+| `moonraker.conf` | `orrery.toml` | Notes |
+|---|---|---|
+| `[zeroconf]` | `[avahi]` | Enables Avahi mDNS discovery; `[avahi] enabled = false` overrides it |
+| `[zeroconf] mdns_hostname` | `[avahi] mdns_hostname` | |
+| `[zeroconf] enable_ssdp` | — | Not supported; `true` logs a warning in `server.info` |
+
 ## Orrery's own sections
 
 These work only in `orrery.toml`:
@@ -156,6 +185,7 @@ These work only in `orrery.toml`:
 | Section | Page |
 |---|---|
 | `[authorization.networks]`, `[authorization.keys]`, `[authorization.users]`, `[authorization.proxy_login]` | [Access and logins](access.md) |
+| `[avahi]` | [Avahi discovery](avahi.md) |
 | `[moonraker_compat]` | [Moonraker compatibility](access.md#moonraker-compatibility) |
 | `[agent.<name>]` | [Agents](agents.md) |
 | `[action.<name>]` | [Actions](actions.md) |

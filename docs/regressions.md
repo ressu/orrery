@@ -146,15 +146,14 @@ works but less well than it should is a [known issue](known-issues.md). For an o
   the scope.
 - **Cases:** none.
 
-### no-zeroconf: Orrery doesn't announce itself on the local network
+### docs-config-split: configuration docs mix `orrery.toml` and `moonraker.conf`
 
-- **Area:** API
-- **Moonraker:** with a `[zeroconf]` section, announces itself over mDNS as `_moonraker._tcp`,
-  under `mdns_hostname` (the host name by default), so apps on the network can find the printer
-  without its address. With `enable_ssdp: True` it also answers UPnP/SSDP searches, and serves
-  the device description at `/server/zeroconf/ssdp`.
-- **Orrery:** has no zeroconf, and ignores the section. Clients must be given the printer's
-  address or name.
-- **Why:** not built yet. Users who don't run their own DNS want it (user, 2026-11-28), so it's
-  planned, with a design note first.
+- **Area:** documentation
+- **Moonraker:** has one configuration file, `moonraker.conf`, documented in one place.
+- **Orrery:** `orrery.toml` is the configuration, and `moonraker.conf` is an auxiliary source of
+  legacy configuration imported for compatibility. Current configuration docs mix the two,
+  presenting `moonraker.conf` sections alongside `orrery.toml` instead of documenting
+  `orrery.toml` cleanly with a separate compatibility mapping.
+- **Why:** needs a dedicated documentation pass across `docs/configuration/` after the current
+  work lands.
 - **Cases:** none.
