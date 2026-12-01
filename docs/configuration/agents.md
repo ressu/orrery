@@ -1,18 +1,14 @@
 # Agents
 
-An agent is a program that adds features to Orrery. It connects to Orrery's unix socket,
-`~/printer_data/comms/moonraker.sock`, and offers methods that clients can call. Orrery's
-Spoolman support and its update manager are agents.
+An agent is a program that adds features to Orrery. It connects to Orrery's unix socket (`~/printer_data/comms/moonraker.sock`) and registers methods that clients can call. Orrery's buttons, Spoolman support, and update manager are built-in agents.
 
-Each agent has a table in `orrery.toml`, `[agent.<name>]`. `<name>` may use letters, digits,
-`_`, and `-`. A configured agent connects over the unix socket, or from anywhere with its API key.
+Each agent has an `[agent.<name>]` table in `orrery.toml`. `<name>` may use letters, digits, `_`, and `-`. A configured agent connects over the unix socket, or from anywhere using its API key.
 
-To write an agent, see [the plugin interface](../design/2026-11-15-plugin-interface.md). For an
-agent in Rust, use the `orrery-agent` crate.
+To write an agent, see [the plugin interface](../design/2026-11-15-plugin-interface.md). For an agent in Rust, use the `orrery-agent` crate.
 
 ## Starting an agent
 
-Orrery can start the agent, systemd can, or you can.
+Orrery can start the agent, systemd can start it, or you can start it yourself.
 
 ### Orrery starts it
 
@@ -23,17 +19,14 @@ Name the program in `command`:
 command = ["python3", "/home/pi/hello_agent.py"]
 ```
 
-`command` is the program, or a list of the program and its arguments. Orrery runs it in the
-data folder, `~/printer_data`, and sets two environment variables:
+`command` is a program path or a list of the program and its arguments. Orrery runs it in `~/printer_data` and sets two environment variables:
 
-- `ORRERY_SOCKET`: the path of the unix socket.
+- `ORRERY_SOCKET`: path to the unix socket.
 - `ORRERY_AGENT`: the agent's name.
 
-The agent's output goes to Orrery's log. If the agent exits, Orrery starts it again, after a
-wait that grows from 1 second to a minute. When Orrery stops, so does the agent.
+The agent's output goes to Orrery's log. If the agent exits, Orrery restarts it after a backoff that grows from 1 second to 1 minute. When Orrery stops, it stops the agent.
 
-The agent must connect from that process, or from one it started, such as the program a
-wrapper script runs.
+The agent must connect from that process or from a child process it started.
 
 ### systemd starts it
 
@@ -45,52 +38,64 @@ systemd_unit = "orrery-spoolman.service"
 systemd_scope = "user"
 ```
 
-`systemd_scope` is `system`, the default, or `user`, for a unit of Orrery's user in
-`~/.config/systemd/user`. A user unit has to run while nobody is logged in, which needs lingering. `sudo orrery setup`
-turns it on for Orrery's user.
+`systemd_scope` is `system` (default) or `user` (for a unit in `~/.config/systemd/user`). User units need lingering enabled so they run when nobody is logged in; `sudo orrery setup` enables lingering for Orrery's user.
 
-With a unit:
+With `systemd_unit`:
 
 - Orrery starts the unit if it isn't running, and leaves it running when Orrery stops.
-- The unit's own `Restart=` setting starts the agent again if it exits.
+- The unit's own `Restart=` setting restarts the agent if it exits.
 - Only a process in that unit can connect as the agent.
-- Fluidd's service list shows the unit, with its restart button, so you can restart the agent
-  alone. A user unit is listed as `user/<unit>`, such as `user/orrery-spoolman`.
+- Fluidd's service list shows the unit with a restart button. User units appear as `user/<unit>`, such as `user/orrery-spoolman`.
 
-An agent has `command` or `systemd_unit`, not both.
+An agent can set `command` or `systemd_unit`, not both.
 
 ### You start it
 
-Leave out `command` and `systemd_unit`. For a built-in agent, such as Spoolman, set
-`command = false`. Then start the agent after Orrery, as the same user:
+Leave out both `command` and `systemd_unit`. For a built-in agent, set `command = false`, then start the agent after Orrery as the same user:
 
-```
+```bash
 orrery-spoolman ~/printer_data/comms/moonraker.sock
 ```
 
-Without the path, Orrery's agents use `$ORRERY_SOCKET`, then
-`~/printer_data/comms/moonraker.sock`. They connect again by themselves when Orrery restarts.
+Without a socket argument, Orrery's agents check `$ORRERY_SOCKET` and then `~/printer_data/comms/moonraker.sock`. They reconnect automatically when Orrery restarts.
 
-## Options
+## `[agent.<name>]` options
 
 | Option | Default | What it does |
 |---|---|---|
-| `command` | none | The program Orrery starts, a list of the program and its arguments, or `false` |
-| `systemd_unit` | none | The systemd unit that runs the agent |
-| `systemd_scope` | `system` | `system` or `user`: where `systemd_unit` is |
-| `user` | none | A Unix user name or id. Only that user's processes can connect as the agent |
-| `role` | `agent` | What the agent may do itself: `agent`, `operator`, or `admin`. `agent` is `viewer`, plus the agent's own methods |
-| `call_role` | `operator` | The role a client needs to call the agent's methods |
-| `call_roles` | none | A role for each method that needs another one, such as `status = "viewer"` |
-| `component` | none | A name that `server.info` lists among Moonraker's components |
-| `history_fields` | none | Fields the agent adds to each job in the print history |
-| `maps` | none | Moonraker's method and notification names that the agent answers to |
+| `command` | none | Program Orrery starts, a list of program and arguments, or `false` |
+| `systemd_unit` | none | Systemd unit that runs the agent |
+| `systemd_scope` | `system` | `system` or `user`: where `systemd_unit` lives |
+| `user` | none | Unix user name or ID. Only that user's processes can connect as the agent |
+| `role` | `agent` | What the agent may do itself: `agent`, `operator`, or `admin`. `agent` is `viewer` plus the agent's own methods |
+| `call_role` | `operator` | Role a client needs to call the agent's methods |
+| `call_roles` | none | Per-method role overrides, such as `status = "viewer"` |
+| `component` | none | Name that `server.info` lists among Moonraker's components |
+| `history_fields` | none | Fields the agent adds to each job in print history |
+| `maps` | none | Moonraker method and notification names that the agent answers to |
+
+## Agent actions
+
+Define actions that call an agent's methods under `[agent.<name>.action.<action_name>]`:
+
+```toml
+[agent.power.action.printer_toggle]
+method = "post_device"
+params = { device = "printer", action = "toggle" }
+```
+
+| Option | Default | What it does |
+|---|---|---|
+| `method` | none | Agent method name to call, such as `post_device` |
+| `params` | none | Arguments passed to `method` |
+| `gcode` | none | G-code to run instead of `method` |
+| `role` | `operator` | Role a caller needs to run the action: `viewer`, `operator`, or `admin` |
+
+An action sets `method` or `gcode`, not both. Call it by `<name>.<action_name>` (for example, `power.printer_toggle`). See [Actions](actions.md) for details.
 
 ## Answering under Moonraker's names
 
-Clients call an agent's methods as `agent.<name>.<method>`. Fluidd and Mainsail don't know these
-names, so `maps` lets an agent answer under Moonraker's. This example gives a Spoolman agent
-Fluidd's Spoolman methods and notifications:
+Clients call an agent's methods as `agent.<name>.<method>`. Because frontends like Fluidd and Mainsail expect Moonraker names, `maps` lets an agent answer under Moonraker's names:
 
 ```toml
 [agent.spoolman]
@@ -103,21 +108,18 @@ history_fields = ["spool_ids"]
 "notify_spoolman_status_changed" = "agent.spoolman.spoolman_status_changed"
 ```
 
-- A method name maps to the agent's own methods. `"server.spoolman" = "agent.spoolman"` makes
-  `server.spoolman.get_spool_id` call `agent.spoolman.get_spool_id`.
-- A name that starts with `notify_` maps to one of the agent's events. Orrery sends the event to
-  clients as that Moonraker notification.
-- Names that start with `agent.` or `orrery.` can't be mapped.
+- A method prefix maps to the agent's methods: `"server.spoolman" = "agent.spoolman"` routes `server.spoolman.get_spool_id` to `agent.spoolman.get_spool_id`.
+- A name starting with `notify_` maps to one of the agent's events, which Orrery forwards to clients as that Moonraker notification.
+- Names starting with `agent.` or `orrery.` can't be mapped.
 
 ## Built-in agents
 
-Orrery sets up two agents by itself, when their sections are in the config:
+Orrery sets up three built-in agents automatically when their sections are configured:
 
-| Agent | Turned on by | Page |
-|---|---|---|
-| `spoolman` | `[spoolman]` with a `server` | [Spoolman](spoolman.md) |
-| `update_manager` | `[update_manager]`, or any `[update_manager <name>]` | [The update manager](update-manager.md) |
+| Agent | Program | Turned on by | Page |
+|---|---|---|---|
+| `gpio` | `orrery-gpio` | Any `[button.<name>]` section | [Buttons](buttons.md) |
+| `spoolman` | `orrery-spoolman` | `[spoolman]` with a `server` | [Spoolman](spoolman.md) |
+| `update_manager` | `orrery-updater` | `[update_manager]` or any `[update_manager.<name>]` | [The update manager](update-manager.md) |
 
-Orrery starts them from the folder its own program is in, such as `~/orrery`. An
-`[agent.spoolman]` or `[agent.update_manager]` table changes their setup one option at a time.
-Options you leave out keep the built-in setup.
+Orrery starts built-in agents from its own program folder, such as `~/orrery`. Add `[agent.gpio]`, `[agent.spoolman]`, or `[agent.update_manager]` to override individual options while keeping the rest of the built-in setup.

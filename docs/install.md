@@ -7,7 +7,7 @@ going back to Moonraker. For the short version, see the [README](../README.md#in
 
 Run this on the printer, as the user Moonraker runs as:
 
-```
+```bash
 curl -fsSL https://github.com/ressu/orrery/releases/latest/download/install.sh | sh -s -- --import --migrate
 ```
 
@@ -25,7 +25,8 @@ Without `--import` and `--migrate`, the installer asks about each one. Its other
 
 | Option | What it does |
 |---|---|
-| `--no-import`, `--no-migrate` | Skip the import, or the switch to Orrery, without asking |
+| `--no-import` | Skip importing Moonraker's data without asking |
+| `--no-migrate` | Skip switching from Moonraker to Orrery without asking |
 | `--no-alias-moonraker` | Keep Moonraker's service file, as when you try Orrery next to Moonraker |
 | `--version <vX.Y.Z>` | Install that release, not the latest |
 | `-d <folder>` | The printer's data folder, if it isn't `~/printer_data` |
@@ -33,13 +34,9 @@ Without `--import` and `--migrate`, the installer asks about each one. Its other
 
 ### `moonraker.service` becomes Orrery
 
-Some services start Moonraker, or wait for it, such as aldis. So that they get Orrery instead,
-setup makes `moonraker.service` another name for Orrery's service. To do that, it moves
-Moonraker's own service file aside, to `/etc/systemd/system/moonraker.service.orrery-saved`.
+Some services start Moonraker, or wait for it, such as aldis. So that they get Orrery instead, setup makes `moonraker.service` another name for Orrery's service. To do that, it moves Moonraker's own service file aside, to `/etc/systemd/system/moonraker.service.orrery-saved`.
 
-To keep Moonraker's service file, add `--no-alias-moonraker`. Later runs of setup keep that
-choice. You can also set it in `orrery.toml`; see
-[Moonraker compatibility](configuration/access.md#moonraker-compatibility).
+To keep Moonraker's service file, add `--no-alias-moonraker`. Later runs of setup keep that choice. You can also set `service_alias` in `orrery.toml`; see [Moonraker compatibility](configuration/moonraker-compat.md).
 
 ## Installing by hand
 
@@ -54,10 +51,9 @@ one archive for each kind of CPU:
 
 To see which one the printer needs, run `uname -m`. It prints `aarch64`, `armv7l`, or `x86_64`.
 
-1. Download the archive and the release's checksums into `~/orrery`, check the archive, and
-   unpack it:
+1. Download the archive and the release's checksums into `~/orrery`, check the archive, and unpack it:
 
-   ```
+   ```bash
    mkdir -p ~/orrery && cd ~/orrery
    curl -LO https://github.com/ressu/orrery/releases/latest/download/orrery-<cpu>.tar.gz
    curl -LO https://github.com/ressu/orrery/releases/latest/download/SHA256SUMS
@@ -66,11 +62,10 @@ To see which one the printer needs, run `uname -m`. It prints `aarch64`, `armv7l
    ```
 
    `<cpu>` is `aarch64`, `armv7`, or `x86_64`. `sha256sum` prints `OK` for the archive.
-2. To bring Moonraker's data along, follow
-   [Importing Moonraker's data](#importing-moonrakers-data) now.
+2. To bring Moonraker's data along, follow [Importing Moonraker's data](#importing-moonrakers-data) now.
 3. Set up Orrery's service, and switch from Moonraker to Orrery:
 
-   ```
+   ```bash
    sudo ~/orrery/orrery setup --migrate
    ```
 
@@ -84,7 +79,7 @@ Moonraker's service file only with `--migrate` or `--force`.
 To set up Orrery's service but leave Moonraker as it is, run setup without `--migrate`, and
 keep Moonraker's service file:
 
-```
+```bash
 sudo ~/orrery/orrery setup --no-alias-moonraker
 ```
 
@@ -109,13 +104,13 @@ moves the data into `moonraker-sql.db`. The installer's
 1. Stop Moonraker and Orrery.
 2. See what the import would change:
 
-   ```
+   ```bash
    ~/orrery/orrery-import --dry-run ~/printer_data/database/moonraker-sql.db
    ```
 
 3. Import, then start Orrery:
 
-   ```
+   ```bash
    ~/orrery/orrery-import ~/printer_data/database/moonraker-sql.db
    ```
 
@@ -145,7 +140,7 @@ This needs the update manager, which most printers that ran Moonraker have set u
 
 You can also update from a shell instead:
 
-```
+```bash
 ~/orrery/orrery self-update
 ```
 
@@ -161,16 +156,15 @@ fails, the old version stays, and the update says why.
 
 ### Rolling back
 
-The update keeps the programs it replaced in `~/orrery/.previous/`. To go back to them, use
-Rollback in Fluidd or Mainsail, or run:
+The update keeps the programs it replaced in `~/orrery/.previous/`. To go back to them, use Rollback in Fluidd or Mainsail, or run:
 
-```
+```bash
 ~/orrery/orrery rollback
 ```
 
 If the new version doesn't run at all, run the old one's rollback instead:
 
-```
+```bash
 ~/orrery/.previous/orrery rollback
 ```
 
@@ -184,15 +178,7 @@ It's off unless you turn it on, because it removes every program's files there, 
 Some tools keep results in the logs folder, such as older versions of Shake&Tune, in
 `ShakeTune_results`. Move what you want to keep before you turn the cleanup on.
 
-To turn it on, set this in `orrery.toml` and run setup again:
-
-```toml
-[setup]
-log_cleanup = true
-```
-
-Or run `sudo ~/orrery/orrery setup --log-cleanup`. `--no-log-cleanup` turns it off again, and
-later runs of setup keep the choice. A flag wins over `orrery.toml`.
+To turn it on, set [`[setup] log_cleanup = true`](configuration/README.md#setup) in `orrery.toml` and run setup again, or run `sudo ~/orrery/orrery setup --log-cleanup`. `--no-log-cleanup` turns it off again, and later runs of setup keep the choice. A flag wins over `orrery.toml`.
 
 Once a day, the user's `systemd-tmpfiles-clean.timer` then removes the files that nothing has
 written, read, or renamed for 14 days. The setting is in
@@ -206,37 +192,31 @@ Lingering keeps the user's own services and timers running while nobody is logge
 programs may need it too, such as an agent with `systemd_scope = "user"`, so setup never turns
 it off. If nothing needs it any more, turn it off with:
 
-```
+```bash
 sudo loginctl disable-linger <user>
 ```
 
 `<user>` is the printer's user. The user's services then stop when the user logs out.
 
-The timer applies every file in `~/.config/user-tmpfiles.d`, and does nothing without one. To
-turn it off, run as the printer's user:
+The timer applies every file in `~/.config/user-tmpfiles.d`, and does nothing without one. To turn it off, run as the printer's user:
 
-```
+```bash
 systemctl --user disable --now systemd-tmpfiles-clean.timer
 ```
 
 ## Going back to Moonraker
 
-```
+```bash
 sudo ~/orrery/orrery setup --remove
 ```
 
-This removes Orrery's service and its log cleanup's file, and puts Moonraker's service file
-back if setup moved it. It prints the command that starts Moonraker again. Orrery's programs
-and database stay in `~/orrery` and `~/printer_data/database`, so you can switch back later.
-Lingering and the user's cleanup timer stay on; see
-[Lingering and the timer](#lingering-and-the-timer).
+This removes Orrery's service and its log cleanup's file, and puts Moonraker's service file back if setup moved it. It prints the command that starts Moonraker again. Orrery's programs and database stay in `~/orrery` and `~/printer_data/database`, so you can switch back later. Lingering and the user's cleanup timer stay on; see [Lingering and the timer](#lingering-and-the-timer).
 
 ## Running setup again
 
-Run setup again after you move Orrery, or to give Orrery permissions it didn't have before,
-such as installing Debian packages for the update manager:
+Run setup again after you move Orrery, or to give Orrery permissions it didn't have before, such as installing Debian packages for the update manager:
 
-```
+```bash
 sudo <path to orrery> setup
 ```
 

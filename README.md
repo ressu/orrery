@@ -26,7 +26,7 @@ Some things work differently from Moonraker, and some aren't there yet. See
 
 Run this on the printer, as the user Moonraker runs as:
 
-```
+```bash
 curl -fsSL https://github.com/ressu/orrery/releases/latest/download/install.sh | sh -s -- --import --migrate
 ```
 
@@ -50,13 +50,13 @@ import it by hand:
 1. Stop Moonraker and Orrery.
 2. See what the import would change:
 
-   ```
+   ```bash
    ~/orrery/orrery-import --dry-run ~/printer_data/database/moonraker-sql.db
    ```
 
 3. Import, then start Orrery:
 
-   ```
+   ```bash
    ~/orrery/orrery-import ~/printer_data/database/moonraker-sql.db
    ```
 
@@ -71,13 +71,13 @@ first.
 Orrery tries to make sure a new version works before it takes over. If an update goes wrong,
 use Rollback in Fluidd or Mainsail, or run:
 
-```
+```bash
 ~/orrery/orrery rollback
 ```
 
 You can also update from a shell instead:
 
-```
+```bash
 ~/orrery/orrery self-update
 ```
 
@@ -85,7 +85,7 @@ For the details, see [Updating Orrery](docs/install.md#updating-orrery).
 
 ## Going back to Moonraker
 
-```
+```bash
 sudo ~/orrery/orrery setup --remove
 ```
 
@@ -94,20 +94,25 @@ Moonraker again.
 
 ## Configuration
 
-Orrery reads `moonraker.conf` and uses the settings it understands, so a printer that ran
-Moonraker works without changes. Orrery's own settings, and any new ones you add, go in
-`orrery.toml`, next to `moonraker.conf`. See [Configuring Orrery](docs/configuration/README.md).
+Orrery's settings live in `orrery.toml` inside `~/printer_data/config`. See [Configuring Orrery](docs/configuration/README.md).
+
+If `moonraker.conf` is present, Orrery reads the settings it understands for backwards compatibility, and `orrery.toml` wins when both set an option. See [Moonraker compatibility](docs/configuration/moonraker-compat.md).
 
 ## More documentation
 
 | Page | What it covers |
 |---|---|
 | [Installing Orrery](docs/install.md) | The installer, installing by hand, importing, updating, and removing |
-| [Configuring Orrery](docs/configuration/README.md) | `orrery.toml`, and the settings Orrery reads from `moonraker.conf` |
+| [Configuring Orrery](docs/configuration/README.md) | `orrery.toml` sections and options |
+| [Moonraker compatibility](docs/configuration/moonraker-compat.md) | `[moonraker_compat]` and `moonraker.conf` translation |
+| [Command-line reference](docs/cli.md) | `orrery` flags, `key`, `user`, `setup`, `self-update`, `rollback`, and `orrery-import` |
+| [Operations](docs/operations.md) | Reverse proxy setup, Prometheus and Grafana, slicers, and frontend usage |
 | [Orrery compared with Moonraker](docs/comparison.md) | What you lose, gain, and should look out for when you switch |
+| [Capabilities](docs/capabilities.md) | Supported Moonraker endpoints and Orrery extensions |
 | [Regressions](docs/regressions.md) | What Moonraker does that Orrery doesn't, or does worse |
 | [Differences](docs/differences.md) | What Orrery does another way on purpose |
 | [Known issues](docs/known-issues.md) | Where Orrery works, but less well than it should |
+| [Frontend issues](docs/frontend-issues.md) | Fluidd and Mainsail quirks when connected to Orrery |
 | [Changelog](CHANGELOG.md) | What changes in each release |
 | [Developing Orrery](docs/development.md) | Building, testing, and making a release |
 

@@ -145,15 +145,3 @@ works but less well than it should is a [known issue](known-issues.md). For an o
 - **Why:** the update manager design note (docs/design/2026-11-22-update-manager.md) decides
   the scope.
 - **Cases:** none.
-
-### docs-config-split: configuration docs mix `orrery.toml` and `moonraker.conf`
-
-- **Area:** documentation
-- **Moonraker:** has one configuration file, `moonraker.conf`, documented in one place.
-- **Orrery:** `orrery.toml` is the configuration, and `moonraker.conf` is an auxiliary source of
-  legacy configuration imported for compatibility. Current configuration docs mix the two,
-  presenting `moonraker.conf` sections alongside `orrery.toml` instead of documenting
-  `orrery.toml` cleanly with a separate compatibility mapping.
-- **Why:** needs a dedicated documentation pass across `docs/configuration/` after the current
-  work lands.
-- **Cases:** none.

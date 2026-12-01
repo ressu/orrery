@@ -35,6 +35,14 @@ the import, in [install.md](install.md#importing-moonrakers-data).
 A feature Orrery adds, which Moonraker doesn't have, is none of these: it's described in the
 configuration docs. Planned work is on the backlog, whatever kind it is.
 
+## Configuration documentation boundary
+
+Keep `orrery.toml` and `moonraker.conf` strictly separated in user documentation:
+
+- `docs/configuration/` (except `moonraker-compat.md`) documents `orrery.toml` only as Orrery's service configuration. Don't describe options as "shared" or "working in either file".
+- [moonraker-compat.md](configuration/moonraker-compat.md) is the single place for `[moonraker_compat]` and all `moonraker.conf` compatibility or translation entries, linking back to the `orrery.toml` pages.
+- Operational guides (reverse proxy, Prometheus/Grafana, slicer and frontend usage) belong in [operations.md](operations.md), and CLI command references belong in [cli.md](cli.md).
+
 ## Layout
 
 | Path | Contents |
