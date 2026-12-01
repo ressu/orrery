@@ -52,9 +52,9 @@ async fn an_agents_key_lets_it_claim_its_name_with_the_agent_role() {
     assert_error(&ws.call("printer.print.pause", json!(null)).await, 403, None);
 }
 
-/// `[moonraker_compat]` can drop the legacy API key and the user source fix.
+/// `[moonraker_compat]` can drop the legacy API key and `override_user_source`.
 #[tokio::test]
-async fn moonraker_compat_can_drop_the_legacy_api_key_and_the_user_source_fix() {
+async fn moonraker_compat_can_drop_the_legacy_api_key_and_override_user_source() {
     for transport in [Transport::Ws, Transport::Http] {
         let orrery = Orrery::new()
             .orrery_toml("[moonraker_compat]\nlegacy_key_role = false\noverride_user_source = false\n")

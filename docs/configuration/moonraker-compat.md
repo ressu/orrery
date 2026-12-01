@@ -50,11 +50,11 @@ Unsupported options stay in `server.config` for clients that inspect them.
 | `moonraker.conf` | `orrery.toml` target | Supported options | Unsupported options (kept in `server.config`) |
 |---|---|---|---|
 | `[server]` | `[server]` | `host`, `port`, `klippy_uds_address`, `max_upload_size`, `use_xheaders` | `ssl_port`, `ssl_certificate_path`, `ssl_key_path`, `route_prefix`, `enable_debug_logging`, `max_websocket_connections` |
-| `[file_manager]` | `[file_manager]` | `enable_config_write_access`, `queue_gcode_uploads`, `file_system_observer`, `enable_observer_warnings` | `enable_object_processing`, `default_metadata_parser_timeout`, `enable_inotify_warnings`, `config_path`, `log_path` |
+| `[file_manager]` | `[file_manager]` | `enable_config_write_access`, `queue_gcode_uploads`, `file_system_observer`, `enable_observer_warnings` | `enable_object_processing`, `default_metadata_parser_timeout`, `enable_inotify_warnings`, `check_klipper_config_path`, `config_path`, `log_path` |
 | `[job_queue]` | `[job_queue]` | `load_on_startup`, `automatic_transition`, `job_transition_delay`, `job_transition_gcode` | None |
 | `[machine]` | `[machine]` | `provider`, `shutdown_action` | `sudo_password`, `force_validation`, `validate_service`, `validate_config` |
 | `[data_store]` | `[data_store]` | `temperature_store_size`, `gcode_store_size` | None |
-| `[database]` | `[database]` | `database_path` | None |
+| `[database]` | `[database]` | `database_path` | `enable_database_debug` |
 | `[webcam <name>]` | `[webcam.<name>]` | All webcam options (`stream_url`, `snapshot_url`, `service`, `enabled`, `location`, `icon`, `aspect_ratio`, `target_fps`, `target_fps_idle`, `flip_horizontal`, `flip_vertical`, `rotation`); merges with database webcams | None |
 | `[authorization]` | `[authorization]` | `force_logins`, `login_timeout`, `max_login_attempts`, `trusted_proxies`, `cors_domains` | `default_source` (use `override_user_source` in `[moonraker_compat]` instead) |
 | `[authorization] trusted_clients` | `[authorization.networks]` | Maps listed networks to `admin` if `[authorization.networks]` isn't set, and acts as `trusted_proxies` if `trusted_proxies` isn't set | — |
