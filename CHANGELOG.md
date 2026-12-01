@@ -8,6 +8,10 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Added
 
+- Orrery announces `_moonraker._tcp` over mDNS through the host's `avahi-daemon` over D-Bus when
+  `[avahi]` is configured in `orrery.toml` (or imported from `[zeroconf]` in `moonraker.conf`).
+  See [Avahi discovery](docs/configuration/avahi.md).
+
 - `orrery key create <name> --role <role>` adds an API key to `orrery.toml` and prints its
   secret, `orrery key role <name> <role>` moves a key to another role, and
   `orrery key delete <name>` removes it. Each works at once, without a restart, and keeps the

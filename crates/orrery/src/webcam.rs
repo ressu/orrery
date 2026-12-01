@@ -258,7 +258,7 @@ impl Webcams {
 
 /// Moonraker's instance id, in `<data>/.moonraker.uuid`. orrery reads the same file, so config
 /// webcams keep the uids Moonraker gave them.
-fn instance_uuid(paths: &Paths) -> Result<uuid::Uuid> {
+pub(crate) fn instance_uuid(paths: &Paths) -> Result<uuid::Uuid> {
     let path = paths.data.join(".moonraker.uuid");
     if let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(id) = uuid::Uuid::parse_str(text.trim())

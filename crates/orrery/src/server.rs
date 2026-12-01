@@ -152,6 +152,8 @@ pub struct App {
     pub compat: crate::compat::MoonrakerCompat,
     /// `[octoprint_compat]`, when the config has it.
     pub octoprint: Option<crate::octoprint::OctoPrint>,
+    /// `[avahi]` (or `[zeroconf]` in `moonraker.conf`), when enabled.
+    pub avahi: Option<crate::avahi::Avahi>,
     pub extensions: crate::extensions::Extensions,
     pub agents: crate::agents::Agents,
     pub actions: crate::actions::Actions,
@@ -279,6 +281,11 @@ impl App {
             tracing::warn!("{w}");
         }
         warnings.extend(octoprint_warnings);
+        let (avahi, avahi_warnings) = crate::avahi::Avahi::new(&config, &paths)?;
+        for w in &avahi_warnings {
+            tracing::warn!("{w}");
+        }
+        warnings.extend(avahi_warnings);
         let keys = crate::keys::Keys::new(&config, &agents, &compat, &database)?;
         keys.log_settings();
         let config_edits = crate::config_edit::ConfigEdits::new(&config)?;
@@ -313,6 +320,7 @@ impl App {
             users,
             compat,
             octoprint,
+            avahi,
             extensions: crate::extensions::Extensions::default(),
             agents,
             actions,
@@ -363,6 +371,7 @@ impl App {
         crate::proc_stats::start(self);
         crate::webcam::start(self);
         crate::metrics::start(self);
+        crate::avahi::start(self);
     }
 
     pub fn add_warning(&self, message: impl Into<String>) {
@@ -801,6 +810,7 @@ async fn server_info(app: Arc<App>, req: Request) -> ApiResult {
             .iter()
             .copied()
             .chain(app.octoprint.as_ref().map(|_| "octoprint_compat"))
+            .chain(app.avahi.as_ref().map(|_| "zeroconf"))
             .chain(app.agents.components())
             .collect::<Vec<_>>(),
         "failed_components": [],

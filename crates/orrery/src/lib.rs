@@ -9,6 +9,7 @@ pub mod agent_process;
 mod agents;
 mod api;
 mod auth;
+pub mod avahi;
 mod buttons;
 mod capabilities;
 mod compat;

@@ -9,7 +9,7 @@ use clap::Parser;
 
 use orrery::config::Config;
 use orrery::server::{App, Paths};
-use orrery::{agent_process, expand_home, history, job_queue, logfile, unix_socket, web};
+use orrery::{agent_process, avahi, expand_home, history, job_queue, logfile, unix_socket, web};
 
 #[derive(Parser)]
 #[command(version = orrery_build::LONG_VERSION, about = "Experimental Moonraker-compatible API server for Klipper")]
@@ -366,6 +366,7 @@ async fn run(
     let restart = Arc::new(AtomicBool::new(false));
     axum::serve(listener, service).with_graceful_shutdown(shutdown_signal(app.clone(), restart.clone())).await?;
     agents.stop().await;
+    avahi::on_exit(&app).await;
     job_queue::on_exit(&app).await;
     history::on_exit(&app).await;
     Ok(restart.load(Ordering::Relaxed))
