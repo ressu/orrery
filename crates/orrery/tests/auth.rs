@@ -57,7 +57,7 @@ async fn an_agents_key_lets_it_claim_its_name_with_the_agent_role() {
 async fn moonraker_compat_can_drop_the_legacy_api_key_and_the_user_source_fix() {
     for transport in [Transport::Ws, Transport::Http] {
         let orrery = Orrery::new()
-            .orrery_toml("[moonraker_compat]\nlegacy_key_role = false\nuser_source_fix = false\n")
+            .orrery_toml("[moonraker_compat]\nlegacy_key_role = false\noverride_user_source = false\n")
             .start()
             .await;
         let client = orrery.client(transport).await;

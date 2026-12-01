@@ -25,7 +25,7 @@ use crate::server::App;
 pub const RUN_ACTION: &str = "run_action";
 
 /// Moonraker's remote methods, as `[moonraker_compat]` registers them: the action each one runs,
-/// and whether it runs as `admin` from Klipper with `klipper_shutdown`.
+/// and whether it runs as `admin` from Klipper with `power_operations_as_admin`.
 const MOONRAKER_REMOTE_METHODS: &[(&str, &str, bool)] = &[
     ("shutdown_machine", "shutdown", true),
     ("reboot_machine", "reboot", true),
@@ -317,7 +317,7 @@ pub fn register_endpoints(app: &Arc<App>) {
 /// actions exist, unless `[moonraker_compat]` turns them off.
 pub fn remote_methods(app: &App) -> Vec<&'static str> {
     let mut out = vec![RUN_ACTION];
-    if app.compat.remote_methods {
+    if app.compat.register_remote_methods {
         out.extend(
             MOONRAKER_REMOTE_METHODS.iter().filter(|(_, action, _)| app.actions.get(action).is_some()).map(|m| m.0),
         );
@@ -332,7 +332,7 @@ pub fn is_remote_method(app: &App, method: &str) -> bool {
 
 /// Runs a call from a Klipper macro, as `operator`: Klipper's connection can't tell who sent
 /// the gcode. Moonraker's `shutdown_machine` and `reboot_machine` run as `admin` with
-/// `[moonraker_compat] klipper_shutdown`, since Moonraker lets any macro call them.
+/// `[moonraker_compat] power_operations_as_admin`, since Moonraker lets any macro call them.
 pub async fn from_klipper(app: Arc<App>, method: String, params: Value) {
     let mut args = match params {
         Value::Object(m) => m,
@@ -350,9 +350,9 @@ pub async fn from_klipper(app: Arc<App>, method: String, params: Value) {
         }
     } else {
         let Some((_, action, admin)) = MOONRAKER_REMOTE_METHODS.iter().find(|m| m.0 == method) else { return };
-        if *admin && app.compat.klipper_shutdown {
+        if *admin && app.compat.power_operations_as_admin {
             access.role = Some(Role::Admin);
-            access.source = format!("Klipper's {method}, [moonraker_compat] klipper_shutdown");
+            access.source = format!("Klipper's {method}, [moonraker_compat] power_operations_as_admin");
         }
         // Moonraker calls its Python function with the arguments as they are, and `None` is
         // what an argument left out gets: `spool_id=None` clears the active spool, as the

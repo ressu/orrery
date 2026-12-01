@@ -76,7 +76,7 @@ async fn without_config_edits_api_keys_list_only_the_methods_that_leave_orrery_t
 
 /// Mobileraker reads cameras from Moonraker's webcam API only from v0.8.0-80, and can't parse
 /// orrery-v0.2.0 (mobileraker/common/lib/data/repository/webcam_info_repository.dart). With
-/// `[moonraker_compat] moonraker_version` unset, a client that identifies as
+/// `[moonraker_compat] override_version` unset, a client that identifies as
 /// Mobileraker-<os>, as Mobileraker does before it asks for server.info, is told
 /// v0.9.0-0-orrery-<version>, and the others Orrery's own version.
 #[tokio::test]
@@ -103,12 +103,12 @@ async fn mobileraker_is_told_a_moonraker_version_so_it_uses_the_webcam_api() {
     assert_includes(&other.call_ok("server.info", None).await, json!({"moonraker_version": "$regex:^orrery-v"}));
 }
 
-/// A `[moonraker_compat] moonraker_version` that's set is what every client is told, as
+/// A `[moonraker_compat] override_version` that's set is what every client is told, as
 /// written.
 #[tokio::test]
 async fn a_moonraker_version_that_is_set_goes_to_every_client() {
     let orrery =
-        Orrery::new().orrery_toml("[moonraker_compat]\nmoonraker_version = \"v0.11.0-0-gabcdef0\"\n").start().await;
+        Orrery::new().orrery_toml("[moonraker_compat]\noverride_version = \"v0.11.0-0-gabcdef0\"\n").start().await;
     let info = orrery.ws().await.call_ok("server.info", None).await;
     assert_includes(&info, json!({"moonraker_version": "v0.11.0-0-gabcdef0"}));
 }

@@ -17,7 +17,7 @@
 //! `--disable-moonraker` and `--start` switch over from Moonraker, and `--migrate` does both.
 //! With Moonraker compatibility, `moonraker.service` becomes a name for `orrery.service`.
 //! `--alias-moonraker` and `--no-alias-moonraker` choose, then `[moonraker_compat]
-//! service_alias`, then the last choice, recorded in the unit. Moonraker's own unit file is
+//! install_service_alias`, then the last choice, recorded in the unit. Moonraker's own unit file is
 //! moved aside only with `--force` or `--migrate`.
 //! Every system path is joined to a root folder, and every command goes through [`Host`], so
 //! the tests run in a temporary folder.
@@ -273,8 +273,9 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
             None
         }
     });
-    let from_toml = config.toml_has("moonraker_compat", "service_alias").then_some(compat.service_alias);
-    let want_alias = options.alias.or(from_toml).or(recorded).unwrap_or(compat.service_alias);
+    let from_toml =
+        config.toml_has("moonraker_compat", "install_service_alias").then_some(compat.install_service_alias);
+    let want_alias = options.alias.or(from_toml).or(recorded).unwrap_or(compat.install_service_alias);
     // Off by a flag, now or before: the unit records it. orrery.toml records its own.
     let declined = !want_alias && from_toml.is_none() && options.alias.or(recorded) == Some(false);
     // The command that repeats this run's choice, for the messages.
@@ -1322,7 +1323,7 @@ mod tests {
     }
 
     /// orrery.toml for a printer that keeps Moonraker's unit.
-    const NO_ALIAS: &str = "[moonraker_compat]\nservice_alias = false\n";
+    const NO_ALIAS: &str = "[moonraker_compat]\ninstall_service_alias = false\n";
 
     /// Options whose service reads a moonraker.conf in `root`, and `toml` as orrery.toml.
     fn options_in(root: &Path, toml: &str) -> Options {
@@ -1543,7 +1544,7 @@ mod tests {
         assert_eq!(std::fs::read_link(&moonraker).unwrap(), Path::new(SERVICE));
         assert!(std::fs::read_to_string(root.path().join(SAVED_PATH)).unwrap().contains("again"));
 
-        // service_alias = false: while orrery runs, the name stays until setup may restart it.
+        // install_service_alias = false: while orrery runs, the name stays until setup may restart it.
         std::fs::write(root.path().join("printer_data/config/orrery.toml"), NO_ALIAS).unwrap();
         host.ran.clear();
         let report = run(&base, root.path(), &mut host).unwrap();

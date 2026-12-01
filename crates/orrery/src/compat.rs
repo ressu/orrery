@@ -5,12 +5,12 @@
 //!
 //! ```toml
 //! [moonraker_compat]
-//! legacy_key_role = "admin" # Moonraker's one API key and its role; false: no such key
-//! user_source_fix = true    # Moonraker's replies call local users' source "moonraker"
-//! service_alias = true      # `orrery setup` makes moonraker.service a name for orrery.service
-//! remote_methods = true     # Moonraker's remote methods for Klipper's macros, as actions
-//! klipper_shutdown = true   # shutdown_machine and reboot_machine run as admin from Klipper
-//! moonraker_version = "v0.9.0"  # every client's moonraker_version; unset: Mobileraker's only
+//! legacy_key_role = "admin"        # Moonraker's one API key and its role; false: no such key
+//! override_user_source = true      # Moonraker's replies call local users' source "moonraker"
+//! install_service_alias = true     # `orrery setup` makes moonraker.service a name for orrery.service
+//! register_remote_methods = true   # Moonraker's remote methods for Klipper's macros, as actions
+//! power_operations_as_admin = true # shutdown_machine and reboot_machine run as admin from Klipper
+//! override_version = "v0.9.0"      # every client's moonraker_version; unset: Mobileraker's only
 //! ```
 //!
 //! OctoPrint's compatibility will get a section of its own.
@@ -52,18 +52,18 @@ pub struct MoonrakerCompat {
     /// The role of Moonraker's one API key, the key named `moonraker`. `None`: no such key.
     pub api_key: Option<Role>,
     /// Moonraker's replies call local users' source `moonraker`, which Fluidd needs.
-    pub user_source_fix: bool,
+    pub override_user_source: bool,
     /// `orrery setup` makes `moonraker.service` a name for `orrery.service`, so units that start
     /// or wait for Moonraker get orrery.
-    pub service_alias: bool,
+    pub install_service_alias: bool,
     /// Moonraker's remote methods, such as `shutdown_machine`, registered with Klipper, each
     /// running an action (docs/design/2026-11-23-buttons-and-actions.md).
-    pub remote_methods: bool,
+    pub register_remote_methods: bool,
     /// `shutdown_machine` and `reboot_machine` from Klipper run as `admin`, as in Moonraker,
-    /// where any macro may call them.
-    pub klipper_shutdown: bool,
+    /// where any macro may call them, while Klipper's connection keeps the `operator` role.
+    pub power_operations_as_admin: bool,
     /// The `moonraker_version` that `server.info` reports.
-    pub moonraker_version: ReportedVersion,
+    pub override_version: ReportedVersion,
 }
 
 impl MoonrakerCompat {
@@ -76,7 +76,7 @@ impl MoonrakerCompat {
         }
         let table = config.section_json("moonraker_compat");
         let enabled = match table.as_ref().and_then(|t| t.get("enabled")) {
-            None => true,
+            None => config.read_moonraker_conf() || table.is_some(),
             Some(Value::Bool(on)) => *on,
             Some(other) => bail!("[moonraker_compat] enabled: {other} isn't true or false"),
         };
@@ -84,11 +84,11 @@ impl MoonrakerCompat {
             return Ok(Self {
                 enabled,
                 api_key: None,
-                user_source_fix: false,
-                service_alias: false,
-                remote_methods: false,
-                klipper_shutdown: false,
-                moonraker_version: ReportedVersion::Orrery,
+                override_user_source: false,
+                install_service_alias: false,
+                register_remote_methods: false,
+                power_operations_as_admin: false,
+                override_version: ReportedVersion::Orrery,
             });
         }
         let api_key = match table.as_ref().and_then(|t| t.get("legacy_key_role")) {
@@ -111,23 +111,23 @@ impl MoonrakerCompat {
             Some(Value::Bool(on)) => Ok(*on),
             Some(other) => Err(anyhow::anyhow!("[moonraker_compat] {key}: {other} isn't true or false")),
         };
-        let moonraker_version = match table.as_ref().and_then(|t| t.get("moonraker_version")) {
+        let override_version = match table.as_ref().and_then(|t| t.get("override_version")) {
             None | Some(Value::Bool(true)) => ReportedVersion::Mobileraker,
             Some(Value::Bool(false)) => ReportedVersion::Orrery,
             Some(Value::String(v)) if !v.trim().is_empty() => ReportedVersion::Always(v.clone()),
             Some(other) => bail!(
-                "[moonraker_compat] moonraker_version: {other} isn't a version. Use one such as \"v0.9.0-0-orrery\", \
+                "[moonraker_compat] override_version: {other} isn't a version. Use one such as \"v0.9.0-0-orrery\", \
                  or false for Orrery's own"
             ),
         };
         Ok(Self {
-            moonraker_version,
+            override_version,
             enabled,
             api_key,
-            user_source_fix: flag("user_source_fix")?,
-            service_alias: flag("service_alias")?,
-            remote_methods: flag("remote_methods")?,
-            klipper_shutdown: flag("klipper_shutdown")?,
+            override_user_source: flag("override_user_source")?,
+            install_service_alias: flag("install_service_alias")?,
+            register_remote_methods: flag("register_remote_methods")?,
+            power_operations_as_admin: flag("power_operations_as_admin")?,
         })
     }
 
@@ -135,7 +135,7 @@ impl MoonrakerCompat {
     /// `server.connection.identify`.
     pub fn moonraker_version(&self, client: Option<&str>) -> String {
         let own = || format!("orrery-{}", orrery_build::VERSION);
-        match &self.moonraker_version {
+        match &self.override_version {
             ReportedVersion::Always(v) => v.clone(),
             ReportedVersion::Mobileraker if client.is_some_and(is_mobileraker) => {
                 format!("{MOBILERAKER_VERSION}-{}", orrery_build::VERSION)
@@ -146,7 +146,7 @@ impl MoonrakerCompat {
 
     /// The name of a user's source in Moonraker's replies.
     pub fn source_name<'a>(&self, source: &'a str) -> &'a str {
-        if source == LOCAL_SOURCE && self.user_source_fix { MOONRAKER_SOURCE } else { source }
+        if source == LOCAL_SOURCE && self.override_user_source { MOONRAKER_SOURCE } else { source }
     }
 
     /// The source a client names in `access.login`, as orrery calls it.
@@ -156,7 +156,7 @@ impl MoonrakerCompat {
 
     pub fn log_settings(&self) {
         if !self.enabled {
-            tracing::info!(target: "orrery::auth", "Moonraker compatibility: off ([moonraker_compat] enabled = false)");
+            tracing::info!(target: "orrery::auth", "Moonraker compatibility: off");
             return;
         }
         let key = match self.api_key {
@@ -196,9 +196,11 @@ mod tests {
         assert_eq!((c.enabled, c.api_key, c.source_name(LOCAL_SOURCE)), (true, Some(Role::Admin), "moonraker"));
         let c = compat(Some("[authorization]\nenable_api_key: False\n"), "").unwrap();
         assert_eq!((c.enabled, c.api_key), (true, None));
-        // Without a moonraker.conf, compatibility is still on by default unless disabled.
-        assert!(compat(None, "").unwrap().enabled);
+        assert!(!compat(Some(""), "[moonraker_compat]\nenabled = false\n").unwrap().enabled);
+        // Without moonraker.conf or [moonraker_compat], compatibility is off by default.
+        assert!(!compat(None, "").unwrap().enabled);
         assert!(compat(None, "[moonraker_compat]\n").unwrap().enabled);
+        assert!(compat(None, "[moonraker_compat]\nenabled = true\n").unwrap().enabled);
         assert!(!compat(None, "[moonraker_compat]\nenabled = false\n").unwrap().enabled);
     }
 
@@ -209,15 +211,27 @@ mod tests {
         // Old name legacy_api_key has no fallback or alias.
         let c = compat(Some(""), "[moonraker_compat]\nlegacy_api_key = false\n").unwrap();
         assert_eq!(c.api_key, Some(Role::Admin));
-        let c =
-            compat(Some(""), "[moonraker_compat]\nlegacy_key_role = \"operator\"\nuser_source_fix = false\n").unwrap();
+        let c = compat(Some(""), "[moonraker_compat]\nlegacy_key_role = \"operator\"\noverride_user_source = false\n")
+            .unwrap();
         assert_eq!((c.api_key, c.source_name(LOCAL_SOURCE)), (Some(Role::Operator), "local"));
         assert_eq!(c.parse_source("moonraker"), "moonraker");
         let c = compat(Some(""), "[moonraker_compat]\nenabled = false\n").unwrap();
         assert_eq!((c.enabled, c.api_key, c.source_name(LOCAL_SOURCE)), (false, None, "local"));
-        assert!(!c.service_alias);
-        assert!(compat(Some(""), "").unwrap().service_alias);
-        assert!(!compat(Some(""), "[moonraker_compat]\nservice_alias = false\n").unwrap().service_alias);
+        assert!(!c.install_service_alias);
+        assert!(compat(Some(""), "").unwrap().install_service_alias);
+        assert!(
+            !compat(Some(""), "[moonraker_compat]\ninstall_service_alias = false\n").unwrap().install_service_alias
+        );
+        assert!(compat(Some(""), "").unwrap().register_remote_methods);
+        assert!(
+            !compat(Some(""), "[moonraker_compat]\nregister_remote_methods = false\n").unwrap().register_remote_methods
+        );
+        assert!(compat(Some(""), "").unwrap().power_operations_as_admin);
+        assert!(
+            !compat(Some(""), "[moonraker_compat]\npower_operations_as_admin = false\n")
+                .unwrap()
+                .power_operations_as_admin
+        );
         assert_eq!(compat(Some(""), "").unwrap().source_name(LOCAL_SOURCE), "moonraker");
         // Mobileraker gets a Moonraker version, unless one is set for everyone, or none.
         let own = format!("orrery-{}", orrery_build::VERSION);
@@ -227,12 +241,12 @@ mod tests {
             format!("v0.9.0-0-orrery-{}", orrery_build::VERSION)
         );
         assert_eq!((c.moonraker_version(Some("Fluidd")), c.moonraker_version(None)), (own.clone(), own.clone()));
-        let c = compat(Some(""), "[moonraker_compat]\nmoonraker_version = \"v0.11.0-0-g1\"\n").unwrap();
+        let c = compat(Some(""), "[moonraker_compat]\noverride_version = \"v0.11.0-0-g1\"\n").unwrap();
         assert_eq!(
             (c.moonraker_version(Some("Fluidd")), c.moonraker_version(None)),
             ("v0.11.0-0-g1".into(), "v0.11.0-0-g1".into())
         );
-        let c = compat(Some(""), "[moonraker_compat]\nmoonraker_version = false\n").unwrap();
+        let c = compat(Some(""), "[moonraker_compat]\noverride_version = false\n").unwrap();
         assert_eq!(c.moonraker_version(Some("Mobileraker-ios")), own);
         assert_eq!(
             compat(Some(""), "[moonraker_compat]\nenabled = false\n")
@@ -243,10 +257,12 @@ mod tests {
         for bad in [
             "[moonraker_compat]\nlegacy_key_role = \"owner\"\n",
             "[moonraker_compat]\nlegacy_key_role = true\n",
-            "[moonraker_compat]\nuser_source_fix = \"moonraker\"\n",
-            "[moonraker_compat]\nservice_alias = \"yes\"\n",
-            "[moonraker_compat]\nmoonraker_version = \"\"\n",
-            "[moonraker_compat]\nmoonraker_version = 9\n",
+            "[moonraker_compat]\noverride_user_source = \"moonraker\"\n",
+            "[moonraker_compat]\ninstall_service_alias = \"yes\"\n",
+            "[moonraker_compat]\nregister_remote_methods = \"yes\"\n",
+            "[moonraker_compat]\npower_operations_as_admin = \"yes\"\n",
+            "[moonraker_compat]\noverride_version = \"\"\n",
+            "[moonraker_compat]\noverride_version = 9\n",
             "[authorization]\nenable_api_key = false\n",
         ] {
             assert!(compat(Some(""), bad).is_err(), "{bad}");
