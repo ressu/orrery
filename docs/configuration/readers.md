@@ -3,10 +3,6 @@
 Klipper prints G-code. A reader lets Orrery print another file format by extracting the G-code,
 metadata, and thumbnails into a cache while keeping the uploaded file under its original name.
 
-For how Fluidd and Mainsail display `.gcode.3mf`, `.bgcode`, and `.ufp` files, see [Using
-`.gcode.3mf`, `.bgcode`, and `.ufp` in Fluidd and
-Mainsail](../operations.md#using-gcode3mf-bgcode-and-ufp-in-fluidd-and-mainsail).
-
 ## Built-in readers
 
 | Reader | Format | Default |

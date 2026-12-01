@@ -76,7 +76,7 @@ Moonraker's webcam API, which Mobileraker uses only from Moonraker v0.8.0-80:
 - `notify_webcams_changed`.
 
 Mobileraker doesn't check capabilities yet, so Orrery still tells it it's Moonraker v0.9.0
-([`moonraker_version`](configuration/access.md)).
+([`override_version`](configuration/moonraker-compat.md#moonraker_compat)).
 
 ## orrery_api_keys
 

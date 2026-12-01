@@ -109,7 +109,7 @@ compatibility](docs/configuration/moonraker-compat.md).
 | [Configuring Orrery](docs/configuration/README.md) | `orrery.toml` sections and options |
 | [Moonraker compatibility](docs/configuration/moonraker-compat.md) | `[moonraker_compat]` and `moonraker.conf` translation |
 | [Command-line reference](docs/cli.md) | `orrery` flags, `key`, `user`, `setup`, `self-update`, `rollback`, and `orrery-import` |
-| [Operations](docs/operations.md) | Reverse proxy setup, Prometheus and Grafana, slicers, and frontend usage |
+| [Operations](docs/operations.md) | Reverse proxy setup, Prometheus and Grafana, and slicers |
 | [Orrery compared with Moonraker](docs/comparison.md) | What you lose, gain, and should look out for when you switch |
 | [Capabilities](docs/capabilities.md) | Supported Moonraker endpoints and Orrery extensions |
 | [Regressions](docs/regressions.md) | What Moonraker does that Orrery doesn't, or does worse |

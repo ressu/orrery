@@ -98,7 +98,8 @@ Macros written for Moonraker call its remote methods, such as
 | `pause_job_queue` | `job_queue_pause` |
 | `start_job_queue` | `job_queue_start` |
 
-Moonraker lets any macro shut down or reboot the printer's computer, so Orrery runs
-`shutdown_machine` and `reboot_machine` as `admin` by default. `run_action` with `shutdown`
-doesn't escalate permissions. `remote_methods` and `klipper_shutdown` in
+Klipper's connection has the `operator` role, and power operations require `admin` by default.
+With `power_operations_as_admin = true`, Klipper macros can run `shutdown_machine` and
+`reboot_machine` while Klipper stays at `operator`. `run_action` with `shutdown` doesn't
+escalate permissions. `register_remote_methods` and `power_operations_as_admin` in
 [`[moonraker_compat]`](moonraker-compat.md#moonraker_compat) control this behaviour.

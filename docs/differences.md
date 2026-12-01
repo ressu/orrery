@@ -54,7 +54,7 @@ Moonraker, see [Orrery compared with Moonraker](comparison.md). The words are de
     among them. Moonraker lists only users, and hides its API key user.
   - Changing a password ends the user's other sessions. Moonraker keeps their tokens valid.
   - Orrery calls local users' source `local`. Moonraker's replies say `moonraker`, as Moonraker
-    does, unless `[moonraker_compat] user_source_fix = false`. Moonraker's API key is set by
+    does, unless `[moonraker_compat] override_user_source = false`. Moonraker's API key is set by
     `[moonraker_compat] legacy_key_role`, which can also give it a lower role; `enable_api_key` in
     `moonraker.conf` is its default.
   - Passwords are hashed with Argon2id. Moonraker's PBKDF2 hashes are checked, and replaced at

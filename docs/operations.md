@@ -1,12 +1,13 @@
 # Operations
 
 This page covers running Orrery behind a reverse proxy, collecting metrics with Prometheus and
-Grafana, and connecting slicers and frontends.
+Grafana, and connecting slicers.
 
 ## Reverse proxy
 
-Orrery doesn't serve HTTPS natively and doesn't implement `route_prefix`. Put a reverse proxy in
-front of Orrery for TLS or to serve multiple instances under path prefixes, such as with Caddy:
+By design, Orrery doesn't serve HTTPS or handle `route_prefix` itself; a reverse proxy handles
+TLS and path routing. Put a reverse proxy in front of Orrery for HTTPS or to serve multiple
+instances under path prefixes, such as with Caddy:
 
 ```caddyfile
 printer.local {
@@ -19,8 +20,8 @@ printer.local {
 }
 ```
 
-`handle_path` strips the prefix before forwarding both HTTP requests and WebSocket upgrades, so
-each Orrery instance stays at `/`.
+`handle_path` strips the prefix and rewrites both HTTP requests and WebSocket upgrades before
+forwarding them, so Orrery sees requests at `/`.
 
 If your proxy forwards only specific paths and you use Prometheus, forward `/metrics` as well.
 
@@ -85,7 +86,7 @@ Prometheus data source and filter by the `instance` label, and both include a **
 `node_exporter`'s **Node Exporter / Nodes** dashboard when `node_exporter` shares the same
 `instance` label.
 
-## Slicers and frontends
+## Slicers
 
 ### Connecting PrusaSlicer, OrcaSlicer, and Cura
 
@@ -110,24 +111,3 @@ PrusaSlicer, OrcaSlicer, SuperSlicer, and Cura's OctoPrint plugin connect throug
 
 On a network that already has a role in `[authorization.networks]`, the slicer works without a
 key under that network's role.
-
-### Using `.gcode.3mf`, `.bgcode`, and `.ufp` in Fluidd and Mainsail
-
-Orrery keeps uploaded `.ufp`, `.gcode.3mf`, and `.bgcode` files under their original names
-instead of unpacking them to `.gcode` (see [Readers](configuration/readers.md)):
-
-- Fluidd doesn't recognize `.gcode.3mf` or `.bgcode` as printable yet, so it shows no Print
-  button and omits thumbnails right after upload until you reload the page. Start those prints
-  with `printer.print.start`:
-
-  ```bash
-  curl -X POST "http://printer.local/printer/print/start?filename=cube.gcode.3mf"
-  ```
-
-- Downloading `/server/files/gcodes/<file>` returns the printable G-code so frontend previews
-  work. Add `?content=original` to download the uploaded file as-is.
-- Fluidd's editor opens the generated G-code, but saving back to a `.ufp`, `.gcode.3mf`, or
-  `.bgcode` file is refused. Download the G-code and re-upload it as `.gcode` to edit it.
-- Klipper macros can't print these files with `SDCARD_PRINT_FILE` because Klipper doesn't see
-  the original container file; start them from a client, the job queue, or
-  `printer.print.start`.

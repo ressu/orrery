@@ -58,7 +58,7 @@ see [Command-line reference](../cli.md).
 | `use_xheaders` | `true` | Reads a proxy's `X-Real-Ip` and `X-Forwarded-For`; see [Access and logins](access.md#proxies) |
 | `config_edits` | `true` | Lets `orrery key` commands edit `orrery.toml`. Set `false` to block those edits |
 
-Orrery doesn't serve HTTPS natively and doesn't implement `route_prefix`. Put a reverse proxy in
+By design, Orrery doesn't serve HTTPS or handle `route_prefix` itself. Put a reverse proxy in
 front of Orrery for TLS or path prefixes; see [Reverse proxy](../operations.md#reverse-proxy).
 
 ### `[file_manager]`
