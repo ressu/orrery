@@ -1,6 +1,7 @@
 # Command-line reference
 
-The `orrery` binary runs the API server by default, and its subcommands manage keys, users, updates, and system setup. `orrery-import` copies data from a Moonraker database.
+The `orrery` binary runs the API server by default, and its subcommands manage keys, users,
+updates, and system setup. `orrery-import` copies data from a Moonraker database.
 
 ## Global options
 
@@ -15,7 +16,8 @@ You rarely need these options because the defaults match a standard `~/printer_d
 | `-u`, `--socket <file>` | `ORRERY_SOCKET` | `comms/moonraker.sock` in the data folder | The unix socket for local tools and agents |
 | `-v`, `--verbose` | none | off | More detail in the log |
 
-When you pass `-d` or `--config` to `sudo ~/orrery/orrery setup`, setup writes them into `orrery.service`. Without them, setup keeps the flags the service already has.
+When you pass `-d` or `--config` to `sudo ~/orrery/orrery setup`, setup writes them into
+`orrery.service`. Without them, setup keeps the flags the service already has.
 
 ## Managing API keys
 
@@ -30,7 +32,10 @@ These commands talk to the running `orrery` over its unix socket:
 | `orrery key role <name> <role>` | Moves `<name>` to `<role>` in `orrery.toml` while keeping its secret |
 | `orrery key delete <name>` | Removes `<name>` from `orrery.toml` and deletes its secret |
 
-`<role>` is `viewer`, `operator`, or `admin`. If you edit `orrery.toml` by hand, restart Orrery before running `create`, `role`, or `delete`: Orrery refuses to edit a file that changed since startup. Setting `config_edits = false` in `[server]` disables `create`, `role`, and `delete` while keeping `list`, `show`, and `rotate` working.
+`<role>` is `viewer`, `operator`, or `admin`. If you edit `orrery.toml` by hand, restart Orrery
+before running `create`, `role`, or `delete`: Orrery refuses to edit a file that changed since
+startup. Setting `config_edits = false` in `[server]` disables `create`, `role`, and `delete`
+while keeping `list`, `show`, and `rotate` working.
 
 ## Managing users
 
@@ -45,7 +50,8 @@ These commands talk to the running `orrery` over its unix socket:
 
 ## System setup
 
-Run `orrery setup` with `sudo` to install or update `orrery.service`, the `orrery-admin` group, and polkit rules.
+Run `orrery setup` with `sudo` to install or update `orrery.service`, the `orrery-admin` group,
+and polkit rules.
 
 | Flag | What it does |
 |---|---|
@@ -73,11 +79,13 @@ If a new version fails to start, run `~/orrery/.previous/orrery rollback`.
 
 ## Importing Moonraker data
 
-`orrery-import` copies Moonraker's settings, webcams, print history, job queue, API key, and users from `moonraker-sql.db` into Orrery's database while both services are stopped:
+`orrery-import` copies Moonraker's settings, webcams, print history, job queue, API key, and
+users from `moonraker-sql.db` into Orrery's database while both services are stopped:
 
 ```bash
 ~/orrery/orrery-import --dry-run ~/printer_data/database/moonraker-sql.db
 ~/orrery/orrery-import ~/printer_data/database/moonraker-sql.db
 ```
 
-Pass `--replace` to clear data from earlier imports before importing again, or `-d <folder>` if the data folder isn't `~/printer_data`.
+Pass `--replace` to clear data from earlier imports before importing again, or `-d <folder>` if
+the data folder isn't `~/printer_data`.

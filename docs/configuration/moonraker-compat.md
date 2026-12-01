@@ -1,8 +1,10 @@
 # Moonraker compatibility
 
-Orrery reads `moonraker.conf` for backwards compatibility if the file exists, and it uses `[moonraker_compat]` in `orrery.toml` for behaviour that only Moonraker clients need.
+Orrery reads `moonraker.conf` for backwards compatibility if the file exists, and it uses
+`[moonraker_compat]` in `orrery.toml` for behaviour that only Moonraker clients need.
 
-`moonraker.conf` is optional. When both `moonraker.conf` and `orrery.toml` set the same option, `orrery.toml` wins.
+`moonraker.conf` is optional. When both `moonraker.conf` and `orrery.toml` set the same option,
+`orrery.toml` wins.
 
 ## `[moonraker_compat]`
 
@@ -30,7 +32,9 @@ moonraker_version = "v0.9.0-0-orrery"
 | `klipper_shutdown` | `true` | Runs `shutdown_machine` and `reboot_machine` from Klipper as `admin` |
 | `moonraker_version` | unset | Moonraker version reported in `server.info`. Unset gives Mobileraker `v0.9.0-0-orrery-<version>` and other clients `orrery-<version>`. A string sends that version to every client; `false` sends Orrery's version to every client |
 
-Mobileraker shows cameras only when it sees Moonraker v0.8.0 or later, and it can't parse Orrery's version string. It identifies itself as `Mobileraker-android` or `Mobileraker-ios`, so Orrery sends it a Moonraker-style version by default.
+Mobileraker shows cameras only when it sees Moonraker v0.8.0 or later, and it can't parse
+Orrery's version string. It identifies itself as `Mobileraker-android` or `Mobileraker-ios`, so
+Orrery sends it a Moonraker-style version by default.
 
 Once every program has its own key or login in `orrery.toml`, set `legacy_key_role = false`.
 
@@ -53,7 +57,8 @@ Orrery reads these sections from `moonraker.conf` and maps them to `orrery.toml`
 
 ### Button template conversion
 
-Moonraker's buttons use Jinja templates. In `moonraker.conf`, Orrery converts a template that calls one `call_method` with fixed arguments:
+Moonraker's buttons use Jinja templates. In `moonraker.conf`, Orrery converts a template that
+calls one `call_method` with fixed arguments:
 
 ```ini
 [button SKSM]
@@ -62,4 +67,6 @@ on_press:
   {% do call_method("machine.shutdown") %}
 ```
 
-Orrery maps that button to the built-in `shutdown` action. Any other template, such as one with `{% if %}` or multiple calls, is skipped with a warning; configure those buttons in `orrery.toml` instead.
+Orrery maps that button to the built-in `shutdown` action. Any other template, such as one with
+`{% if %}` or multiple calls, is skipped with a warning; configure those buttons in
+`orrery.toml` instead.

@@ -1,6 +1,7 @@
 # Metrics
 
-Orrery exposes its own and the printer's metrics to [Prometheus](https://prometheus.io) at `/metrics`. It's on by default and has negligible overhead when nothing scrapes it.
+Orrery exposes its own and the printer's metrics to [Prometheus](https://prometheus.io) at
+`/metrics`. It's on by default and has negligible overhead when nothing scrapes it.
 
 ```toml
 [metrics]
@@ -13,7 +14,8 @@ printer = true
 | `enabled` | `true` | `false` disables `/metrics` and stops counting requests |
 | `printer` | `true` | `false` omits the printer's temperatures, fans, and print metrics |
 
-For Prometheus scrape configuration and Grafana dashboards, see [Prometheus and Grafana](../operations.md#prometheus-and-grafana).
+For Prometheus scrape configuration and Grafana dashboards, see [Prometheus and
+Grafana](../operations.md#prometheus-and-grafana).
 
 ## Orrery metrics
 
@@ -52,4 +54,5 @@ Included when `printer = true`:
 | `klipper_print_layer` | Current layer being printed |
 | `klipper_print_layers` | Total layers in the job, when provided by the slicer |
 
-Host CPU, memory, disk, and network metrics aren't included; run [node_exporter](https://github.com/prometheus/node_exporter) for those.
+Host CPU, memory, disk, and network metrics aren't included; run
+[node_exporter](https://github.com/prometheus/node_exporter) for those.

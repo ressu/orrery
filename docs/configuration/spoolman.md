@@ -1,6 +1,7 @@
 # Spoolman
 
-[Spoolman](https://github.com/Donkie/Spoolman) tracks your filament spools. Orrery connects to it as Moonraker does, so Fluidd's and Mainsail's Spoolman panels work as before.
+[Spoolman](https://github.com/Donkie/Spoolman) tracks your filament spools. Orrery connects to
+it as Moonraker does, so Fluidd's and Mainsail's Spoolman panels work as before.
 
 ## Turning it on
 
@@ -20,9 +21,12 @@ Without `server`, Spoolman is off.
 
 ## How it runs
 
-Orrery's Spoolman support runs as a separate program, `orrery-spoolman`, in the same folder as Orrery. Orrery starts it when `[spoolman]` has a `server`. If the program is missing, Orrery adds a warning that Fluidd and Mainsail show.
+Orrery's Spoolman support runs as a separate program, `orrery-spoolman`, in the same folder as
+Orrery. Orrery starts it when `[spoolman]` has a `server`. If the program is missing, Orrery
+adds a warning that Fluidd and Mainsail show.
 
-`orrery-spoolman` starts without an active spool, even after an import. Pick the active spool again in Fluidd or Mainsail, or run `SET_ACTIVE_SPOOL`.
+`orrery-spoolman` starts without an active spool, even after an import. Pick the active spool
+again in Fluidd or Mainsail, or run `SET_ACTIVE_SPOOL`.
 
 To change how `orrery-spoolman` runs, add an `[agent.spoolman]` table in `orrery.toml`:
 
@@ -31,4 +35,5 @@ To change how `orrery-spoolman` runs, add an `[agent.spoolman]` table in `orrery
 command = "~/bin/orrery-spoolman"
 ```
 
-With `command = false`, you start `orrery-spoolman` yourself. To run it as a systemd service, see [Agents](agents.md#systemd-starts-it).
+With `command = false`, you start `orrery-spoolman` yourself. To run it as a systemd service,
+see [Agents](agents.md#systemd-starts-it).

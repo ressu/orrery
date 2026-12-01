@@ -8,7 +8,10 @@ Orrery reads its config when it starts. After you edit `orrery.toml`, restart Or
 sudo systemctl restart orrery
 ```
 
-If you came from Moonraker, Orrery also reads `moonraker.conf` for backwards compatibility if it exists, and `orrery.toml` wins when both set an option. See [Moonraker compatibility](moonraker-compat.md) for `[moonraker_compat]` and how `moonraker.conf` settings map to `orrery.toml`.
+If you came from Moonraker, Orrery also reads `moonraker.conf` for backwards compatibility if it
+exists, and `orrery.toml` wins when both set an option. See [Moonraker
+compatibility](moonraker-compat.md) for `[moonraker_compat]` and how `moonraker.conf` settings
+map to `orrery.toml`.
 
 ## `orrery.toml` format
 
@@ -36,9 +39,11 @@ Values use TOML's types:
 - Numbers and booleans don't: `port = 7125`, `enabled = false`.
 - Lists go in brackets: `admin = ["192.168.1.0/24", "10.8.0.1"]`.
 
-A value of the wrong type stops Orrery at startup with an error naming the option. For example, `port = "7125"` fails because `port` expects a number.
+A value of the wrong type stops Orrery at startup with an error naming the option. For example,
+`port = "7125"` fails because `port` expects a number.
 
-To read `orrery.toml` from another path, start Orrery with `-c <path>` or set `ORRERY_CONFIG`; see [Command-line reference](../cli.md).
+To read `orrery.toml` from another path, start Orrery with `-c <path>` or set `ORRERY_CONFIG`;
+see [Command-line reference](../cli.md).
 
 ## Core sections
 
@@ -53,7 +58,8 @@ To read `orrery.toml` from another path, start Orrery with `-c <path>` or set `O
 | `use_xheaders` | `true` | Reads a proxy's `X-Real-Ip` and `X-Forwarded-For`; see [Access and logins](access.md#proxies) |
 | `config_edits` | `true` | Lets `orrery key` commands edit `orrery.toml`. Set `false` to block those edits |
 
-Orrery doesn't serve HTTPS natively and doesn't implement `route_prefix`. Put a reverse proxy in front of Orrery for TLS or path prefixes; see [Reverse proxy](../operations.md#reverse-proxy).
+Orrery doesn't serve HTTPS natively and doesn't implement `route_prefix`. Put a reverse proxy in
+front of Orrery for TLS or path prefixes; see [Reverse proxy](../operations.md#reverse-proxy).
 
 ### `[file_manager]`
 
@@ -75,7 +81,8 @@ Orrery doesn't serve HTTPS natively and doesn't implement `route_prefix`. Put a 
 
 ### `[webcam.<name>]`
 
-Each table defines one webcam. Webcams added from Fluidd or Mainsail are stored in Orrery's database instead of `orrery.toml`.
+Each table defines one webcam. Webcams added from Fluidd or Mainsail are stored in Orrery's
+database instead of `orrery.toml`.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -120,7 +127,8 @@ Options used by `sudo ~/orrery/orrery setup`:
 |---|---|---|
 | `log_cleanup` | `false` | Enables daily cleanup of files in `~/printer_data/logs` untouched for 14 days |
 
-Command-line flags (`--log-cleanup` or `--no-log-cleanup`) override `orrery.toml`; see [Removing old logs](../install.md#removing-old-logs).
+Command-line flags (`--log-cleanup` or `--no-log-cleanup`) override `orrery.toml`; see [Removing
+old logs](../install.md#removing-old-logs).
 
 ## Feature sections
 
@@ -130,7 +138,8 @@ Command-line flags (`--log-cleanup` or `--no-log-cleanup`) override `orrery.toml
 - [Avahi discovery](avahi.md): `[avahi]`
 - [Buttons](buttons.md): `[button.<name>]`
 - [Metrics](metrics.md): `[metrics]`
-- [Moonraker compatibility](moonraker-compat.md): `[moonraker_compat]` and `moonraker.conf` translation
+- [Moonraker compatibility](moonraker-compat.md): `[moonraker_compat]` and `moonraker.conf`
+  translation
 - [OctoPrint's API](octoprint.md): `[octoprint_compat]`
 - [Readers](readers.md): `[reader.<name>]`
 - [Spoolman](spoolman.md): `[spoolman]`

@@ -39,9 +39,13 @@ configuration docs. Planned work is on the backlog, whatever kind it is.
 
 Keep `orrery.toml` and `moonraker.conf` strictly separated in user documentation:
 
-- `docs/configuration/` (except `moonraker-compat.md`) documents `orrery.toml` only as Orrery's service configuration. Don't describe options as "shared" or "working in either file".
-- [moonraker-compat.md](configuration/moonraker-compat.md) is the single place for `[moonraker_compat]` and all `moonraker.conf` compatibility or translation entries, linking back to the `orrery.toml` pages.
-- Operational guides (reverse proxy, Prometheus/Grafana, slicer and frontend usage) belong in [operations.md](operations.md), and CLI command references belong in [cli.md](cli.md).
+- `docs/configuration/` (except `moonraker-compat.md`) documents `orrery.toml` only as Orrery's
+  service configuration. Don't describe options as "shared" or "working in either file".
+- [moonraker-compat.md](configuration/moonraker-compat.md) is the single place for
+  `[moonraker_compat]` and all `moonraker.conf` compatibility or translation entries, linking back
+  to the `orrery.toml` pages.
+- Operational guides (reverse proxy, Prometheus/Grafana, slicer and frontend usage) belong in
+  [operations.md](operations.md), and CLI command references belong in [cli.md](cli.md).
 
 ## Layout
 
@@ -74,7 +78,7 @@ Without direnv, run `nix develop`.
 
 To set up the reference Moonraker and Klipper, then run everything:
 
-```
+```bash
 just ref-setup
 just klipper-setup
 just
@@ -88,7 +92,7 @@ originals are never changed.
 
 To build release programs for ARM single-board computers, 64-bit and 32-bit, run:
 
-```
+```bash
 just build-arm
 ```
 
@@ -99,7 +103,7 @@ The programs link with `rust-lld` and Rust's bundled musl, so they need no C cro
 To build Orrery, `orrery-gpio`, `orrery-import`, `orrery-spoolman`, and `orrery-updater` for a
 printer's CPU and copy them over SSH, run:
 
-```
+```bash
 scripts/copy-to-printer.sh <ssh host>
 ```
 
@@ -114,7 +118,7 @@ A build of your own doesn't update itself.
 
 To run the copied build as a temporary systemd unit, `orrery-test`, run:
 
-```
+```bash
 just printer-test start <ssh host>
 ```
 
@@ -132,14 +136,14 @@ rule. No unit file is written. Options after the host go to Orrery, such as
 
 To log in once and keep the connection open while you work, run:
 
-```
+```bash
 just connect-printer <ssh host>
 ```
 
 Later `ssh`, `scp`, and `copy-to-printer` runs share it. It closes after 12 hours unused;
 `just connect-printer <ssh host> 1h` sets another time. To close it, run:
 
-```
+```bash
 just disconnect-printer <ssh host>
 ```
 
@@ -164,14 +168,14 @@ When users must do something after the update, mark the commit `feat!:`, and say
 2. In `CHANGELOG.md`, rename `## Unreleased` to `## <version> (<date>)`. Check that each `feat:`
    and `fix:` commit has a note there:
 
-   ```
+   ```bash
    git cliff --unreleased
    ```
 
    To see the release's text, run `scripts/release-notes.sh <version>`.
 3. Commit as `release: <version>`, and push. Then tag `v<version>`, and push the tag:
 
-   ```
+   ```bash
    git tag v0.2.0
    git push origin v0.2.0
    ```
@@ -183,7 +187,7 @@ workflow's page builds and tests the archives without making a release.
 
 To build an archive locally, run:
 
-```
+```bash
 just dist <arch>
 ```
 

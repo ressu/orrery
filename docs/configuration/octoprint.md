@@ -1,6 +1,8 @@
 # OctoPrint's API
 
-PrusaSlicer has no Moonraker printer type, so it sends prints to Klipper printers as it would to OctoPrint. Orrery answers the part of OctoPrint's API that slicers use, covering PrusaSlicer, OrcaSlicer, SuperSlicer, and Cura's OctoPrint plugin.
+PrusaSlicer has no Moonraker printer type, so it sends prints to Klipper printers as it would to
+OctoPrint. Orrery answers the part of OctoPrint's API that slicers use, covering PrusaSlicer,
+OrcaSlicer, SuperSlicer, and Cura's OctoPrint plugin.
 
 To turn it on, add `[octoprint_compat]` to `orrery.toml`:
 
@@ -8,7 +10,10 @@ To turn it on, add `[octoprint_compat]` to `orrery.toml`:
 [octoprint_compat]
 ```
 
-For slicer setup instructions, see [Connecting PrusaSlicer, OrcaSlicer, and Cura](../operations.md#connecting-prusaslicer-orcaslicer-and-cura). For legacy `[octoprint_compat]` options in `moonraker.conf`, see [Moonraker compatibility](moonraker-compat.md).
+For slicer setup instructions, see [Connecting PrusaSlicer, OrcaSlicer, and
+Cura](../operations.md#connecting-prusaslicer-orcaslicer-and-cura). For legacy
+`[octoprint_compat]` options in `moonraker.conf`, see [Moonraker
+compatibility](moonraker-compat.md).
 
 ## What it does
 
@@ -23,10 +28,16 @@ For slicer setup instructions, see [Connecting PrusaSlicer, OrcaSlicer, and Cura
 
 Moonraker lets any client with access use every path. In Orrery, each path requires its role.
 
-Cura's plugin sees that OctoPrint's UFP plugin is available and sends UFP files, which Orrery prints with their thumbnail; see [Readers](readers.md). To make Cura send plain G-code instead, disable the UFP reader with `[reader.ufp] enabled = false` in `orrery.toml`.
+Cura's plugin sees that OctoPrint's UFP plugin is available and sends UFP files, which Orrery
+prints with their thumbnail; see [Readers](readers.md). To make Cura send plain G-code instead,
+disable the UFP reader with `[reader.ufp] enabled = false` in `orrery.toml`.
 
 ## How it differs from Moonraker
 
-- **Version string:** `/api/version` answers `OctoPrint (Orrery <version>)` instead of `OctoPrint (Moonraker <version>)`. Slicers check only that it starts with `OctoPrint`.
-- **Caller identity:** `/api/currentuser` and `/api/login` report the user, key, or network address, and set `admin: true` only for `admin`. Moonraker reports every caller as an admin named `_api`.
-- **No webcam in `/api/settings`:** `/api/settings` reports the webcam as off. Clients that show webcams use Moonraker's webcam API instead.
+- **Version string:** `/api/version` answers `OctoPrint (Orrery <version>)` instead of
+  `OctoPrint (Moonraker <version>)`. Slicers check only that it starts with `OctoPrint`.
+- **Caller identity:** `/api/currentuser` and `/api/login` report the user, key, or network
+  address, and set `admin: true` only for `admin`. Moonraker reports every caller as an admin
+  named `_api`.
+- **No webcam in `/api/settings`:** `/api/settings` reports the webcam as off. Clients that show
+  webcams use Moonraker's webcam API instead.

@@ -1,6 +1,7 @@
 # Buttons
 
-A button on one of the printer computer's GPIO lines runs [actions](actions.md) when it's pressed, released, clicked, or held.
+A button on one of the printer computer's GPIO lines runs [actions](actions.md) when it's
+pressed, released, clicked, or held.
 
 ```toml
 [button.power]
@@ -21,14 +22,21 @@ long_press_time = 2.0
 | `on_long_press` | none | Actions to run once the button is held for `long_press_time` |
 | `long_press_time` | `1.0` | Seconds that make a press long |
 
-A press is a click or a long press, never both. `on_long_press` runs while the button is still held so you know when to let go.
+A press is a click or a long press, never both. `on_long_press` runs while the button is still
+held so you know when to let go.
 
-Each list runs in order and stops at the first action that fails. A button runs one event at a time, and the next waits until the previous list finishes. Each event that runs a list is sent to clients as `notify_button_event` with the button's name and event (`press`, `release`, `click`, or `long_press`).
+Each list runs in order and stops at the first action that fails. A button runs one event at a
+time, and the next waits until the previous list finishes. Each event that runs a list is sent
+to clients as `notify_button_event` with the button's name and event (`press`, `release`,
+`click`, or `long_press`).
 
-For legacy `[button <name>]` Jinja templates in `moonraker.conf`, see [Moonraker compatibility](moonraker-compat.md#button-template-conversion).
+For legacy `[button <name>]` Jinja templates in `moonraker.conf`, see [Moonraker
+compatibility](moonraker-compat.md#button-template-conversion).
 
 ## How it runs
 
-Orrery's buttons run in a separate program, `orrery-gpio`, in the same folder as Orrery. Orrery starts it when any `[button.<name>]` is configured. The program needs read and write access to `/dev/gpiochipN`; a line it can't open logs a warning while the other buttons keep working.
+Orrery's buttons run in a separate program, `orrery-gpio`, in the same folder as Orrery. Orrery
+starts it when any `[button.<name>]` is configured. The program needs read and write access to
+`/dev/gpiochipN`; a line it can't open logs a warning while the other buttons keep working.
 
 To change how `orrery-gpio` runs, add an `[agent.gpio]` table; see [Agents](agents.md).

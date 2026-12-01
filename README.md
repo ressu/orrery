@@ -94,9 +94,12 @@ Moonraker again.
 
 ## Configuration
 
-Orrery's settings live in `orrery.toml` inside `~/printer_data/config`. See [Configuring Orrery](docs/configuration/README.md).
+Orrery's settings live in `orrery.toml` inside `~/printer_data/config`. See [Configuring
+Orrery](docs/configuration/README.md).
 
-If `moonraker.conf` is present, Orrery reads the settings it understands for backwards compatibility, and `orrery.toml` wins when both set an option. See [Moonraker compatibility](docs/configuration/moonraker-compat.md).
+If `moonraker.conf` is present, Orrery reads the settings it understands for backwards
+compatibility, and `orrery.toml` wins when both set an option. See [Moonraker
+compatibility](docs/configuration/moonraker-compat.md).
 
 ## More documentation
 

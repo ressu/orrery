@@ -14,11 +14,14 @@ Add `[update_manager]` to `orrery.toml`:
 [update_manager]
 ```
 
-For `[update_manager]` entries in `moonraker.conf` and which Orrery-only options are ignored there, see [Moonraker compatibility](moonraker-compat.md).
+For `[update_manager]` entries in `moonraker.conf` and which Orrery-only options are ignored
+there, see [Moonraker compatibility](moonraker-compat.md).
 
-The update manager is a separate program, `orrery-updater`, in the same folder as Orrery. Orrery starts it when `[update_manager]` or an `[update_manager.<name>]` entry is configured.
+The update manager is a separate program, `orrery-updater`, in the same folder as Orrery. Orrery
+starts it when `[update_manager]` or an `[update_manager.<name>]` entry is configured.
 
-To install Debian packages, Orrery needs a permission that setup gives it. If you set up Orrery before it had the update manager, run setup again:
+To install Debian packages, Orrery needs a permission that setup gives it. If you set up Orrery
+before it had the update manager, run setup again:
 
 ```bash
 sudo ~/orrery/orrery setup
@@ -44,7 +47,9 @@ The update manager lists these entries by itself:
 - **orrery.**
 - **The system's Debian packages,** named `system`.
 
-It has no `moonraker` entry. Each other program gets an `[update_manager.<name>]` section in `orrery.toml` (for entries added to `moonraker.conf` by third-party installers, see [Moonraker compatibility](moonraker-compat.md)).
+It has no `moonraker` entry. Each other program gets an `[update_manager.<name>]` section in
+`orrery.toml` (for entries added to `moonraker.conf` by third-party installers, see [Moonraker
+compatibility](moonraker-compat.md)).
 
 ```toml
 [update_manager.crowsnest]
@@ -110,7 +115,8 @@ isn't encrypted.
 
 The file to download is `asset`, or else the `asset_name` in `release_info.json`, as in
 Moonraker, or else `<entry>-{arch}`, such as `tool-aarch64`. `asset` is for a project that
-renames its files: it wins, and the update writes the new name into `release_info.json`. An update keeps the program it replaced in
+renames its files: it wins, and the update writes the new name into `release_info.json`. An
+update keeps the program it replaced in
 `.previous/` beside it, so a rollback needs no download.
 
 ```toml
@@ -122,7 +128,9 @@ preflight = ["tool", "--check"]
 
 ### `archive` entries
 
-An `archive` entry installs every file of a release's archive into `path`. It suits programs that ship as an archive without a `release_info.json`, such as aldis. Configure `archive` entries in `orrery.toml`.
+An `archive` entry installs every file of a release's archive into `path`. It suits programs
+that ship as an archive without a `release_info.json`, such as aldis. Configure `archive`
+entries in `orrery.toml`.
 
 ```toml
 [update_manager.aldis]
@@ -176,7 +184,9 @@ origin = "https://github.com/someone/klipper"
 primary_branch = "main"
 ```
 
-The section is `[update_manager.kalico]` for Kalico. It also takes `channel`, `pinned_commit`, `refresh_interval`, `report_anomalies`, `preflight`, and `enabled = false`, which hides the entry.
+The section is `[update_manager.kalico]` for Kalico. It also takes `channel`, `pinned_commit`,
+`refresh_interval`, `report_anomalies`, `preflight`, and `enabled = false`, which hides the
+entry.
 
 Plugins linked into Klipper's folder belong to their own entries, and updating one restarts
 Klipper. Klipper's update stops before it overwrites a plugin's file, and says which.

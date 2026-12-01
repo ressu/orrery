@@ -1,6 +1,7 @@
 # Actions
 
-An action is a named step that a button, a Klipper macro, or a client can run: a call to one of Orrery's methods, a call to an agent's method, or G-code.
+An action is a named step that a button, a Klipper macro, or a client can run: a call to one of
+Orrery's methods, a call to an agent's method, or G-code.
 
 ```toml
 [action.save_state]
@@ -26,9 +27,13 @@ An action has `method` or `gcode`, not both.
 
 ## Names
 
-`[action.<name>]` is one of Orrery's actions, and `[agent.<agent>.action.<name>]` is an agent's. Call them by their short names (`save_state` and `power.printer_toggle`), or by their full table path (`action.save_state` or `agent.power.action.printer_toggle`).
+`[action.<name>]` is one of Orrery's actions, and `[agent.<agent>.action.<name>]` is an agent's.
+Call them by their short names (`save_state` and `power.printer_toggle`), or by their full table
+path (`action.save_state` or `agent.power.action.printer_toggle`).
 
-An agent's actions live inside its `[agent.<name>]` table, so the agent must have an `[agent.<name>]` table to define any. Orrery checks its own actions at startup and skips any whose method doesn't exist with a warning. It checks an agent's actions when the agent connects.
+An agent's actions live inside its `[agent.<name>]` table, so the agent must have an
+`[agent.<name>]` table to define any. Orrery checks its own actions at startup and skips any
+whose method doesn't exist with a warning. It checks an agent's actions when the agent connects.
 
 ## Built-in actions
 
@@ -54,7 +59,8 @@ role = "admin"
 Running an action checks two permissions:
 
 1. The caller needs the action's `role`.
-2. Each call the action makes is checked against the caller's own role. An `operator` can run `shutdown`, but `machine.shutdown` requires `admin`, so the call is refused.
+2. Each call the action makes is checked against the caller's own role. An `operator` can run
+   `shutdown`, but `machine.shutdown` requires `admin`, so the call is refused.
 
 Klipper macros run actions as `operator` because Orrery can't tell who sent the G-code.
 
@@ -75,11 +81,14 @@ gcode:
   {action_call_remote_method("run_action", action="spoolman.set_active_spool", spool_id=id)}
 ```
 
-The caller's arguments merge with the action's `params`. A caller can't override an argument set in `params`, and a `gcode` action takes no arguments. Method arguments convert as usual, so `spool_id` can be `"3"` or `3`.
+The caller's arguments merge with the action's `params`. A caller can't override an argument set
+in `params`, and a `gcode` action takes no arguments. Method arguments convert as usual, so
+`spool_id` can be `"3"` or `3`.
 
 ## Moonraker's remote methods
 
-Macros written for Moonraker call its remote methods, such as `action_call_remote_method("shutdown_machine")`. Orrery maps them to actions:
+Macros written for Moonraker call its remote methods, such as
+`action_call_remote_method("shutdown_machine")`. Orrery maps them to actions:
 
 | Remote method | Action |
 |---|---|
@@ -89,4 +98,7 @@ Macros written for Moonraker call its remote methods, such as `action_call_remot
 | `pause_job_queue` | `job_queue_pause` |
 | `start_job_queue` | `job_queue_start` |
 
-Moonraker lets any macro shut down or reboot the printer's computer, so Orrery runs `shutdown_machine` and `reboot_machine` as `admin` by default. `run_action` with `shutdown` doesn't escalate permissions. `remote_methods` and `klipper_shutdown` in [`[moonraker_compat]`](moonraker-compat.md#moonraker_compat) control this behaviour.
+Moonraker lets any macro shut down or reboot the printer's computer, so Orrery runs
+`shutdown_machine` and `reboot_machine` as `admin` by default. `run_action` with `shutdown`
+doesn't escalate permissions. `remote_methods` and `klipper_shutdown` in
+[`[moonraker_compat]`](moonraker-compat.md#moonraker_compat) control this behaviour.

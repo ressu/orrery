@@ -34,9 +34,13 @@ Without `--import` and `--migrate`, the installer asks about each one. Its other
 
 ### `moonraker.service` becomes Orrery
 
-Some services start Moonraker, or wait for it, such as aldis. So that they get Orrery instead, setup makes `moonraker.service` another name for Orrery's service. To do that, it moves Moonraker's own service file aside, to `/etc/systemd/system/moonraker.service.orrery-saved`.
+Some services start Moonraker, or wait for it, such as aldis. So that they get Orrery instead,
+setup makes `moonraker.service` another name for Orrery's service. To do that, it moves
+Moonraker's own service file aside, to `/etc/systemd/system/moonraker.service.orrery-saved`.
 
-To keep Moonraker's service file, add `--no-alias-moonraker`. Later runs of setup keep that choice. You can also set `service_alias` in `orrery.toml`; see [Moonraker compatibility](configuration/moonraker-compat.md).
+To keep Moonraker's service file, add `--no-alias-moonraker`. Later runs of setup keep that
+choice. You can also set `service_alias` in `orrery.toml`; see [Moonraker
+compatibility](configuration/moonraker-compat.md).
 
 ## Installing by hand
 
@@ -51,7 +55,8 @@ one archive for each kind of CPU:
 
 To see which one the printer needs, run `uname -m`. It prints `aarch64`, `armv7l`, or `x86_64`.
 
-1. Download the archive and the release's checksums into `~/orrery`, check the archive, and unpack it:
+1. Download the archive and the release's checksums into `~/orrery`, check the archive, and
+   unpack it:
 
    ```bash
    mkdir -p ~/orrery && cd ~/orrery
@@ -62,7 +67,8 @@ To see which one the printer needs, run `uname -m`. It prints `aarch64`, `armv7l
    ```
 
    `<cpu>` is `aarch64`, `armv7`, or `x86_64`. `sha256sum` prints `OK` for the archive.
-2. To bring Moonraker's data along, follow [Importing Moonraker's data](#importing-moonrakers-data) now.
+2. To bring Moonraker's data along, follow [Importing Moonraker's
+   data](#importing-moonrakers-data) now.
 3. Set up Orrery's service, and switch from Moonraker to Orrery:
 
    ```bash
@@ -96,7 +102,8 @@ To switch to Orrery later, run `sudo ~/orrery/orrery setup --migrate`.
 ## Importing Moonraker's data
 
 `orrery-import` copies Moonraker's settings, webcams, print history, job queue, API key, and
-users into Orrery's database. It reads `moonraker-sql.db`, which Moonraker has used since v0.9.0.
+users into Orrery's database. It reads `moonraker-sql.db`, which Moonraker has used since
+v0.9.0.
 An older Moonraker keeps its data in `moonraker.db/`: update Moonraker and start it once, and it
 moves the data into `moonraker-sql.db`. The installer's
 `--import` does these steps for you:
@@ -119,7 +126,8 @@ keeps the print jobs it recorded itself. To start over, add `--replace`: it firs
 everything earlier imports wrote.
 
 Imported users log in with the same password as before. Until you give them roles, they're
-`admin`, as every Moonraker user is; see [Users and logins](configuration/access.md#users-and-logins).
+`admin`, as every Moonraker user is; see [Users and
+logins](configuration/access.md#users-and-logins).
 The import leaves out:
 
 - users' signing keys, so everyone logs in again, with the same password;
@@ -156,7 +164,8 @@ fails, the old version stays, and the update says why.
 
 ### Rolling back
 
-The update keeps the programs it replaced in `~/orrery/.previous/`. To go back to them, use Rollback in Fluidd or Mainsail, or run:
+The update keeps the programs it replaced in `~/orrery/.previous/`. To go back to them, use
+Rollback in Fluidd or Mainsail, or run:
 
 ```bash
 ~/orrery/orrery rollback
@@ -178,7 +187,10 @@ It's off unless you turn it on, because it removes every program's files there, 
 Some tools keep results in the logs folder, such as older versions of Shake&Tune, in
 `ShakeTune_results`. Move what you want to keep before you turn the cleanup on.
 
-To turn it on, set [`[setup] log_cleanup = true`](configuration/README.md#setup) in `orrery.toml` and run setup again, or run `sudo ~/orrery/orrery setup --log-cleanup`. `--no-log-cleanup` turns it off again, and later runs of setup keep the choice. A flag wins over `orrery.toml`.
+To turn it on, set [`[setup] log_cleanup = true`](configuration/README.md#setup) in
+`orrery.toml` and run setup again, or run `sudo ~/orrery/orrery setup --log-cleanup`.
+`--no-log-cleanup` turns it off again, and later runs of setup keep the choice. A flag wins over
+`orrery.toml`.
 
 Once a day, the user's `systemd-tmpfiles-clean.timer` then removes the files that nothing has
 written, read, or renamed for 14 days. The setting is in
@@ -198,7 +210,8 @@ sudo loginctl disable-linger <user>
 
 `<user>` is the printer's user. The user's services then stop when the user logs out.
 
-The timer applies every file in `~/.config/user-tmpfiles.d`, and does nothing without one. To turn it off, run as the printer's user:
+The timer applies every file in `~/.config/user-tmpfiles.d`, and does nothing without one. To
+turn it off, run as the printer's user:
 
 ```bash
 systemctl --user disable --now systemd-tmpfiles-clean.timer
@@ -210,11 +223,16 @@ systemctl --user disable --now systemd-tmpfiles-clean.timer
 sudo ~/orrery/orrery setup --remove
 ```
 
-This removes Orrery's service and its log cleanup's file, and puts Moonraker's service file back if setup moved it. It prints the command that starts Moonraker again. Orrery's programs and database stay in `~/orrery` and `~/printer_data/database`, so you can switch back later. Lingering and the user's cleanup timer stay on; see [Lingering and the timer](#lingering-and-the-timer).
+This removes Orrery's service and its log cleanup's file, and puts Moonraker's service file back
+if setup moved it. It prints the command that starts Moonraker again. Orrery's programs and
+database stay in `~/orrery` and `~/printer_data/database`, so you can switch back later.
+Lingering and the user's cleanup timer stay on; see [Lingering and the
+timer](#lingering-and-the-timer).
 
 ## Running setup again
 
-Run setup again after you move Orrery, or to give Orrery permissions it didn't have before, such as installing Debian packages for the update manager:
+Run setup again after you move Orrery, or to give Orrery permissions it didn't have before, such
+as installing Debian packages for the update manager:
 
 ```bash
 sudo <path to orrery> setup

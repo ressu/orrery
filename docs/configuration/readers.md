@@ -1,8 +1,11 @@
 # Readers
 
-Klipper prints G-code. A reader lets Orrery print another file format by extracting the G-code, metadata, and thumbnails into a cache while keeping the uploaded file under its original name.
+Klipper prints G-code. A reader lets Orrery print another file format by extracting the G-code,
+metadata, and thumbnails into a cache while keeping the uploaded file under its original name.
 
-For how Fluidd and Mainsail display `.gcode.3mf`, `.bgcode`, and `.ufp` files, see [Using `.gcode.3mf`, `.bgcode`, and `.ufp` in Fluidd and Mainsail](../operations.md#using-gcode3mf-bgcode-and-ufp-in-fluidd-and-mainsail).
+For how Fluidd and Mainsail display `.gcode.3mf`, `.bgcode`, and `.ufp` files, see [Using
+`.gcode.3mf`, `.bgcode`, and `.ufp` in Fluidd and
+Mainsail](../operations.md#using-gcode3mf-bgcode-and-ufp-in-fluidd-and-mainsail).
 
 ## Built-in readers
 
@@ -42,7 +45,8 @@ command = ["/opt/gx/gx-reader"]
 | `timeout` | `300` | Seconds before Orrery aborts reading the file |
 | `enabled` | `true` | `false` disables the reader |
 
-Orrery runs `command` with two extra arguments: the input file path and a work folder. The program writes output files into the work folder and prints one JSON object to standard output:
+Orrery runs `command` with two extra arguments: the input file path and a work folder. The
+program writes output files into the work folder and prints one JSON object to standard output:
 
 ```json
 {
@@ -55,8 +59,11 @@ Orrery runs `command` with two extra arguments: the input file path and a work f
 
 - `gcode` is required: the G-code file in the work folder for Klipper to print.
 - `thumbnails` lists PNG, JPEG, or QOI files in the work folder with their pixel dimensions.
-- `metadata` uses the field names from `server.files.metadata`; Orrery keeps the fields it recognizes.
+- `metadata` uses the field names from `server.files.metadata`; Orrery keeps the fields it
+  recognizes.
 
-The program exits with `0` on success. Any other exit code rejects the upload and surfaces the program's error output.
+The program exits with `0` on success. Any other exit code rejects the upload and surfaces the
+program's error output.
 
-Custom readers run as Orrery's user at low priority so they don't slow down a print, and they must not modify the input file.
+Custom readers run as Orrery's user at low priority so they don't slow down a print, and they
+must not modify the input file.
