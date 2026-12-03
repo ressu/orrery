@@ -207,6 +207,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
     assert_eq!(initial["seg"][0]["start"], 0);
     assert_eq!(initial["seg"][0]["stop"], 10);
     assert_eq!(initial["seg"][0]["fx"], 2);
+    assert_eq!(initial["seg"][0]["pal"], 0);
     assert_eq!(initial["seg"][0]["o1"], true);
     assert_eq!(initial["seg"][0]["bri"], 128);
     assert_eq!(initial["seg"][0]["ix"], 0);

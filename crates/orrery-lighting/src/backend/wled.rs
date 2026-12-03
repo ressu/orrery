@@ -193,10 +193,16 @@ pub fn build_deploy_state(percent_fx: u16, segments: &[BoundSegment], frames: &[
                 "n": s.animation_name,
                 "start": s.bounds.start,
                 "stop": s.bounds.stop,
+                "grp": 1,
+                "spc": 0,
+                "of": 0,
+                "frz": false,
+                "mi": false,
                 "rev": s.reverse,
                 "on": true,
                 "bri": s.brightness,
                 "fx": percent_fx,
+                "pal": 0,
                 "ix": f.percent,
                 "o1": true,
                 "col": [f.color.as_array(), f.background.as_array(), [0, 0, 0]],
@@ -298,6 +304,7 @@ heater = "extruder"
         assert_eq!(deploy["bri"], 255);
         assert_eq!(deploy["tt"], 5);
         assert_eq!(deploy["seg"][0]["fx"], 98);
+        assert_eq!(deploy["seg"][0]["pal"], 0);
         assert_eq!(deploy["seg"][0]["o1"], true);
         assert_eq!(deploy["seg"][0]["bri"], 128);
         assert_eq!(deploy["seg"][0]["ix"], 0);
