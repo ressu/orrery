@@ -104,6 +104,7 @@ impl Agents {
         builtin_spoolman(config, agent_dir, &mut configs, &mut warnings);
         builtin_update_manager(config, agent_dir, &mut configs, &mut warnings);
         builtin_gpio(config, agent_dir, &mut configs, &mut warnings);
+        builtin_lighting(config, agent_dir, &mut configs, &mut warnings);
         let own = configs
             .iter()
             .filter(|c| match (&c.command, agent_dir) {
@@ -481,6 +482,26 @@ fn builtin_gpio(config: &Config, agent_dir: Option<&Path>, configs: &mut Vec<Age
 
 /// The built-in GPIO agent's name.
 pub const GPIO: &str = "gpio";
+
+/// The built-in lighting agent (docs/design/2026-11-22-led-controllers.md). It's on when
+/// `[lighting]` or any `[lighting.<name>]` section is configured, and orrery starts
+/// `orrery-lighting` from `agent_dir`. It reads `[lighting.controller.*]` and
+/// `[lighting.animation.*]` with `orrery.agent.config`.
+fn builtin_lighting(
+    config: &Config,
+    agent_dir: Option<&Path>,
+    configs: &mut Vec<AgentConfig>,
+    warnings: &mut Vec<String>,
+) {
+    if config.section_json(LIGHTING).is_none() && config.section_names(&format!("{LIGHTING} ")).is_empty() {
+        return;
+    }
+    let c = builtin_entry(configs, LIGHTING);
+    builtin_command(c, agent_dir, "orrery-lighting", "Lighting is set up in [lighting]", warnings);
+}
+
+/// The built-in lighting agent's name.
+pub const LIGHTING: &str = "lighting";
 
 /// A built-in agent's table: the one `[agent.<name>]` made, or a new one with the defaults.
 fn builtin_entry<'a>(configs: &'a mut Vec<AgentConfig>, name: &str) -> &'a mut AgentConfig {
@@ -970,6 +991,30 @@ mod tests {
         assert_eq!(a.get("update_manager").unwrap().role, Role::Viewer);
         assert_eq!(a.call_role("update_manager", "status"), Role::Admin);
         assert_eq!(a.call_role("update_manager", "refresh"), Role::Operator);
+    }
+
+    #[test]
+    fn lighting_is_built_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, w) = with_spoolman("[server]\n", "", Some(dir.path())).unwrap();
+        assert!(a.get(LIGHTING).is_none() && w.is_empty());
+
+        let toml = "[lighting.controller.case]\nhost = \"192.168.1.50\"\n";
+        let (a, w) = with_spoolman("[server]\n", toml, Some(dir.path())).unwrap();
+        assert!(a.get(LIGHTING).is_some());
+        assert!(w[0].starts_with("Lighting is set up in [lighting]"), "{w:?}");
+        assert!(w[0].contains("Put orrery-lighting there"), "{w:?}");
+
+        let program = dir.path().join("orrery-lighting");
+        std::fs::write(&program, "").unwrap();
+        let (a, w) = with_spoolman("[server]\n", toml, Some(dir.path())).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(a.get(LIGHTING).unwrap().command, Command::Run(vec![program.to_string_lossy().into_owned()]));
+
+        let off_toml = format!("{toml}\n[agent.lighting]\ncommand = false\n");
+        let (a, w) = with_spoolman("[server]\n", &off_toml, Some(dir.path())).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(a.get(LIGHTING).unwrap().command, Command::Off);
     }
 
     #[test]

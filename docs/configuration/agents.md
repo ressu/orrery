@@ -130,14 +130,15 @@ history_fields = ["spool_ids"]
 
 ## Built-in agents
 
-Orrery sets up three built-in agents automatically when their sections are configured:
+Orrery sets up four built-in agents automatically when their sections are configured:
 
 | Agent | Program | Turned on by | Page |
 |---|---|---|---|
 | `gpio` | `orrery-gpio` | Any `[button.<name>]` section | [Buttons](buttons.md) |
+| `lighting` | `orrery-lighting` | `[lighting]` or any `[lighting.<name>]` | [Lighting](lighting.md) |
 | `spoolman` | `orrery-spoolman` | `[spoolman]` with a `server` | [Spoolman](spoolman.md) |
 | `update_manager` | `orrery-updater` | `[update_manager]` or any `[update_manager.<name>]` | [The update manager](update-manager.md) |
 
 Orrery starts built-in agents from its own program folder, such as `~/orrery`. Add
-`[agent.gpio]`, `[agent.spoolman]`, or `[agent.update_manager]` to override individual options
-while keeping the rest of the built-in setup.
+`[agent.gpio]`, `[agent.lighting]`, `[agent.spoolman]`, or `[agent.update_manager]` to override
+individual options while keeping the rest of the built-in setup.

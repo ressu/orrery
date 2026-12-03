@@ -137,6 +137,7 @@ old logs](../install.md#removing-old-logs).
 - [Agents](agents.md): `[agent.<name>]`
 - [Avahi discovery](avahi.md): `[avahi]`
 - [Buttons](buttons.md): `[button.<name>]`
+- [Lighting](lighting.md): `[lighting.controller.<name>]` and `[lighting.animation.<name>]`
 - [Metrics](metrics.md): `[metrics]`
 - [Moonraker compatibility](moonraker-compat.md): `[moonraker_compat]` and `moonraker.conf`
   translation
