@@ -1541,6 +1541,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "orrery-lighting"
+version = "0.3.0"
+dependencies = [
+ "clap",
+ "orrery-agent",
+ "orrery-build",
+ "reqwest",
+ "rustls",
+ "rustls-rustcrypto",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "orrery-proto"
 version = "0.3.0"
 dependencies = [
