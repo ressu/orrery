@@ -1,13 +1,15 @@
 # LED controllers
 
-**Status (2026-11-22):** discussed with the user, who answered the questions on config,
-macros, and scope. The wire format and Moonraker's WLED API are left for later. Nothing is
-built.
+**Status (2026-12-03):** Stage 1 design agreed and under implementation: a standalone `orrery-lighting`
+agent using human-readable `[lighting.*]` configuration, live RAM deployment to stock WLED (latest
+0.15.x) over IP, and an initial heater-temperature `thermometer` animation. Persistent preset saving,
+state tables, macro publishing, serial/CAN transports, and the usermod remain for later stages.
 
-orrery gets an LED agent, `orrery-wled`, that drives WLED controllers. The whole LED setup
-lives in orrery's config: the controllers, their LEDs, the effects, and which printer states
-play them. When a controller connects, the agent sets it up to match the config. The controller
-runs the animation itself, so neither orrery nor Klipper does any work per frame.
+orrery gets a lighting agent, `orrery-lighting`, that drives LED controllers (starting with WLED).
+Lighting stays clearly separate from printer configuration while still living in orrery's config:
+the controllers, their segments, the animations, and later which printer states play them. When a
+controller connects, the agent deploys the configuration to it. The controller runs the animation
+itself, so neither orrery nor Klipper does any work per frame.
 
 ## Why
 
@@ -40,9 +42,9 @@ the endstop as it triggers. The user accepts this.
 
 | Piece | Where it runs | What it does |
 |---|---|---|
-| `orrery-wled` | The printer's host, as an agent | Reads the config, follows the printer's state, sets up controllers, and tells them what to play |
-| WLED with an orrery usermod | Each LED controller | Plays effects, takes setup and commands over serial or CAN, and reports the hash of its setup |
-| The LED config | orrery's config | Everything about the LEDs, in one place |
+| `orrery-lighting` | The printer's host, as an agent (`lighting`) | Reads the config, follows the printer's state, deploys to controllers, and updates live inputs |
+| WLED (stock in Stage 1, optional usermod later) | Each LED controller | Plays effects locally; later takes setup and commands over serial or CAN, and reports a setup hash |
+| The lighting config | `[lighting.*]` in `orrery.toml` (or `--config`) | Human-readable lighting setup in one place, without WLED-specific terminology |
 
 A **usermod** is WLED's way to add features: C++ code built into the firmware, without forking
 WLED.
@@ -133,69 +135,89 @@ it with one line in `printer.cfg`, such as `[include agents/wled/macros.cfg]`.
 
 ## The config
 
-**The LED config goes in `orrery.toml`** by default (user, 2026-11-22). The agent never reads a
-file: it asks orrery for its config, so it doesn't need to know where the file is, and it works
-the same when it runs on another machine.
+**The lighting config goes under `[lighting.*]` in `orrery.toml`** by default (user, 2026-12-03).
+The agent never reads `orrery.toml` directly: it asks orrery for its config through
+`orrery.agent.config`, so it works the same when it runs on another machine.
 
-Most of this exists already. `orrery.agent.config` returns an agent's own table as typed JSON,
-and the tables nested under `[agent.wled]`, such as `[agent.wled.controller.case]`, come with
-it. The Spoolman agent already uses it.
+- **Human-readable naming:** User-facing config avoids WLED-specific names and raw wire units
+  (`0..=255`, deciseconds, effect IDs) in favor of clear concepts (`[lighting.controller.<name>]`,
+  `[lighting.animation.<name>]`, `type = "thermometer"`, `brightness` in `0..=100%`, `transition`
+  in seconds). WLED is kept strictly as a controller backend (`backend = "wled"`).
+- **Distinct from `moonraker.conf`:** `orrery.toml` and `moonraker.conf` are two distinct
+  configurations; lighting lives only in `orrery.toml` (or `--config`), with no shared namespace
+  with Moonraker's `[wled]` sections.
+- **Built-in agent:** When any `[lighting]` or `[lighting.*]` section is present, orrery starts
+  `orrery-lighting` from its own folder as the `lighting` agent, overridable via `[agent.lighting]`.
 
 **A separate file for big setups** is the agent's own flag, `--config <file>`, not an option in
 `orrery.toml` (user, 2026-11-22). The file is where the agent runs, and `orrery.toml` shouldn't
 need to know about the agent's machine. With the flag, the agent reads its settings from that
 file and doesn't ask orrery. A relative path is relative to the agent's working folder.
 
-orrery needs nothing new for this. The plugin interface note already says agents can read
-their settings from orrery's config or from their own file.
-
 ```
-orrery-wled --config ~/printer_data/config/leds.toml
+orrery-lighting --config ~/printer_data/config/leds.toml
 ```
 
-This sketch only shows the shape. The names and layout get decided when it's built.
+### Stage 1 config shape
+
+Stage 1 starts with a single, minimal animation—a `thermometer` driven by a Klipper heater or
+temperature sensor—deployed live to stock WLED's RAM over IP (`POST /json/state`):
 
 ```toml
-[agent.wled]
-command = "~/orrery/agents/orrery-wled"
+[lighting.controller.case]
+backend = "wled"                    # default "wled"
+host = "192.168.1.50"               # IP address only in Stage 1
+segments = { bed = [0, 10], hotend = [10, 20] }
 
-[agent.wled.controller.case]
-transport = "serial"
-port = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_XX:XX:XX:XX:XX:XX-if00"
-leds = 20
-color_order = "GRB"
-segments = { left = [0, 10], right = [10, 20] }
-
-[agent.wled.effect.heating]
-"case.left" = { effect = "Percent", input = "heater_bed", colors = ["#00ffff", "#ff0000"] }
-"case.right" = { effect = "Percent", input = "extruder", colors = ["#00ffff", "#ff0000"] }
-
-[agent.wled.state]
-error = { effect = "critical", priority = 100 }
-meshing = { effect = "meshing", priority = 50 }
-heating = { effect = "heating", priority = 40 }
-idle = { effect = "standby", priority = 0 }
+[lighting.animation.bed_thermometer]
+target = "case.bed"                 # "<controller>" or "<controller>.<segment>"
+type = "thermometer"
+heater = "heater_bed"               # any Klipper heater or temperature sensor
+min_temp = 25.0                     # °C (default: 25.0)
+max_temp = 70.0                     # °C (default: 70.0, or "target")
+colors = ["#0066ff", "#ff2200"]     # cool -> hot color stops (or single color)
+background = "#000000"              # unfilled LEDs (default: "#000000")
+brightness = 50                     # 0-100% (default: 100)
+reverse = false                     # optional fill direction flip
+transition = 0.5                    # seconds (default: 0.5)
 ```
 
-Effect names are WLED's. The agent asks each controller for its list of effects, and turns the
-names into WLED's numbers, so a config doesn't break when a WLED version renumbers its effects.
+- **Default `max_temp = 70.0` °C** (user, 2026-12-03): hot enough to cause burns on prolonged touch,
+  so the bar stays meaningful during cooldown and on passive sensors. Users can override it with
+  another fixed temperature or `"target"` to track the heater's active setpoint.
+- **Disconnected / shutdown state:** displays `0%` fill in Stage 1. This will be revisited later
+  with safety in mind (for example, keeping a residual-heat or fault indication when Klipper drops).
+- **Dynamic effect resolution:** The WLED backend asks each controller for `/json/eff` and resolves
+  effect names (such as `"Percent"` for `thermometer`) to IDs at runtime rather than hardcoding
+  numbers. It assumes latest stock WLED (0.15.x).
+- **Live RAM deployment only:** Stage 1 never writes presets (`psave`) or `/json/cfg` to flash.
+  Saving presets must be a deliberate feature in a later stage so flash wear stays under control.
 
 ## The order of work
 
-1. **The agent with stock WLED,** over serial and IP. It has the states and their priorities,
-   the published macro, inputs, and the whole config in one place. orrery gains the method
-   that lets an agent write into its own config folder. On each change it sends the
-   complete state. This already fixes the "four places" problem for anyone with stock WLED.
-2. **The usermod:** setting up a controller from the config over serial, the heartbeat and
-   "host lost" effect, and custom effects where WLED's don't fit.
-3. **CAN,** for controllers with a transceiver.
-4. **Flashing:** `espflash` is pure Rust, so the agent could flash a prebuilt image over USB the
-   first time.
+1. **Stage 1 — `orrery-lighting` with stock WLED over IP (RAM-only, thermometer):** `[lighting.*]`
+   config (plus `--config`), IP-only HTTP JSON deployment (`POST /json/state`), and the
+   heater-temperature `thermometer` animation. Proves the separation between lighting and printer
+   and tests the config shape with minimal surface area.
+2. **Stage 2 — States, priorities, deliberate preset saving, and macros:** state tables, more
+   built-in animations, deliberate preset persistence (controlling flash wear), remote methods /
+   published macros, and optional `.local` (mDNS) resolution via Avahi D-Bus for static musl builds.
+3. **Stage 3 — Serial transport and usermod:** setting up a controller from the config over serial,
+   the heartbeat and "host lost" effect, and custom effects where stock WLED's don't fit.
+4. **Stage 4 — CAN and flashing:** CAN bus support for controllers with a transceiver, and first-time
+   flashing via `espflash`.
 
-Step 1 is useful by itself, and it tests the shape of the config before any firmware work.
+Stage 1 is useful by itself, and it tests the shape of the config before any firmware work.
 
 ## Left for later
 
+- **Display grids (2D LED matrices):** open question (user, 2026-12-03) whether to support 2D LED
+  grids/matrices in the future (e.g., WLED's 2D matrix layouts, icons, text, or 2D meters) and how
+  that would extend controller geometry and target definitions beyond 1D `[start, stop)` segments.
+- **Safety on disconnect:** revisit what a thermometer or status animation should show when Klippy
+  disconnects or shuts down (Stage 1 defaults to `0%`).
+- **Deliberate preset saving & flash wear:** saving compiled presets to controller flash must be an
+  explicit, deliberate mechanism (change-hashed / opt-in) rather than writing on every state update.
 - **Moonraker's `[wled]` and `machine.wled.*`:** left open (user, 2026-11-22). They might come
   later as part of `[moonraker_compat]`, but this design puts no effort into them.
 - **Messages on the wire:** designed with the final design (user, 2026-11-22). CAN frames hold
