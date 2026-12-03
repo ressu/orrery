@@ -197,7 +197,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .spawn()
         .unwrap();
 
-    // 1. Initial RAM deployment resolves "Percent" -> fx 2 and sends 0% at 25°C.
+    // 1. Initial RAM deployment sets segment 0 to 0% at 25°C via `seg[].i` range syntax.
     let initial = wled.next_state().await;
     assert_eq!(initial["on"], true);
     assert_eq!(initial["bri"], 255);
@@ -206,13 +206,10 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
     assert_eq!(initial["seg"][0]["n"], "bed_thermometer");
     assert_eq!(initial["seg"][0]["start"], 0);
     assert_eq!(initial["seg"][0]["stop"], 10);
-    assert_eq!(initial["seg"][0]["fx"], 2);
+    assert_eq!(initial["seg"][0]["fx"], 0);
     assert_eq!(initial["seg"][0]["pal"], 0);
-    assert_eq!(initial["seg"][0]["o1"], true);
     assert_eq!(initial["seg"][0]["bri"], 128);
-    assert_eq!(initial["seg"][0]["ix"], 0);
-    assert_eq!(initial["seg"][0]["col"][0], json!([0, 0, 255]));
-    assert_eq!(initial["seg"][0]["col"][1], json!([0, 0, 0]));
+    assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
 
     // Ensure Klipper heater subscription happened.
     let sub = tokio::time::timeout(Duration::from_secs(5), subscribed_rx.recv())
@@ -231,8 +228,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let heated = wled.next_state().await;
     assert_eq!(heated["seg"][0]["id"], 0);
-    assert_eq!(heated["seg"][0]["ix"], 50);
-    assert_eq!(heated["seg"][0]["col"][0], json!([128, 0, 128]));
+    assert_eq!(heated["seg"][0]["i"], json!([0, 5, [128, 0, 128], 5, 10, [0, 0, 0]]));
 
     // 3. Klippy disconnects -> resets thermometer to 0%.
     notify_tx
@@ -244,8 +240,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let reset = wled.next_state().await;
     assert_eq!(reset["seg"][0]["id"], 0);
-    assert_eq!(reset["seg"][0]["ix"], 0);
-    assert_eq!(reset["seg"][0]["col"][0], json!([0, 0, 255]));
+    assert_eq!(reset["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
 
     assert!(child.try_wait().unwrap().is_none());
 }
@@ -329,7 +324,7 @@ heater = "nonexistent_heater"
     let deployed = wled.next_state().await;
     assert_eq!(deployed["seg"][0]["start"], 0);
     assert_eq!(deployed["seg"][0]["stop"], 12);
-    assert_eq!(deployed["seg"][0]["fx"], 1);
+    assert_eq!(deployed["seg"][0]["fx"], 0);
 
     // Wait for the unknown-heater warning to be reported.
     let deadline = tokio::time::sleep(Duration::from_secs(10));

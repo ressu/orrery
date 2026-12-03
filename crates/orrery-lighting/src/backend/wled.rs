@@ -1,7 +1,8 @@
 //! Stock WLED (0.15.x) HTTP JSON backend.
 //!
 //! Stage 1 performs live RAM deployment via `POST /json/state` only (never writing presets or
-//! `/json/cfg` to flash). Effect IDs are resolved dynamically from `GET /json/eff`.
+//! `/json/cfg` to flash). Thermometer bars are rendered via WLED's individual-LED range syntax
+//! (`seg[].i`) so updates are flicker-free and O(1) in segment length.
 
 use std::time::Duration;
 
@@ -10,9 +11,6 @@ use serde_json::{Value, json};
 
 use crate::animation::ThermometerFrame;
 use crate::config::{AnimationConfig, AnimationKind, ControllerConfig, SegmentBounds};
-
-/// WLED built-in effect used to render a 1D thermometer bar.
-pub const PERCENT_EFFECT_NAME: &str = "Percent";
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -75,15 +73,6 @@ impl WledClient {
         resp.json::<WledInfo>().await.map_err(|e| format!("invalid /json/info JSON: {e}"))
     }
 
-    pub async fn fetch_effects(&self) -> Result<Vec<String>, String> {
-        let url = format!("{}/json/eff", self.base_url);
-        let resp = self.http.get(&url).send().await.map_err(|e| format!("GET /json/eff failed: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("GET /json/eff returned HTTP {}", resp.status()));
-        }
-        resp.json::<Vec<String>>().await.map_err(|e| format!("invalid /json/eff JSON: {e}"))
-    }
-
     pub async fn post_state(&self, state: &Value) -> Result<(), String> {
         let url = format!("{}/json/state", self.base_url);
         let resp =
@@ -95,11 +84,6 @@ impl WledClient {
     }
 }
 
-/// Resolves an effect name (case-insensitively) against WLED's `/json/eff` list.
-pub fn find_effect_id(effects: &[String], name: &str) -> Option<u16> {
-    effects.iter().position(|e| e.eq_ignore_ascii_case(name)).and_then(|i| u16::try_from(i).ok())
-}
-
 /// Converts human-readable brightness (`0..=100%`) to WLED's `0..=255` scale.
 pub fn brightness_to_wled(percent: u8) -> u8 {
     let clamped = u16::from(percent.min(100));
@@ -109,6 +93,29 @@ pub fn brightness_to_wled(percent: u8) -> u8 {
 /// Converts transition duration in seconds to WLED deciseconds (`tt`).
 pub fn transition_to_deciseconds(secs: f64) -> u16 {
     (secs.clamp(0.0, 6553.5) * 10.0).round() as u16
+}
+
+/// Quantizes `percent` (`0..=100`) to a segment's LED count so `Percent` (`ix`) is only sent when
+/// the number of lit LEDs actually changes, avoiding unnecessary `Percent` resets on WLED.
+pub fn quantize_percent(percent: u8, led_count: u16) -> u8 {
+    if percent == 0 || percent >= 100 || led_count == 0 || led_count >= 100 {
+        return percent.min(100);
+    }
+    let led_count = u32::from(led_count);
+    let step = ((u32::from(percent) * led_count + 50) / 100).clamp(1, led_count);
+    ((step * 100 + led_count / 2) / led_count).min(100) as u8
+}
+
+/// Applies `quantize_percent` to each frame using its bound segment's LED count.
+pub fn quantize_frames(segments: &[BoundSegment], frames: &[ThermometerFrame]) -> Vec<ThermometerFrame> {
+    segments
+        .iter()
+        .zip(frames)
+        .map(|(seg, frame)| {
+            let led_count = seg.bounds.stop.saturating_sub(seg.bounds.start);
+            ThermometerFrame { percent: quantize_percent(frame.percent, led_count), ..*frame }
+        })
+        .collect()
 }
 
 /// Resolves a controller's animations into concrete WLED segments, checking `leds.count` and
@@ -178,11 +185,45 @@ pub fn bind_segments(
     (bound, warnings)
 }
 
+/// Builds WLED `seg[].i` range triples (`[start, stop, [r, g, b], ...]`) for a 1D thermometer
+/// bar of `len` LEDs filled to `percent`.
+fn bar_ranges(seg: &BoundSegment, frame: &ThermometerFrame) -> Vec<Value> {
+    let len = seg.bounds.stop.saturating_sub(seg.bounds.start);
+    if len == 0 {
+        return Vec::new();
+    }
+    let lit = if frame.percent == 0 {
+        0
+    } else if frame.percent >= 100 {
+        len
+    } else {
+        ((u32::from(frame.percent) * u32::from(len) + 50) / 100).clamp(1, u32::from(len)) as u16
+    };
+    let fg = json!(frame.color.as_array());
+    let bg = json!(frame.background.as_array());
+
+    let mut out = Vec::with_capacity(6);
+    if !seg.reverse {
+        if lit > 0 {
+            out.extend([json!(0), json!(lit), fg]);
+        }
+        if lit < len {
+            out.extend([json!(lit), json!(len), bg]);
+        }
+    } else {
+        let unlit = len - lit;
+        if unlit > 0 {
+            out.extend([json!(0), json!(unlit), bg]);
+        }
+        if lit > 0 {
+            out.extend([json!(unlit), json!(len), fg]);
+        }
+    }
+    out
+}
+
 /// Builds the full RAM deployment payload sent on connect/reconnect.
-///
-/// Uses `o1: true` ("One color" on WLED's `Percent` effect) so `col[0]` controls the active bar
-/// color and `col[1]` stays strictly the unfilled `background` without palette bleed.
-pub fn build_deploy_state(percent_fx: u16, segments: &[BoundSegment], frames: &[ThermometerFrame]) -> Value {
+pub fn build_deploy_state(segments: &[BoundSegment], frames: &[ThermometerFrame]) -> Value {
     let tt = segments.iter().map(|s| s.transition_ds).max().unwrap_or(5);
     let segs: Vec<Value> = segments
         .iter()
@@ -198,14 +239,12 @@ pub fn build_deploy_state(percent_fx: u16, segments: &[BoundSegment], frames: &[
                 "of": 0,
                 "frz": false,
                 "mi": false,
-                "rev": s.reverse,
+                "rev": false,
                 "on": true,
                 "bri": s.brightness,
-                "fx": percent_fx,
+                "fx": 0,
                 "pal": 0,
-                "ix": f.percent,
-                "o1": true,
-                "col": [f.color.as_array(), f.background.as_array(), [0, 0, 0]],
+                "i": bar_ranges(s, f),
             })
         })
         .collect();
@@ -233,8 +272,7 @@ pub fn build_delta_state(
         tt = tt.max(seg.transition_ds);
         changed.push(json!({
             "id": seg.seg_id,
-            "ix": cur.percent,
-            "col": [cur.color.as_array(), cur.background.as_array()],
+            "i": bar_ranges(seg, cur),
         }));
     }
     if changed.is_empty() {
@@ -260,10 +298,13 @@ mod tests {
         assert_eq!(transition_to_deciseconds(0.5), 5);
         assert_eq!(transition_to_deciseconds(1.25), 13);
 
-        let effs = vec!["Solid".into(), "Blink".into(), "Percent".into()];
-        assert_eq!(find_effect_id(&effs, "Percent"), Some(2));
-        assert_eq!(find_effect_id(&effs, "percent"), Some(2));
-        assert_eq!(find_effect_id(&effs, "Missing"), None);
+        // Quantizing to 7 LEDs collapses intermediate 1% steps into per-LED buckets.
+        assert_eq!(quantize_percent(0, 7), 0);
+        assert_eq!(quantize_percent(10, 7), 14);
+        assert_eq!(quantize_percent(15, 7), 14);
+        assert_eq!(quantize_percent(50, 7), 57);
+        assert_eq!(quantize_percent(100, 7), 100);
+        assert_eq!(quantize_percent(42, 120), 42);
     }
 
     #[test]
@@ -299,21 +340,20 @@ heater = "extruder"
         let f0 = ThermometerFrame { percent: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
         let f1 = ThermometerFrame { percent: 50, color: Color::new(128, 68, 128), background: Color::BLACK };
 
-        let deploy = build_deploy_state(98, &bound, &[f0, f0]);
+        let deploy = build_deploy_state(&bound, &[f0, f0]);
         assert_eq!(deploy["on"], true);
         assert_eq!(deploy["bri"], 255);
         assert_eq!(deploy["tt"], 5);
-        assert_eq!(deploy["seg"][0]["fx"], 98);
+        assert_eq!(deploy["seg"][0]["fx"], 0);
         assert_eq!(deploy["seg"][0]["pal"], 0);
-        assert_eq!(deploy["seg"][0]["o1"], true);
         assert_eq!(deploy["seg"][0]["bri"], 128);
-        assert_eq!(deploy["seg"][0]["ix"], 0);
+        assert_eq!(deploy["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
         assert!(deploy.get("psave").is_none());
 
         assert!(build_delta_state(&bound, &[f0, f0], &[f0, f0]).is_none());
         let delta = build_delta_state(&bound, &[f0, f0], &[f1, f0]).unwrap();
         assert_eq!(delta["seg"].as_array().unwrap().len(), 1);
         assert_eq!(delta["seg"][0]["id"], 0);
-        assert_eq!(delta["seg"][0]["ix"], 50);
+        assert_eq!(delta["seg"][0]["i"], json!([0, 5, [128, 68, 128], 5, 10, [0, 0, 0]]));
     }
 }

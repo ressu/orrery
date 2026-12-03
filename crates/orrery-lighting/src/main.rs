@@ -20,9 +20,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use animation::{SensorReading, ThermometerFrame, evaluate_thermometer};
-use backend::wled::{
-    BoundSegment, PERCENT_EFFECT_NAME, WledClient, bind_segments, build_delta_state, build_deploy_state, find_effect_id,
-};
+use backend::wled::{BoundSegment, WledClient, bind_segments, build_delta_state, build_deploy_state, quantize_frames};
 use config::{AnimationConfig, AnimationKind, BackendKind, ControllerConfig, LightingConfig, MaxTemp};
 
 const NAME: &str = "lighting";
@@ -450,9 +448,6 @@ impl Lighting {
         readings: &HashMap<String, SensorReading>,
     ) -> Result<Deployed, String> {
         let info = client.fetch_info().await?;
-        let effects = client.fetch_effects().await?;
-        let percent_fx = find_effect_id(&effects, PERCENT_EFFECT_NAME)
-            .ok_or_else(|| format!("WLED firmware does not expose the {PERCENT_EFFECT_NAME:?} effect in /json/eff"))?;
 
         let anim_refs: Vec<&AnimationConfig> = animations.iter().collect();
         let (bound, warnings) = bind_segments(controller, &anim_refs, &info);
@@ -463,8 +458,8 @@ impl Lighting {
             return Ok(Deployed { bound, last_frames: Vec::new(), warnings });
         }
 
-        let frames = evaluate_bound(&bound, animations, readings);
-        let payload = build_deploy_state(percent_fx, &bound, &frames);
+        let frames = quantize_frames(&bound, &evaluate_bound(&bound, animations, readings));
+        let payload = build_deploy_state(&bound, &frames);
         client.post_state(&payload).await?;
         tracing::info!(
             "Deployed {} animation(s) to WLED controller {} ({}, firmware {}, {} LEDs)",
@@ -500,7 +495,7 @@ impl Lighting {
             }
             let current_frames = {
                 let readings = readings_rx.borrow_and_update();
-                evaluate_bound(bound, animations, &readings)
+                quantize_frames(bound, &evaluate_bound(bound, animations, &readings))
             };
             if let Some(delta) = build_delta_state(bound, &last_frames, &current_frames) {
                 tracing::debug!("Updating WLED controller {}: {delta}", controller.name);
