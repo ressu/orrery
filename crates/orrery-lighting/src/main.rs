@@ -301,6 +301,7 @@ impl Lighting {
         let Some(agent) = self.agent() else { return };
         let Some(cfg) = self.config() else { return };
         let heaters = configured_heaters(cfg);
+        let subscribe_all_heaters = subscribes_all_heaters(cfg);
 
         self.status.send_modify(|s| {
             s.klippy_connected = true;
@@ -311,7 +312,7 @@ impl Lighting {
         let mut available_heaters: Option<BTreeSet<String>> = None;
         let mut available_all: Option<BTreeSet<String>> = None;
 
-        if !heaters.is_empty()
+        if (!heaters.is_empty() || subscribe_all_heaters)
             && let Ok(reply) = agent
                 .call(
                     "printer.objects.query",
@@ -346,6 +347,11 @@ impl Lighting {
             }
             let fields = if is_heater { json!(["temperature", "target"]) } else { json!(["temperature"]) };
             objects.insert(heater_name.clone(), fields);
+        }
+        if subscribe_all_heaters && let Some(all_heaters) = &available_heaters {
+            for heater_name in all_heaters {
+                objects.entry(heater_name.clone()).or_insert_with(|| json!(["temperature", "target"]));
+            }
         }
 
         if needs_printer_state_objects(cfg) {
@@ -819,6 +825,10 @@ fn configured_heaters(cfg: &LightingConfig) -> BTreeMap<String, bool> {
         }
     }
     out
+}
+
+fn subscribes_all_heaters(cfg: &LightingConfig) -> bool {
+    cfg.scenes.values().any(|s| s.on.iter().any(|t| matches!(t, Trigger::Heating(heaters) if heaters.is_empty())))
 }
 
 fn needs_printer_state_objects(cfg: &LightingConfig) -> bool {

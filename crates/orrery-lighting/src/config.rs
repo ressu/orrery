@@ -528,19 +528,19 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         }),
         "blink" => AnimationKind::Blink(BlinkConfig {
             color: parse_single_color(table, Color::DEFAULT_HOT)?,
-            background: parse_optional_color(table, "background", Color::BLACK)?,
+            background: parse_background(table, Color::BLACK)?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             duty_cycle: parse_percent(table, "duty_cycle", 50)?,
         }),
         "chase" => AnimationKind::Chase(ChaseConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
-            background: parse_optional_color(table, "background", Color::BLACK)?,
+            background: parse_background(table, Color::BLACK)?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             width: parse_percent(table, "width", 30)?,
         }),
         "scanner" => AnimationKind::Scanner(ScannerConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
-            background: parse_optional_color(table, "background", Color::BLACK)?,
+            background: parse_background(table, Color::BLACK)?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             trail: parse_percent(table, "trail", 50)?,
             dual: parse_bool(table, "dual", false)?,
@@ -552,7 +552,7 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         "thermometer" => AnimationKind::Thermometer(parse_thermometer(table)?),
         "progress" => {
             let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?;
-            let background = parse_bar_background(table, &colors)?;
+            let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
             AnimationKind::Progress(ProgressConfig { colors, background })
         }
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
@@ -606,14 +606,7 @@ fn parse_scene(
     for (key, value) in table {
         if matches!(
             key.as_str(),
-            "on" | "heater"
-                | "heaters"
-                | "priority"
-                | "duration"
-                | "next"
-                | "cancel_on_change"
-                | "brightness"
-                | "transition"
+            "on" | "priority" | "duration" | "next" | "cancel_on_change" | "brightness" | "transition"
         ) {
             continue;
         }
@@ -740,42 +733,8 @@ fn resolve_applied(
 }
 
 fn parse_triggers(table: &Map<String, Value>) -> Result<Vec<Trigger>, String> {
-    let scene_heaters = match (table.get("heater"), table.get("heaters")) {
-        (Some(_), Some(_)) => return Err("set either heater or heaters, not both".into()),
-        (Some(Value::String(s)), None) => {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return Err("heater can't be empty".into());
-            }
-            vec![trimmed.to_owned()]
-        }
-        (Some(other), None) => return Err(format!("heater: expected a Klipper heater name, got {other}")),
-        (None, Some(Value::Array(items))) => {
-            if items.is_empty() {
-                return Err("heaters must contain at least one heater name".into());
-            }
-            items
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| format!("heaters: expected non-empty heater names, got {v}"))
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        }
-        (None, Some(other)) => return Err(format!("heaters: expected a list of heater names, got {other}")),
-        (None, None) => Vec::new(),
-    };
-
     let raw: Vec<String> = match table.get("on") {
-        None => {
-            if !scene_heaters.is_empty() {
-                return Err("heater/heaters is only valid when `on = \"heating\"` is set".into());
-            }
-            return Ok(Vec::new());
-        }
+        None => return Ok(Vec::new()),
         Some(Value::String(s)) => vec![s.trim().to_owned()],
         Some(Value::Array(items)) => items
             .iter()
@@ -786,48 +745,47 @@ fn parse_triggers(table: &Map<String, Value>) -> Result<Vec<Trigger>, String> {
         Some(other) => return Err(format!("on: expected a trigger name or list, got {other}")),
     };
 
-    let mut triggers = Vec::with_capacity(raw.len());
-    let mut used_scene_heaters = false;
-    for entry in raw {
-        let lower = entry.to_ascii_lowercase();
-        if lower == "heating" {
-            if scene_heaters.is_empty() {
-                return Err("on = \"heating\" requires heater = \"<name>\" (or \"heating:<name>\")".into());
-            }
-            used_scene_heaters = true;
-            triggers.push(Trigger::Heating(scene_heaters.clone()));
-            continue;
+    raw.into_iter().map(|entry| parse_trigger_entry(&entry)).collect()
+}
+
+fn parse_trigger_entry(entry: &str) -> Result<Trigger, String> {
+    let (name, args) = if entry.contains('[') || entry.contains(']') {
+        let (raw_name, raw_args) = entry
+            .strip_suffix(']')
+            .and_then(|s| s.split_once('['))
+            .ok_or_else(|| format!("on: malformed trigger {entry:?}; expected \"trigger\" or \"trigger[arg, ...]\""))?;
+        let name = raw_name.trim().to_ascii_lowercase();
+        let args: Vec<String> =
+            raw_args.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        if args.is_empty() {
+            return Err(format!("on: {name}[...] requires at least one argument"));
         }
-        if let Some(rest) = entry.strip_prefix("heating:").or_else(|| entry.strip_prefix("HEATING:")) {
-            let heater = rest.trim();
-            if heater.is_empty() {
-                return Err("on = \"heating:<name>\" requires a heater name after ':'".into());
-            }
-            triggers.push(Trigger::Heating(vec![heater.to_owned()]));
-            continue;
-        }
-        let trigger = match lower.as_str() {
-            "error" => Trigger::Error,
-            "paused" => Trigger::Paused,
-            "printing" => Trigger::Printing,
-            "complete" | "done" => Trigger::Complete,
-            "cancelled" => Trigger::Cancelled,
-            "busy" => Trigger::Busy,
-            "ready" | "idle" => Trigger::Ready,
-            "standby" => Trigger::Standby,
-            "disconnected" => Trigger::Disconnected,
-            _ => {
-                return Err(format!(
-                    "on: unknown printer trigger {entry:?}; expected one of: error, paused, heating:<heater>, printing, complete, cancelled, busy, ready, standby, disconnected"
-                ));
-            }
-        };
-        triggers.push(trigger);
+        (name, args)
+    } else {
+        (entry.trim().to_ascii_lowercase(), Vec::new())
+    };
+
+    if name == "heating" {
+        return Ok(Trigger::Heating(args));
     }
-    if !scene_heaters.is_empty() && !used_scene_heaters {
-        return Err("heater/heaters is only valid when `on = \"heating\"` is set".into());
+    if !args.is_empty() {
+        return Err(format!("on: trigger {name:?} does not accept arguments"));
     }
-    Ok(triggers)
+
+    match name.as_str() {
+        "error" => Ok(Trigger::Error),
+        "paused" => Ok(Trigger::Paused),
+        "printing" => Ok(Trigger::Printing),
+        "complete" | "done" => Ok(Trigger::Complete),
+        "cancelled" => Ok(Trigger::Cancelled),
+        "busy" => Ok(Trigger::Busy),
+        "ready" | "idle" => Ok(Trigger::Ready),
+        "standby" => Ok(Trigger::Standby),
+        "disconnected" => Ok(Trigger::Disconnected),
+        _ => Err(format!(
+            "on: unknown printer trigger {entry:?}; expected one of: error, paused, heating, heating[<heater>], printing, complete, cancelled, busy, ready, standby, disconnected"
+        )),
+    }
 }
 
 fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, String> {
@@ -857,14 +815,14 @@ fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, St
     }
 
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
-    let background = parse_bar_background(table, &colors)?;
+    let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
 
     Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background })
 }
 
-fn parse_bar_background(table: &Map<String, Value>, colors: &[Color]) -> Result<Color, String> {
+fn parse_background(table: &Map<String, Value>, default: Color) -> Result<Color, String> {
     let base = match table.get("background") {
-        None => colors.first().copied().unwrap_or(Color::DEFAULT_COOL),
+        None => default,
         Some(Value::String(s)) => Color::parse(s)?,
         Some(other) => return Err(format!("background: expected a hex color string, got {other}")),
     };
@@ -931,14 +889,6 @@ fn parse_colors(table: &Map<String, Value>, default: Vec<Color>) -> Result<Vec<C
         (None, Some(Value::String(s))) => Ok(vec![Color::parse(s)?]),
         (None, Some(other)) => Err(format!("color: expected a hex color string, got {other}")),
         (None, None) => Ok(default),
-    }
-}
-
-fn parse_optional_color(table: &Map<String, Value>, key: &str, default: Color) -> Result<Color, String> {
-    match table.get(key) {
-        None => Ok(default),
-        Some(Value::String(s)) => Color::parse(s),
-        Some(other) => Err(format!("{key}: expected a hex color string, got {other}")),
     }
 }
 
@@ -1085,35 +1035,77 @@ segments = { left = [0, 10], right = [10, 20] }
     }
 
     #[test]
-    fn requires_heater_for_heating_trigger() {
-        let missing = r##"
+    fn parses_heating_trigger_arguments_and_rejects_invalid_syntax() {
+        let bad = r##"
 [lighting.controller.case]
 host = "192.168.1.50"
 
-[lighting.scene.heating]
-on = "heating"
+[lighting.scene.empty_arg]
+on = "heating[]"
+"case" = { type = "solid", color = "#ff4400" }
+
+[lighting.scene.unexpected_arg]
+on = "ready[heater_bed]"
 "case" = { type = "solid", color = "#ff4400" }
 "##;
-        let (cfg, warnings) = parse_toml_file(missing).unwrap();
-        assert!(!cfg.scenes.contains_key("heating"));
-        assert!(warnings[0].contains("requires heater"));
+        let (cfg, warnings) = parse_toml_file(bad).unwrap();
+        assert!(!cfg.scenes.contains_key("empty_arg"));
+        assert!(!cfg.scenes.contains_key("unexpected_arg"));
+        assert_eq!(warnings.len(), 2);
 
         let ok = r##"
 [lighting.controller.case]
 host = "192.168.1.50"
 
-[lighting.scene.heating_bed]
+[lighting.scene.heating_any]
 on = "heating"
-heater = "heater_bed"
 "case" = { type = "solid", color = "#ff4400" }
 
-[lighting.scene.heating_hotend]
-on = "heating:extruder"
+[lighting.scene.heating_bed]
+on = "heating[heater_bed]"
+"case" = { type = "solid", color = "#ff4400" }
+
+[lighting.scene.heating_both]
+on = "heating[heater_bed, extruder]"
 "case" = { type = "solid", color = "#ff0000" }
 "##;
         let (cfg, warnings) = parse_toml_file(ok).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.scenes["heating_any"].on, vec![Trigger::Heating(Vec::new())]);
         assert_eq!(cfg.scenes["heating_bed"].on, vec![Trigger::Heating(vec!["heater_bed".into()])]);
-        assert_eq!(cfg.scenes["heating_hotend"].on, vec![Trigger::Heating(vec!["extruder".into()])]);
+        assert_eq!(cfg.scenes["heating_both"].on, vec![Trigger::Heating(vec!["heater_bed".into(), "extruder".into()])]);
+    }
+
+    #[test]
+    fn scales_background_brightness_on_effect_animations() {
+        let toml = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+
+[lighting.animation.chase_default_bg]
+type = "chase"
+color = "#0066ff"
+
+[lighting.animation.chase_dim_bg]
+type = "chase"
+color = "#0066ff"
+background = "#ff0000"
+background_brightness = 20
+
+[lighting.animation.blink_default_bg_bri]
+type = "blink"
+background = "#646464"
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let AnimationKind::Chase(default_chase) = &cfg.animations["chase_default_bg"].kind else { panic!() };
+        assert_eq!(default_chase.background, Color::BLACK);
+
+        let AnimationKind::Chase(dim_chase) = &cfg.animations["chase_dim_bg"].kind else { panic!() };
+        assert_eq!(dim_chase.background, Color::new(51, 0, 0));
+
+        let AnimationKind::Blink(blink) = &cfg.animations["blink_default_bg_bri"].kind else { panic!() };
+        assert_eq!(blink.background, Color::new(15, 15, 15));
     }
 }

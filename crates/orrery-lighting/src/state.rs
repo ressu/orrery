@@ -36,7 +36,13 @@ impl PrinterStatus {
             Trigger::Printing => self.print_state.as_deref() == Some("printing"),
             Trigger::Complete => self.print_state.as_deref() == Some("complete"),
             Trigger::Cancelled => self.print_state.as_deref() == Some("cancelled"),
-            Trigger::Heating(heaters) => heaters.iter().any(|h| self.is_heater_heating(h)),
+            Trigger::Heating(heaters) => {
+                if heaters.is_empty() {
+                    self.readings.keys().any(|h| self.is_heater_heating(h))
+                } else {
+                    heaters.iter().any(|h| self.is_heater_heating(h))
+                }
+            }
             Trigger::Busy => self.idle_state.as_deref() == Some("Printing"),
             Trigger::Ready => !self.klippy_shutdown && self.idle_state.as_deref() == Some("Ready"),
             Trigger::Standby => !self.klippy_shutdown && self.idle_state.as_deref() == Some("Idle"),
@@ -65,7 +71,7 @@ impl PrinterStatus {
         }
         for (heater, r) in &self.readings {
             if r.target.is_some_and(|t| t > 0.0 && r.temperature < t - 2.0) {
-                names.push(format!("heating:{heater}"));
+                names.push(format!("heating[{heater}]"));
             }
         }
         names
@@ -122,8 +128,7 @@ on = "ready"
 "case.nozzle" = { type = "solid", color = "#ffffff", brightness = 50 }
 
 [lighting.scene.heating]
-on = "heating"
-heater = "heater_bed"
+on = "heating[heater_bed]"
 "case.bar" = { type = "thermometer", heater = "heater_bed" }
 
 [lighting.scene.error]
