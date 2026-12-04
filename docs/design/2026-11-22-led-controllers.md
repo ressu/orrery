@@ -245,11 +245,12 @@ next = "standby"
      methods (`set_scene`, `cancel_timer`, `status`).
    - `orrery-lighting preview` and `list-effects` CLI subcommands, plus `ws://`/`wss://` WebSocket
      transport in `orrery-agent` for standalone or remote connections.
-3. **Stage 3 — Macro publishing, deliberate preset saving, and `.local` mDNS:**
-   - Agent file-publishing method (`agents/lighting/macros.cfg`) once the final macro format is
-     settled.
-   - Opt-in, hash-checked preset persistence (`psave`) and disconnect safety policies.
-   - Optional `.local` (mDNS) resolution via Avahi D-Bus for static musl builds.
+3. **Stage 3 — Deliberate preset saving and hostname / `.local` mDNS resolution:** Complete.
+   - Opt-in, hash-checked WLED preset persistence (`preset_slot`, `preset_scene`,
+     `preset_autoboot`) via `psave` and `/presets.json` + `/json/cfg` (`bootps`).
+   - `.local` mDNS resolution via Avahi D-Bus (with system-resolver fallback) and general
+     hostname support.
+   - Macro publishing dropped from Stage 3 since a single `LED_SCENE` macro suffices.
 4. **Stage 4 — Serial transport, usermod, CAN, and flashing:**
    - Serial and CAN transports, WLED usermod for setup-hash sync / heartbeat / "host lost"
      fallback, and first-time flashing via `espflash`.
