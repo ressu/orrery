@@ -741,10 +741,14 @@ impl Lighting {
                 preset.scene,
                 controller.name
             );
+            // Give ESP8266/ESP32 LittleFS a moment to finish flushing /presets.json before the
+            // immediate live state deploy so WLED doesn't reply with 503 Service Unavailable.
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
         if preset.autoboot && caps.info.leds.bootps != Some(u16::from(preset.slot)) {
             client.post_cfg(&json!({"def": {"ps": preset.slot}})).await?;
             tracing::info!("Configured WLED controller {} to autoboot preset {}", controller.name, preset.slot);
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
         Ok(())
     }
