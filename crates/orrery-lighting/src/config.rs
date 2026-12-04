@@ -41,6 +41,16 @@ impl Color {
         [self.r, self.g, self.b]
     }
 
+    /// Scales a color's channels by `factor` in `[0.0, 1.0]` (used for subtle unlit backgrounds).
+    pub fn dimmed(self, factor: f64) -> Self {
+        let f = factor.clamp(0.0, 1.0);
+        Self {
+            r: (f64::from(self.r) * f).round() as u8,
+            g: (f64::from(self.g) * f).round() as u8,
+            b: (f64::from(self.b) * f).round() as u8,
+        }
+    }
+
     /// Parses `#RRGGBB` or `#RGB` hex colors.
     pub fn parse(text: &str) -> Result<Self, String> {
         let hex = text
@@ -545,11 +555,15 @@ fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationCo
             visual,
         }),
         "thermometer" => AnimationKind::Thermometer(parse_thermometer(table, visual)?),
-        "progress" => AnimationKind::Progress(ProgressConfig {
-            colors: parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?,
-            background: parse_optional_color(table, "background", Color::BLACK)?,
-            visual,
-        }),
+        "progress" => {
+            let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?;
+            let default_bg = colors.first().copied().unwrap_or(Color::DEFAULT_COOL).dimmed(0.08);
+            AnimationKind::Progress(ProgressConfig {
+                colors,
+                background: parse_optional_color(table, "background", default_bg)?,
+                visual,
+            })
+        }
         "wled" => AnimationKind::Wled(parse_wled_effect(table, visual)?),
         other => {
             return Err(format!(
@@ -610,7 +624,8 @@ fn parse_thermometer(table: &Map<String, Value>, visual: CommonVisual) -> Result
     }
 
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
-    let background = parse_optional_color(table, "background", Color::BLACK)?;
+    let default_bg = colors.first().copied().unwrap_or(Color::DEFAULT_COOL).dimmed(0.08);
+    let background = parse_optional_color(table, "background", default_bg)?;
 
     Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, visual })
 }

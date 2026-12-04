@@ -22,8 +22,8 @@ pub struct EffectFrame {
 pub enum RenderedFrame {
     /// A 1D progress/thermometer bar rendered directly via `seg[].i` range triples.
     Bar {
-        /// Fill level in integer percent (`0..=100`).
-        percent: u8,
+        /// Fill level in per-mille (`0..=1000`) for smooth leading-edge LED fade-in.
+        fill_milli: u16,
         /// Active bar color interpolated for the current fraction.
         color: Color,
         /// Unfilled background color.
@@ -31,6 +31,15 @@ pub enum RenderedFrame {
     },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
+}
+
+/// Evaluates a bar animation (`thermometer` or `progress`) from a normalized `0.0..=1.0` fill
+/// fraction.
+pub fn evaluate_bar(fraction: f64, colors: &[Color], background: Color) -> RenderedFrame {
+    let t = fraction.clamp(0.0, 1.0);
+    let fill_milli = (t * 1000.0).round().clamp(0.0, 1000.0) as u16;
+    let color = Color::interpolate(colors, t);
+    RenderedFrame::Bar { fill_milli, color, background }
 }
 
 /// Evaluates any configured animation against the current printer status.
@@ -87,9 +96,7 @@ pub fn evaluate_animation(anim: &AnimationConfig, status: &PrinterStatus) -> Ren
         AnimationKind::Thermometer(t) => evaluate_thermometer(t, status.readings.get(&t.heater)),
         AnimationKind::Progress(p) => {
             let fraction = if status.klippy_connected { status.progress.clamp(0.0, 1.0) } else { 0.0 };
-            let percent = (fraction * 100.0).round().clamp(0.0, 100.0) as u8;
-            let color = Color::interpolate(&p.colors, fraction);
-            RenderedFrame::Bar { percent, color, background: p.background }
+            evaluate_bar(fraction, &p.colors, p.background)
         }
         AnimationKind::Wled(w) => RenderedFrame::Effect(EffectFrame {
             effect_name: w.effect.clone(),
@@ -125,26 +132,15 @@ pub fn evaluate_thermometer(cfg: &ThermometerConfig, reading: Option<&SensorRead
             },
         },
     };
-    let percent = (fraction * 100.0).round().clamp(0.0, 100.0) as u8;
-    let color = Color::interpolate(&cfg.colors, fraction);
-    RenderedFrame::Bar { percent, color, background: cfg.background }
+    evaluate_bar(fraction, &cfg.colors, cfg.background)
 }
 
 /// Evaluates a `Bar` animation at a fixed percentage (`0..=100`), used by CLI `preview`.
 pub fn evaluate_bar_at_percent(anim: &AnimationConfig, percent: u8) -> Option<RenderedFrame> {
-    let pct = percent.min(100);
-    let fraction = f64::from(pct) / 100.0;
+    let fraction = f64::from(percent.min(100)) / 100.0;
     match &anim.kind {
-        AnimationKind::Thermometer(t) => Some(RenderedFrame::Bar {
-            percent: pct,
-            color: Color::interpolate(&t.colors, fraction),
-            background: t.background,
-        }),
-        AnimationKind::Progress(p) => Some(RenderedFrame::Bar {
-            percent: pct,
-            color: Color::interpolate(&p.colors, fraction),
-            background: p.background,
-        }),
+        AnimationKind::Thermometer(t) => Some(evaluate_bar(fraction, &t.colors, t.background)),
+        AnimationKind::Progress(p) => Some(evaluate_bar(fraction, &p.colors, p.background)),
         _ => None,
     }
 }
@@ -176,22 +172,22 @@ mod tests {
         let cfg = thermometer(MaxTemp::Fixed(DEFAULT_MAX_TEMP)); // 25..70
         assert_eq!(
             evaluate_thermometer(&cfg, None),
-            RenderedFrame::Bar { percent: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
 
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 20.0, target: Some(0.0) })),
-            RenderedFrame::Bar { percent: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
 
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 47.5, target: Some(0.0) })),
-            RenderedFrame::Bar { percent: 50, color: Color::new(128, 0, 128), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 0, 128), background: Color::BLACK }
         );
 
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 110.0, target: Some(110.0) })),
-            RenderedFrame::Bar { percent: 100, color: Color::new(255, 0, 0), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 1000, color: Color::new(255, 0, 0), background: Color::BLACK }
         );
     }
 
@@ -200,15 +196,15 @@ mod tests {
         let cfg = thermometer(MaxTemp::Target);
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 50.0, target: Some(0.0) })),
-            RenderedFrame::Bar { percent: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 50.0, target: None })),
-            RenderedFrame::Bar { percent: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 65.0, target: Some(105.0) })),
-            RenderedFrame::Bar { percent: 50, color: Color::new(128, 0, 128), background: Color::BLACK }
+            RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 0, 128), background: Color::BLACK }
         );
     }
 }

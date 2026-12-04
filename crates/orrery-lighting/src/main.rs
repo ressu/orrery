@@ -817,7 +817,7 @@ async fn run_preview(
     }
 
     if has_bar && percent.is_none() {
-        let steps = ((duration_secs.max(0.5) * 2.0).round() as usize).max(2);
+        let steps = ((duration_secs.max(0.5) * 5.0).round() as usize).max(5);
         let step_delay = Duration::from_secs_f64(duration_secs.max(0.5) / steps as f64);
         for i in 1..=steps {
             tokio::time::sleep(step_delay).await;

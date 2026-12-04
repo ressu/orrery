@@ -209,7 +209,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
     assert_eq!(initial["seg"][0]["fx"], 0);
     assert_eq!(initial["seg"][0]["pal"], 0);
     assert_eq!(initial["seg"][0]["bri"], 128);
-    assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
+    assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 20]]));
 
     // Ensure Klipper heater subscription happened.
     let sub = tokio::time::timeout(Duration::from_secs(5), subscribed_rx.recv())
@@ -228,7 +228,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let heated = wled.next_state().await;
     assert_eq!(heated["seg"][0]["id"], 0);
-    assert_eq!(heated["seg"][0]["i"], json!([0, 5, [128, 0, 128], 5, 10, [0, 0, 0]]));
+    assert_eq!(heated["seg"][0]["i"], json!([0, 5, [128, 0, 128], 5, 10, [0, 0, 20]]));
 
     // 3. Klippy disconnects -> resets thermometer to 0%.
     notify_tx
@@ -240,7 +240,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let reset = wled.next_state().await;
     assert_eq!(reset["seg"][0]["id"], 0);
-    assert_eq!(reset["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
+    assert_eq!(reset["seg"][0]["i"], json!([0, 10, [0, 0, 20]]));
 
     assert!(child.try_wait().unwrap().is_none());
 }
@@ -544,7 +544,7 @@ animations = ["mesh_scan"]
     assert!(stdout.contains("Scanner"));
     assert!(stdout.contains("Lava"));
 
-    // 2. preview --animation bed_temp --percent 50 deploys 50% (4 of 7 LEDs) and exits.
+    // 2. preview --animation bed_temp --percent 50 deploys 50% (3 full + 1 50% edge LED on 7 LEDs) and exits.
     let prev_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
         .arg("preview")
         .arg("--config")
@@ -556,7 +556,9 @@ animations = ["mesh_scan"]
     assert!(prev_out.status.success(), "{}", String::from_utf8_lossy(&prev_out.stderr));
     let bar = wled.next_state().await;
     assert_eq!(bar["seg"][0]["i"][0], 0);
-    assert_eq!(bar["seg"][0]["i"][1], 4);
+    assert_eq!(bar["seg"][0]["i"][1], 3);
+    assert_eq!(bar["seg"][0]["i"][3], 3);
+    assert_eq!(bar["seg"][0]["i"][4], 4);
 
     // 3. preview --state meshing deploys Scanner and exits.
     let state_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))

@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::animation::{EffectFrame, RenderedFrame};
-use crate::config::{AnimationConfig, ControllerConfig, SegmentBounds};
+use crate::config::{AnimationConfig, Color, ControllerConfig, SegmentBounds};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -135,34 +135,10 @@ pub fn transition_to_deciseconds(secs: f64) -> u16 {
     (secs.clamp(0.0, 6553.5) * 10.0).round() as u16
 }
 
-/// Quantizes `percent` (`0..=100`) to a segment's LED count so bar frames only update when the
-/// number of lit LEDs actually changes.
-pub fn quantize_percent(percent: u8, led_count: u16) -> u8 {
-    if percent == 0 || percent >= 100 || led_count == 0 || led_count >= 100 {
-        return percent.min(100);
-    }
-    let led_count = u32::from(led_count);
-    let step = ((u32::from(percent) * led_count + 50) / 100).clamp(1, led_count);
-    ((step * 100 + led_count / 2) / led_count).min(100) as u8
-}
-
-/// Applies `quantize_percent` to any `Bar` frames using their bound segment's LED count.
-pub fn quantize_frames(segments: &[BoundSegment], frames: &[RenderedFrame]) -> Vec<RenderedFrame> {
-    segments
-        .iter()
-        .zip(frames)
-        .map(|(seg, frame)| match frame {
-            RenderedFrame::Bar { percent, color, background } => {
-                let led_count = seg.bounds.stop.saturating_sub(seg.bounds.start);
-                RenderedFrame::Bar {
-                    percent: quantize_percent(*percent, led_count),
-                    color: *color,
-                    background: *background,
-                }
-            }
-            RenderedFrame::Effect(eff) => RenderedFrame::Effect(eff.clone()),
-        })
-        .collect()
+/// Passes frames through unchanged; `Bar` frames use `fill_milli` (`0..=1000`) directly for
+/// smooth leading-edge LED fade-ins.
+pub fn quantize_frames(_segments: &[BoundSegment], frames: &[RenderedFrame]) -> Vec<RenderedFrame> {
+    frames.to_vec()
 }
 
 /// Resolves a controller's animations into concrete WLED segments, checking `leds.count` and
@@ -233,37 +209,50 @@ pub fn bind_segments(
 }
 
 /// Builds WLED `seg[].i` range triples (`[start, stop, [r, g, b], ...]`) for a 1D bar of `len`
-/// LEDs filled to `percent`.
-fn bar_ranges(seg: &BoundSegment, percent: u8, color: [u8; 3], background: [u8; 3]) -> Vec<Value> {
+/// LEDs filled to `fill_milli` (`0..=1000`), with a smooth leading-edge fade-in on the partial LED.
+fn bar_ranges(seg: &BoundSegment, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
     let len = seg.bounds.stop.saturating_sub(seg.bounds.start);
     if len == 0 {
         return Vec::new();
     }
-    let lit = if percent == 0 {
-        0
-    } else if percent >= 100 {
-        len
+    let clamped = u32::from(fill_milli.min(1000));
+    let exact = clamped * u32::from(len);
+    let full = (exact / 1000) as u16;
+    let rem = (exact % 1000) as f64 / 1000.0;
+    let edge = if full < len && rem > 0.0 {
+        let mixed = Color::interpolate(&[background, color], rem);
+        (mixed != background).then_some(mixed)
     } else {
-        ((u32::from(percent) * u32::from(len) + 50) / 100).clamp(1, u32::from(len)) as u16
+        None
     };
-    let fg = json!(color);
-    let bg = json!(background);
 
-    let mut out = Vec::with_capacity(6);
+    let fg = json!(color.as_array());
+    let bg = json!(background.as_array());
+    let mut out = Vec::with_capacity(9);
+
     if !seg.reverse {
-        if lit > 0 {
-            out.extend([json!(0), json!(lit), fg]);
+        if full > 0 {
+            out.extend([json!(0), json!(full), fg]);
         }
-        if lit < len {
-            out.extend([json!(lit), json!(len), bg]);
+        let mut cursor = full;
+        if let Some(edge_color) = edge {
+            out.extend([json!(cursor), json!(cursor + 1), json!(edge_color.as_array())]);
+            cursor += 1;
+        }
+        if cursor < len {
+            out.extend([json!(cursor), json!(len), bg]);
         }
     } else {
-        let unlit = len - lit;
-        if unlit > 0 {
-            out.extend([json!(0), json!(unlit), bg]);
+        let fg_start = len - full;
+        let bg_end = if edge.is_some() { fg_start - 1 } else { fg_start };
+        if bg_end > 0 {
+            out.extend([json!(0), json!(bg_end), bg]);
         }
-        if lit > 0 {
-            out.extend([json!(unlit), json!(len), fg]);
+        if let Some(edge_color) = edge {
+            out.extend([json!(bg_end), json!(fg_start), json!(edge_color.as_array())]);
+        }
+        if full > 0 {
+            out.extend([json!(fg_start), json!(len), fg]);
         }
     }
     out
@@ -342,14 +331,11 @@ pub fn build_deploy_state(
             obj.insert("on".into(), json!(true));
             obj.insert("bri".into(), json!(s.brightness));
             match f {
-                RenderedFrame::Bar { percent, color, background } => {
+                RenderedFrame::Bar { fill_milli, color, background } => {
                     obj.insert("rev".into(), json!(false));
                     obj.insert("fx".into(), json!(0));
                     obj.insert("pal".into(), json!(0));
-                    obj.insert(
-                        "i".into(),
-                        Value::Array(bar_ranges(s, *percent, color.as_array(), background.as_array())),
-                    );
+                    obj.insert("i".into(), Value::Array(bar_ranges(s, *fill_milli, *color, *background)));
                 }
                 RenderedFrame::Effect(eff) => {
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
@@ -395,11 +381,8 @@ pub fn build_delta_state(
         let mut obj = Map::new();
         obj.insert("id".into(), json!(seg.seg_id));
         match cur {
-            RenderedFrame::Bar { percent, color, background } => {
-                obj.insert(
-                    "i".into(),
-                    Value::Array(bar_ranges(seg, *percent, color.as_array(), background.as_array())),
-                );
+            RenderedFrame::Bar { fill_milli, color, background } => {
+                obj.insert("i".into(), Value::Array(bar_ranges(seg, *fill_milli, *color, *background)));
             }
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
@@ -433,7 +416,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_units_and_quantizes() {
+    fn maps_units_and_interpolates_leading_edge() {
         assert_eq!(percent_to_wled_byte(0), 0);
         assert_eq!(percent_to_wled_byte(50), 128);
         assert_eq!(percent_to_wled_byte(100), 255);
@@ -441,12 +424,17 @@ mod tests {
         assert_eq!(transition_to_deciseconds(0.5), 5);
         assert_eq!(transition_to_deciseconds(1.25), 13);
 
-        assert_eq!(quantize_percent(0, 7), 0);
-        assert_eq!(quantize_percent(10, 7), 14);
-        assert_eq!(quantize_percent(15, 7), 14);
-        assert_eq!(quantize_percent(50, 7), 57);
-        assert_eq!(quantize_percent(100, 7), 100);
-        assert_eq!(quantize_percent(42, 120), 42);
+        let seg = BoundSegment {
+            seg_id: 0,
+            animation_name: "bar".into(),
+            bounds: SegmentBounds { start: 0, stop: 7 },
+            brightness: 255,
+            reverse: false,
+            transition_ds: 5,
+        };
+        // 50% on 7 LEDs = 3.5 LEDs -> 3 full + 1 at 50% + 3 background.
+        let ranges = bar_ranges(&seg, 500, Color::new(200, 0, 0), Color::new(0, 0, 20));
+        assert_eq!(Value::Array(ranges), json!([0, 3, [200, 0, 0], 3, 4, [100, 0, 10], 4, 7, [0, 0, 20]]));
     }
 
     #[test]
@@ -479,8 +467,8 @@ heater = "extruder"
         assert_eq!(bind_warnings.len(), 1);
         assert!(bind_warnings[0].contains("clamping to controller's 20 LEDs"));
 
-        let f0 = RenderedFrame::Bar { percent: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
-        let f1 = RenderedFrame::Bar { percent: 50, color: Color::new(128, 68, 128), background: Color::BLACK };
+        let f0 = RenderedFrame::Bar { fill_milli: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
+        let f1 = RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 68, 128), background: Color::BLACK };
 
         let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, &[f0.clone(), f0.clone()], 0);
         assert!(deploy_warnings.is_empty());
