@@ -278,3 +278,16 @@ it automatically when any `[lighting.*]` table is configured in `orrery.toml`.
 
 To keep a large lighting setup in its own file instead of `orrery.toml`, pass `--config <file>`
 when starting `orrery-lighting` (or via `[agent.lighting]` `command`); see [Agents](agents.md).
+
+You can also pass a WebSocket URL (`ws://...` or `wss://...`) as the socket argument to run
+`orrery-lighting` standalone or from another machine:
+
+```bash
+orrery-lighting --config leds.toml ws://printer.local:7125/websocket
+```
+
+When connected over WebSocket, `--config <file>` is required if the server does not host
+`[lighting.*]` sections, and Orrery-specific HTTP endpoints (`/agent/lighting/*`) are skipped while
+Klipper remote methods (`lighting_scene`, `lighting_cancel_timer`) and status subscriptions work
+normally. Remote WebSocket connections currently rely on network trust (API-key authentication for
+remote agents is planned).

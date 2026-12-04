@@ -233,16 +233,18 @@ next = "standby"
    config (plus `--config`), IP-only HTTP JSON deployment (`POST /json/state`), and the
    heater-temperature `thermometer` animation (rendered via `seg[].i` range triples for
    flicker-free updates). Complete and verified on hardware.
-2. **Stage 2 — Curated animations, states, priorities, remote methods, and CLI preview:**
+2. **Stage 2 — Curated animations, sparse scenes, remote methods, and CLI preview:** Complete and
+   verified on hardware.
    - Curated human-readable animation types (`solid`, `breathe`, `blink`, `chase`, `scanner`,
      `rainbow`, `thermometer`, `progress`) plus an explicit `wled` effect pass-through.
-   - `[lighting.state.*]` priority table reacting automatically to Klipper states (`error`,
-     `paused`, `heating`, `printing`, `complete`, `cancelled`, `busy`, `ready`, `standby`,
-     `disconnected`) and custom macro/action states.
-   - Klippy remote methods (`lighting_set_state`, `lighting_clear_state`) and agent RPC/HTTP
-     methods (`set_state`, `clear_state`, `status`).
-   - `orrery-lighting preview` and `list-effects` CLI subcommands for visualizing and testing
-     animations directly on a controller.
+   - Reusable `[lighting.animation.*]` definitions and sparse `[lighting.scene.*]` tables with
+     per-target / scene overrides, `duration` + `next` auto-transition timers, and explicit
+     `on` triggers (`error`, `paused`, `heating` / `heating[<heater>]`, `printing`, `complete`,
+     `cancelled`, `busy`, `ready`, `standby`, `disconnected`).
+   - Klippy remote methods (`lighting_scene`, `lighting_cancel_timer`) and agent RPC/HTTP
+     methods (`set_scene`, `cancel_timer`, `status`).
+   - `orrery-lighting preview` and `list-effects` CLI subcommands, plus `ws://`/`wss://` WebSocket
+     transport in `orrery-agent` for standalone or remote connections.
 3. **Stage 3 — Macro publishing, deliberate preset saving, and `.local` mDNS:**
    - Agent file-publishing method (`agents/lighting/macros.cfg`) once the final macro format is
      settled.
@@ -254,6 +256,9 @@ next = "standby"
 
 ## Left for later
 
+- **API-key auth for remote WebSocket agents:** allow `orrery-agent` (and `orrery-lighting`) to
+  authenticate with an API key when connecting over `ws://`/`wss://` to a remote Orrery instance
+  outside trusted local networks.
 - **Klipper-provided lights & display blanking:** future design item (user, 2026-12-04) to cover
   Klipper-attached LEDs/neopixels (such as BlueV2's `LCD` neopixel controlling screen backlight
   and dial LED) so idle/standby scenes can dim displays and wake on dial touch or print start
