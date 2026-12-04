@@ -26,21 +26,38 @@ pub const DEFAULT_BACKGROUND_BRIGHTNESS: u8 = 15;
 /// Default speed percentage (0–100%) for animated effects.
 pub const DEFAULT_SPEED: u8 = 50;
 
-/// Known automatic printer-state trigger names allowed in `scene.on`.
-pub const KNOWN_TRIGGERS: &[&str] = &[
-    "error",
-    "paused",
-    "heating",
-    "printing",
-    "complete",
-    "done",
-    "cancelled",
-    "busy",
-    "ready",
-    "idle",
-    "standby",
-    "disconnected",
-];
+/// Automatic printer-state trigger for a `[lighting.scene.*]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trigger {
+    Error,
+    Paused,
+    /// Fires when any of the named Klipper heaters is actively heating (`target > 0` and
+    /// `temperature < target - 2.0`).
+    Heating(Vec<String>),
+    Printing,
+    Complete,
+    Cancelled,
+    Busy,
+    Ready,
+    Standby,
+    Disconnected,
+}
+
+impl Trigger {
+    pub fn default_priority(&self) -> i32 {
+        match self {
+            Self::Error => 100,
+            Self::Paused => 80,
+            Self::Heating(_) => 60,
+            Self::Printing => 50,
+            Self::Complete | Self::Cancelled => 40,
+            Self::Busy => 30,
+            Self::Ready => 10,
+            Self::Standby => 5,
+            Self::Disconnected => 0,
+        }
+    }
+}
 
 /// An RGB color with 8-bit channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -304,8 +321,8 @@ pub struct SceneBinding {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneConfig {
     pub name: String,
-    /// Explicit automatic printer-state triggers (`on = "heating"` or `on = ["ready", "idle"]`).
-    pub on: Vec<String>,
+    /// Explicit automatic printer-state triggers (`on = "heating"`, `heater = "heater_bed"`, etc.).
+    pub on: Vec<Trigger>,
     /// Priority used to break ties when multiple automatic triggers are active simultaneously.
     pub priority: i32,
     /// Optional auto-transition timer duration in seconds.
@@ -317,22 +334,6 @@ pub struct SceneConfig {
     pub brightness: Option<u8>,
     pub transition_secs: Option<f64>,
     pub bindings: Vec<SceneBinding>,
-}
-
-/// Default priorities for built-in printer-state triggers when `priority` is omitted.
-pub fn default_trigger_priority(name: &str) -> i32 {
-    match name {
-        "error" => 100,
-        "paused" => 80,
-        "heating" => 60,
-        "printing" => 50,
-        "complete" | "done" | "cancelled" => 40,
-        "busy" => 30,
-        "ready" | "idle" => 10,
-        "standby" => 5,
-        "disconnected" => 0,
-        _ => 50,
-    }
 }
 
 /// Full parsed lighting setup.
@@ -576,7 +577,7 @@ fn parse_scene(
     animations: &BTreeMap<String, AnimationDef>,
 ) -> Result<SceneConfig, String> {
     let on = parse_triggers(table)?;
-    let default_prio = on.iter().map(|t| default_trigger_priority(t)).max().unwrap_or(50);
+    let default_prio = on.iter().map(Trigger::default_priority).max().unwrap_or(50);
     let priority = match table.get("priority") {
         None => default_prio,
         Some(Value::Number(n)) => n
@@ -605,7 +606,14 @@ fn parse_scene(
     for (key, value) in table {
         if matches!(
             key.as_str(),
-            "on" | "priority" | "duration" | "next" | "cancel_on_change" | "brightness" | "transition"
+            "on" | "heater"
+                | "heaters"
+                | "priority"
+                | "duration"
+                | "next"
+                | "cancel_on_change"
+                | "brightness"
+                | "transition"
         ) {
             continue;
         }
@@ -731,26 +739,95 @@ fn resolve_applied(
     }
 }
 
-fn parse_triggers(table: &Map<String, Value>) -> Result<Vec<String>, String> {
+fn parse_triggers(table: &Map<String, Value>) -> Result<Vec<Trigger>, String> {
+    let scene_heaters = match (table.get("heater"), table.get("heaters")) {
+        (Some(_), Some(_)) => return Err("set either heater or heaters, not both".into()),
+        (Some(Value::String(s)), None) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err("heater can't be empty".into());
+            }
+            vec![trimmed.to_owned()]
+        }
+        (Some(other), None) => return Err(format!("heater: expected a Klipper heater name, got {other}")),
+        (None, Some(Value::Array(items))) => {
+            if items.is_empty() {
+                return Err("heaters must contain at least one heater name".into());
+            }
+            items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| format!("heaters: expected non-empty heater names, got {v}"))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        (None, Some(other)) => return Err(format!("heaters: expected a list of heater names, got {other}")),
+        (None, None) => Vec::new(),
+    };
+
     let raw: Vec<String> = match table.get("on") {
-        None => return Ok(Vec::new()),
-        Some(Value::String(s)) => vec![s.trim().to_ascii_lowercase()],
+        None => {
+            if !scene_heaters.is_empty() {
+                return Err("heater/heaters is only valid when `on = \"heating\"` is set".into());
+            }
+            return Ok(Vec::new());
+        }
+        Some(Value::String(s)) => vec![s.trim().to_owned()],
         Some(Value::Array(items)) => items
             .iter()
             .map(|v| {
-                v.as_str()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .ok_or_else(|| format!("on: expected trigger names, got {v}"))
+                v.as_str().map(|s| s.trim().to_owned()).ok_or_else(|| format!("on: expected trigger names, got {v}"))
             })
             .collect::<Result<Vec<_>, _>>()?,
         Some(other) => return Err(format!("on: expected a trigger name or list, got {other}")),
     };
-    for t in &raw {
-        if !KNOWN_TRIGGERS.contains(&t.as_str()) {
-            return Err(format!("on: unknown printer trigger {t:?}; expected one of {}", KNOWN_TRIGGERS.join(", ")));
+
+    let mut triggers = Vec::with_capacity(raw.len());
+    let mut used_scene_heaters = false;
+    for entry in raw {
+        let lower = entry.to_ascii_lowercase();
+        if lower == "heating" {
+            if scene_heaters.is_empty() {
+                return Err("on = \"heating\" requires heater = \"<name>\" (or \"heating:<name>\")".into());
+            }
+            used_scene_heaters = true;
+            triggers.push(Trigger::Heating(scene_heaters.clone()));
+            continue;
         }
+        if let Some(rest) = entry.strip_prefix("heating:").or_else(|| entry.strip_prefix("HEATING:")) {
+            let heater = rest.trim();
+            if heater.is_empty() {
+                return Err("on = \"heating:<name>\" requires a heater name after ':'".into());
+            }
+            triggers.push(Trigger::Heating(vec![heater.to_owned()]));
+            continue;
+        }
+        let trigger = match lower.as_str() {
+            "error" => Trigger::Error,
+            "paused" => Trigger::Paused,
+            "printing" => Trigger::Printing,
+            "complete" | "done" => Trigger::Complete,
+            "cancelled" => Trigger::Cancelled,
+            "busy" => Trigger::Busy,
+            "ready" | "idle" => Trigger::Ready,
+            "standby" => Trigger::Standby,
+            "disconnected" => Trigger::Disconnected,
+            _ => {
+                return Err(format!(
+                    "on: unknown printer trigger {entry:?}; expected one of: error, paused, heating:<heater>, printing, complete, cancelled, busy, ready, standby, disconnected"
+                ));
+            }
+        };
+        triggers.push(trigger);
     }
-    Ok(raw)
+    if !scene_heaters.is_empty() && !used_scene_heaters {
+        return Err("heater/heaters is only valid when `on = \"heating\"` is set".into());
+    }
+    Ok(triggers)
 }
 
 fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, String> {
@@ -972,7 +1049,7 @@ next = "standby"
         assert_eq!(cfg.controllers["case"].segments.len(), 2);
 
         let ready = &cfg.scenes["ready"];
-        assert_eq!(ready.on, vec!["ready"]);
+        assert_eq!(ready.on, vec![Trigger::Ready]);
         assert_eq!(ready.bindings.len(), 2);
         assert_eq!(ready.bindings[0].applied.brightness, 60);
         assert_eq!(ready.bindings[0].applied.transition_secs, 2.0);
@@ -1005,5 +1082,38 @@ segments = { left = [0, 10], right = [10, 20] }
         assert!(!cfg.scenes.contains_key("bad"));
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("both controller \"case\" and a segment"));
+    }
+
+    #[test]
+    fn requires_heater_for_heating_trigger() {
+        let missing = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+
+[lighting.scene.heating]
+on = "heating"
+"case" = { type = "solid", color = "#ff4400" }
+"##;
+        let (cfg, warnings) = parse_toml_file(missing).unwrap();
+        assert!(!cfg.scenes.contains_key("heating"));
+        assert!(warnings[0].contains("requires heater"));
+
+        let ok = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+
+[lighting.scene.heating_bed]
+on = "heating"
+heater = "heater_bed"
+"case" = { type = "solid", color = "#ff4400" }
+
+[lighting.scene.heating_hotend]
+on = "heating:extruder"
+"case" = { type = "solid", color = "#ff0000" }
+"##;
+        let (cfg, warnings) = parse_toml_file(ok).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.scenes["heating_bed"].on, vec![Trigger::Heating(vec!["heater_bed".into()])]);
+        assert_eq!(cfg.scenes["heating_hotend"].on, vec![Trigger::Heating(vec!["extruder".into()])]);
     }
 }

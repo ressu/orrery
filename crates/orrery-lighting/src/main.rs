@@ -28,7 +28,7 @@ use backend::wled::{
 };
 use config::{
     AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS,
-    LightingConfig, MaxTemp, Target, parse_toml_file,
+    LightingConfig, MaxTemp, Target, Trigger, parse_toml_file,
 };
 use state::{PrinterStatus, SensorReading, apply_scene_to_targets, matching_auto_scene};
 
@@ -563,7 +563,7 @@ impl Lighting {
             "print_state": st.print_state,
             "idle_state": st.idle_state,
             "progress": st.progress,
-            "active_triggers": st.active_triggers(),
+            "active_triggers": st.active_trigger_names(),
             "last_auto_scene": rt.last_auto_scene,
             "last_entered_scene": rt.last_entered_scene,
             "pending_timer_scene": rt.pending_timer.as_ref().map(|t| t.scene.clone()),
@@ -791,20 +791,31 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value) {
 /// animations, and whether any uses `max_temp = "target"`.
 fn configured_heaters(cfg: &LightingConfig) -> BTreeMap<String, bool> {
     let mut out = BTreeMap::new();
-    let mut record = |kind: &AnimationKind| {
-        if let AnimationKind::Thermometer(t) = kind {
-            let entry = out.entry(t.heater.clone()).or_insert(false);
-            if matches!(t.max_temp, MaxTemp::Target) {
-                *entry = true;
+    {
+        let mut record = |kind: &AnimationKind| {
+            if let AnimationKind::Thermometer(t) = kind {
+                let entry = out.entry(t.heater.clone()).or_insert(false);
+                if matches!(t.max_temp, MaxTemp::Target) {
+                    *entry = true;
+                }
+            }
+        };
+        for anim in cfg.animations.values() {
+            record(&anim.kind);
+        }
+        for scene in cfg.scenes.values() {
+            for binding in &scene.bindings {
+                record(&binding.applied.kind);
             }
         }
-    };
-    for anim in cfg.animations.values() {
-        record(&anim.kind);
     }
     for scene in cfg.scenes.values() {
-        for binding in &scene.bindings {
-            record(&binding.applied.kind);
+        for trigger in &scene.on {
+            if let Trigger::Heating(heaters) = trigger {
+                for heater in heaters {
+                    out.entry(heater.clone()).or_insert(false);
+                }
+            }
         }
     }
     out

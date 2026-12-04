@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::config::{AppliedAnimation, LightingConfig, SceneConfig, Target};
+use crate::config::{AppliedAnimation, LightingConfig, SceneConfig, Target, Trigger};
 
 /// Live temperature reading for a Klipper heater or passive temperature sensor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,40 +24,51 @@ pub struct PrinterStatus {
 }
 
 impl PrinterStatus {
-    /// Returns the currently active automatic printer-state trigger names.
-    pub fn active_triggers(&self) -> Vec<&'static str> {
+    /// Returns whether `trigger` is currently active.
+    pub fn matches_trigger(&self, trigger: &Trigger) -> bool {
         if !self.klippy_connected {
-            return vec!["disconnected"];
+            return matches!(trigger, Trigger::Disconnected);
         }
-        let mut triggers = Vec::new();
-        if self.klippy_shutdown || self.print_state.as_deref() == Some("error") {
-            triggers.push("error");
+        match trigger {
+            Trigger::Disconnected => false,
+            Trigger::Error => self.klippy_shutdown || self.print_state.as_deref() == Some("error"),
+            Trigger::Paused => self.is_paused || self.print_state.as_deref() == Some("paused"),
+            Trigger::Printing => self.print_state.as_deref() == Some("printing"),
+            Trigger::Complete => self.print_state.as_deref() == Some("complete"),
+            Trigger::Cancelled => self.print_state.as_deref() == Some("cancelled"),
+            Trigger::Heating(heaters) => heaters.iter().any(|h| self.is_heater_heating(h)),
+            Trigger::Busy => self.idle_state.as_deref() == Some("Printing"),
+            Trigger::Ready => !self.klippy_shutdown && self.idle_state.as_deref() == Some("Ready"),
+            Trigger::Standby => !self.klippy_shutdown && self.idle_state.as_deref() == Some("Idle"),
         }
-        if self.is_paused || self.print_state.as_deref() == Some("paused") {
-            triggers.push("paused");
+    }
+
+    /// Returns human-readable names of currently active triggers (for `status` inspection).
+    pub fn active_trigger_names(&self) -> Vec<String> {
+        if !self.klippy_connected {
+            return vec!["disconnected".into()];
         }
-        match self.print_state.as_deref() {
-            Some("printing") => triggers.push("printing"),
-            Some("complete") => {
-                triggers.push("complete");
-                triggers.push("done");
+        let mut names = Vec::new();
+        for (label, t) in [
+            ("error", Trigger::Error),
+            ("paused", Trigger::Paused),
+            ("printing", Trigger::Printing),
+            ("complete", Trigger::Complete),
+            ("cancelled", Trigger::Cancelled),
+            ("busy", Trigger::Busy),
+            ("ready", Trigger::Ready),
+            ("standby", Trigger::Standby),
+        ] {
+            if self.matches_trigger(&t) {
+                names.push(label.into());
             }
-            Some("cancelled") => triggers.push("cancelled"),
-            _ => {}
         }
-        if self.is_heating() {
-            triggers.push("heating");
-        }
-        match self.idle_state.as_deref() {
-            Some("Printing") => triggers.push("busy"),
-            Some("Ready") if !self.klippy_shutdown => {
-                triggers.push("ready");
-                triggers.push("idle");
+        for (heater, r) in &self.readings {
+            if r.target.is_some_and(|t| t > 0.0 && r.temperature < t - 2.0) {
+                names.push(format!("heating:{heater}"));
             }
-            Some("Idle") if !self.klippy_shutdown => triggers.push("standby"),
-            _ => {}
         }
-        triggers
+        names
     }
 
     pub fn clear_klippy(&mut self) {
@@ -70,8 +81,8 @@ impl PrinterStatus {
         self.readings.clear();
     }
 
-    fn is_heating(&self) -> bool {
-        self.readings.values().any(|r| match r.target {
+    fn is_heater_heating(&self, heater: &str) -> bool {
+        self.readings.get(heater).is_some_and(|r| match r.target {
             Some(target) => target > 0.0 && r.temperature < target - 2.0,
             None => false,
         })
@@ -80,10 +91,9 @@ impl PrinterStatus {
 
 /// Picks the highest-priority scene whose `on` triggers match `status`.
 pub fn matching_auto_scene<'a>(cfg: &'a LightingConfig, status: &PrinterStatus) -> Option<&'a SceneConfig> {
-    let active = status.active_triggers();
     cfg.scenes
         .values()
-        .filter(|scene| scene.on.iter().any(|t| active.contains(&t.as_str())))
+        .filter(|scene| scene.on.iter().any(|t| status.matches_trigger(t)))
         .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.name.cmp(&a.name)))
 }
 
@@ -113,6 +123,7 @@ on = "ready"
 
 [lighting.scene.heating]
 on = "heating"
+heater = "heater_bed"
 "case.bar" = { type = "thermometer", heater = "heater_bed" }
 
 [lighting.scene.error]

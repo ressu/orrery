@@ -165,6 +165,7 @@ async fn deploys_thermometer_scene_updates_on_status_and_resets_on_disconnect() 
                                 "options": {
                                     "heating": {
                                         "on": ["ready", "heating", "disconnected"],
+                                        "heater": "heater_bed",
                                         "case.bed": "bed_thermometer"
                                     }
                                 }
