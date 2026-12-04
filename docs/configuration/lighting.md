@@ -1,9 +1,9 @@
 # Lighting
 
 Orrery's lighting agent (`orrery-lighting`) keeps lighting configuration separate from Klipper
-while driving LED controllers over the local network. It supports curated human-readable
-animations, automatic printer-state switching with priorities, Klipper macro triggers, and a CLI
-`preview` command to test animations directly on your LEDs.
+while driving LED controllers over the local network. You define **controllers**, reusable
+target-free **animations**, and sparse **scenes** that apply animations to segments on printer
+state changes or macro calls.
 
 ## Quick start
 
@@ -11,38 +11,46 @@ animations, automatic printer-state switching with priorities, Klipper macro tri
 [lighting.controller.case]
 backend = "wled"
 host = "192.168.1.50"
-segments = { bar = [0, 10], status = [10, 14] }
+segments = { left = [0, 10], right = [10, 20] }
 
-[lighting.animation.standby_glow]
-target = "case.status"
+[lighting.animation.soft_breathe]
 type = "breathe"
 color = "#0066ff"
 speed = 35
-brightness = 40
 
 [lighting.animation.bed_thermometer]
-target = "case.bar"
 type = "thermometer"
 heater = "heater_bed"
 min_temp = 25.0
 max_temp = 70.0
 colors = ["#0066ff", "#ff2200"]
-brightness = 50
 
-[lighting.animation.print_progress]
-target = "case.bar"
-type = "progress"
-colors = ["#0066ff", "#00cc66"]
-brightness = 50
+[lighting.scene.ready]
+on = "ready"
+transition = 2.0
+brightness = 60
+"case.left" = "soft_breathe"
+"case.right" = "soft_breathe"
 
-[lighting.state.heating]
-animations = ["bed_thermometer", "standby_glow"]
+[lighting.scene.standby]
+on = "standby"
+transition = 3.0
+"case.left" = { animation = "soft_breathe", brightness = 15 }
+"case.right" = { animation = "soft_breathe", brightness = 15 }
 
-[lighting.state.printing]
-animations = ["print_progress", "standby_glow"]
+[lighting.scene.heating]
+on = "heating"
+"case.left" = "bed_thermometer"
 
-[lighting.state.ready]
-animations = ["standby_glow"]
+[lighting.scene.printing]
+on = "printing"
+"case.left" = { type = "progress", colors = ["#0066ff", "#00cc66"] }
+
+[lighting.scene.complete]
+on = "complete"
+duration = 120
+next = "standby"
+"case" = { type = "solid", color = "#00cc66", brightness = 40 }
 ```
 
 ---
@@ -58,22 +66,19 @@ Each table defines one LED controller on the local network.
 | `port` | `80` | Optional HTTP port override |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 
-Stage 1/2 deploy segment and animation state live to WLED's RAM (`POST /json/state`) on connect,
-reconnect, and state transitions, without saving presets to flash.
-
 ---
 
 ## Animations: `[lighting.animation.<name>]`
 
-Every animation shares these common options:
+Animations are target-free and reusable across controllers, segments, and scenes. Every animation
+also accepts optional defaults that a scene or per-target binding can override:
 
 | Option | Default | What it does |
 |---|---|---|
-| `target` | required | `"<controller>"` (entire strip) or `"<controller>.<segment>"` |
 | `type` | required | Animation type (see below) |
-| `brightness` | `100` | Segment brightness in percent (`0`–`100`) |
+| `brightness` | `100` | Default segment brightness in percent (`0`–`100`) |
 | `reverse` | `false` | Flip animation / bar fill direction |
-| `transition` | `0.5` | Transition time in seconds |
+| `transition` | `0.5` | Default transition time in seconds |
 
 ### Visual guide to animation types
 
@@ -91,15 +96,11 @@ Every animation shares these common options:
 
 ### `solid`
 
-Steady single color across the segment.
-
 | Option | Default | What it does |
 |---|---|---|
 | `color` | `"#ffffff"` | Hex color (`#RRGGBB` or `#RGB`) |
 
 ### `breathe`
-
-Smoothly pulses brightness up and down.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -107,8 +108,6 @@ Smoothly pulses brightness up and down.
 | `speed` | `50` | Pulse speed (`0`–`100%`) |
 
 ### `blink`
-
-Alternates between `color` and `background` at a steady cadence.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -119,8 +118,6 @@ Alternates between `color` and `background` at a steady cadence.
 
 ### `chase`
 
-Moves a lit pulse along the strip in one direction (flip with `reverse = true`).
-
 | Option | Default | What it does |
 |---|---|---|
 | `color` | `"#0066ff"` | Pulse color |
@@ -129,8 +126,6 @@ Moves a lit pulse along the strip in one direction (flip with `reverse = true`).
 | `width` | `30` | Pulse width (`0`–`100%`) |
 
 ### `scanner`
-
-Sweeps a dot with a fading tail back and forth across the segment (Larson/Cylon scanner).
 
 | Option | Default | What it does |
 |---|---|---|
@@ -142,17 +137,12 @@ Sweeps a dot with a fading tail back and forth across the segment (Larson/Cylon 
 
 ### `rainbow`
 
-Cycles a rainbow across the segment.
-
 | Option | Default | What it does |
 |---|---|---|
 | `speed` | `50` | Cycle speed (`0`–`100%`) |
 | `size` | `50` | Wavelength/spread (`0`–`100%`) |
 
 ### `thermometer`
-
-Fills the segment proportionally to a Klipper heater or temperature sensor, smoothly interpolating
-`colors` from cool to hot.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -169,9 +159,6 @@ shut down (or when `max_temp = "target"` and the heater's target is `0`), the th
 
 ### `progress`
 
-Fills the segment proportionally to Klipper's active print progress (`virtual_sdcard.progress` /
-`display_status.progress`).
-
 | Option | Default | What it does |
 |---|---|---|
 | `colors` | `["#0066ff", "#00cc66"]` | Start → complete color stops (or `color = "#rrggbb"`) |
@@ -180,8 +167,8 @@ Fills the segment proportionally to Klipper's active print progress (`virtual_sd
 
 ### `wled` (advanced pass-through)
 
-Use any stock WLED effect and palette by name when the curated types don't fit. Run
-`orrery-lighting list-effects --host <ip>` to see the exact names supported by your controller.
+Run `orrery-lighting list-effects --host <ip>` to see the exact effect and palette names supported
+by your controller.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -193,24 +180,36 @@ Use any stock WLED effect and palette by name when the curated types don't fit. 
 
 ---
 
-## Printer states & priorities: `[lighting.state.<name>]`
+## Scenes: `[lighting.scene.<name>]`
 
-If no `[lighting.state.*]` tables are configured, every animation runs continuously (Stage 1
-behavior). When you define `[lighting.state.*]`, `orrery-lighting` switches animations automatically
-based on Klipper's status and any macro overrides.
+A scene applies animations sparsely to one or more targets (`"<controller>"` or
+`"<controller>.<segment>"`). Targets **not** mentioned in a scene keep whatever was previously
+applied to them.
 
-For each target (`<controller>` or `<controller>.<segment>`), the **highest-priority active state**
-that defines an animation for that target wins it. States that target different segments compose
-cleanly (for example, `error` on `case.status` while `printing` stays on `case.bar`).
+- A scene cannot target both `"<controller>"` and `"<controller>.<segment>"` in the same table.
+- Targeting `"<controller>"` expands to all defined `segments` on that controller.
+- Each target value can be:
+  - A reusable animation name: `"case.left" = "soft_breathe"`
+  - A reference with per-target overrides: `"case.left" = { animation = "soft_breathe", brightness = 15 }`
+  - An inline animation table: `"case.left" = { type = "solid", color = "#00cc66", brightness = 40 }`
+
+Override precedence: **per-target override → scene setting → animation default → built-in default**.
+
+### Scene options
 
 | Option | Default | What it does |
 |---|---|---|
-| `priority` | built-in default (see below) | Higher numbers win when multiple states are active |
-| `animations` | required | List of animation names (or `animation = "..."` for one) |
+| `on` | none | Explicit printer-state trigger name or list (see below) |
+| `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
+| `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
+| `transition` | none | Scene-wide fade-in duration in seconds (for example `0.0` for `error`, `2.0` for `ready`) |
+| `duration` | none | Auto-transition timer in seconds after entering this scene |
+| `next` | automatic state | Scene to enter when `duration` expires |
+| `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
 
-### Built-in automatic states
+### Explicit printer-state triggers (`on`)
 
-| State name | Default priority | When it is active |
+| Trigger name | Default priority | When it is active |
 |---|---|---|
 | `error` | `100` | Klippy shutdown/error (`webhooks.state` or `print_stats.state == "error"`) |
 | `paused` | `80` | Print paused (`print_stats.state == "paused"` or `pause_resume.is_paused`) |
@@ -223,68 +222,45 @@ cleanly (for example, `error` on `case.status` while `printing` stays on `case.b
 | `standby` | `5` | Klippy idle timeout reached (`idle_timeout.state == "Idle"`) |
 | `disconnected` | `0` | Klippy disconnected |
 
-Custom state names (such as `meshing`, `homing`, `cleaning`, `filament_runout`) default to priority
-`50` unless you set `priority`.
-
 ---
 
 ## Klipper macros & Orrery actions
 
-`orrery-lighting` registers two Klipper remote methods (`lighting_set_state` and
-`lighting_clear_state`) and two agent methods (`set_state` and `clear_state`, plus `GET /agent/lighting/status`).
+`orrery-lighting` registers two Klipper remote methods (`lighting_scene` and
+`lighting_cancel_timer`) and agent methods `set_scene`, `cancel_timer`, and `GET /agent/lighting/status`.
 
 ### Calling from Klipper macros
 
-Add thin wrapper macros in `printer.cfg` to trigger custom states like `meshing` or `cleaning`:
+A single `LED_SCENE` macro lets your `PRINT_START`, `G28`, or `BED_MESH_CALIBRATE` macros trigger
+any scene:
 
 ```ini
-[gcode_macro LED_STATE]
+[gcode_macro LED_SCENE]
 gcode:
-    {% set state = params.STATE|default("") %}
-    {% if state %}
-        {action_call_remote_method("lighting_set_state", state=state)}
-    {% endif %}
-
-[gcode_macro LED_CLEAR]
-gcode:
-    {% set state = params.STATE|default("") %}
-    {% if state %}
-        {action_call_remote_method("lighting_clear_state", state=state)}
-    {% else %}
-        {action_call_remote_method("lighting_clear_state", clear_all=True)}
+    {% set scene = params.SCENE|default("") %}
+    {% if scene %}
+        {action_call_remote_method("lighting_scene", scene=scene)}
     {% endif %}
 ```
-
-Then call `LED_STATE STATE=meshing` before `BED_MESH_CALIBRATE` and `LED_CLEAR STATE=meshing` after
-it completes; the strip automatically drops back to the highest active automatic state.
 
 ### Calling from Orrery buttons/actions
 
 ```toml
-[agent.lighting.action.clean_on]
-method = "set_state"
-params = { state = "cleaning" }
-
-[agent.lighting.action.clean_off]
-method = "clear_state"
-params = { state = "cleaning" }
+[agent.lighting.action.worklight]
+method = "set_scene"
+params = { scene = "worklight" }
 ```
 
 ---
 
-## Previewing animations from the CLI
-
-Test animations directly against a WLED controller without running Orrery or Klipper:
+## Previewing scenes & animations from the CLI
 
 ```bash
-# Sweep a thermometer or progress bar from 0% to 100% over 5 seconds
-orrery-lighting preview --config leds.toml --animation bed_thermometer
+# Preview a full scene (sweeps any thermometer/progress bars 0% -> 100% over 5s)
+orrery-lighting preview --config leds.toml --scene heating
 
-# Pin a bar animation at 65%
-orrery-lighting preview --config leds.toml --animation bed_thermometer --percent 65
-
-# Preview an entire state (for example meshing or printing)
-orrery-lighting preview --config leds.toml --state meshing
+# Preview a reusable animation directly on a controller or segment
+orrery-lighting preview --config leds.toml --animation bed_thermometer --controller case.left --percent 65
 
 # List the exact WLED effect and palette names on a controller (for type = "wled")
 orrery-lighting list-effects --host 192.168.1.50

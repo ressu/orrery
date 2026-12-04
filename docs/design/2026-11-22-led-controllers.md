@@ -1,11 +1,12 @@
 # LED controllers
 
-**Status (2026-12-04):** Stage 1 is complete and verified on hardware (`orrery-lighting` + stock
-WLED 0.15.1). Stage 2 is under implementation: curated human-readable animations (`solid`,
-`breathe`, `blink`, `chase`, `scanner`, `rainbow`, `thermometer`, `progress`, plus an explicit
-`wled` pass-through), `[lighting.state.*]` priority arbitration, `lighting_set_state` /
-`lighting_clear_state` remote methods, and a `preview` CLI subcommand. Persistent preset saving,
-serial/CAN transports, macro file publishing, and the usermod remain for later stages.
+**Status (2026-12-04):** Stage 1 and Stage 2 are under active development (`orrery-lighting` + stock
+WLED 0.15.1): reusable target-free animations (`solid`, `breathe`, `blink`, `chase`, `scanner`,
+`rainbow`, `thermometer`, `progress`, plus `wled` pass-through), sparse `[lighting.scene.*]`
+snapshots with explicit `on` printer-state triggers, scene-level `transition` / `brightness`,
+auto-transition timers (`duration` + `next`), `lighting_scene` remote method for a single
+`LED_SCENE` macro, and `preview` / `list-effects` CLI subcommands. Persistent preset saving,
+serial/CAN transports, and the usermod remain for later stages.
 
 orrery gets a lighting agent, `orrery-lighting`, that drives LED controllers (starting with WLED).
 Lighting stays clearly separate from printer configuration while still living in orrery's config:
@@ -160,28 +161,54 @@ file and doesn't ask orrery. A relative path is relative to the agent's working 
 orrery-lighting --config ~/printer_data/config/leds.toml
 ```
 
-### Stage 1 config shape
+### Scene-based configuration shape
 
-Stage 1 starts with a single, minimal animation—a `thermometer` driven by a Klipper heater or
-temperature sensor—deployed live to stock WLED's RAM over IP (`POST /json/state`):
+`[lighting.animation.*]` defines reusable, target-free animations, and `[lighting.scene.*]`
+applies them sparsely to targets (`"<controller>"` or `"<controller>.<segment>"`) with optional
+scene-wide or per-target overrides (`brightness`, `transition`), explicit printer-state triggers
+(`on`), and auto-transition timers (`duration` + `next`):
 
 ```toml
 [lighting.controller.case]
 backend = "wled"                    # default "wled"
-host = "192.168.1.50"               # IP address only in Stage 1
-segments = { bed = [0, 10], hotend = [10, 20] }
+host = "192.168.1.50"               # IP address only
+segments = { left = [0, 10], right = [10, 20] }
+
+[lighting.animation.soft_breathe]
+type = "breathe"
+color = "#0066ff"
+speed = 35
 
 [lighting.animation.bed_thermometer]
-target = "case.bed"                 # "<controller>" or "<controller>.<segment>"
 type = "thermometer"
 heater = "heater_bed"               # any Klipper heater or temperature sensor
 min_temp = 25.0                     # °C (default: 25.0)
 max_temp = 70.0                     # °C (default: 70.0, or "target")
 colors = ["#0066ff", "#ff2200"]     # cool -> hot color stops (or single color)
-background = "#000000"              # unfilled LEDs (default: "#000000")
-brightness = 50                     # 0-100% (default: 100)
-reverse = false                     # optional fill direction flip
-transition = 0.5                    # seconds (default: 0.5)
+background_brightness = 15          # % intensity of unfilled background LEDs
+
+[lighting.scene.ready]
+on = "ready"                        # explicit printer-state trigger
+transition = 2.0                    # fade-in seconds when entering this scene
+brightness = 60                     # scene-wide default brightness (0-100%)
+"case.left" = "soft_breathe"
+"case.right" = "soft_breathe"
+
+[lighting.scene.standby]
+on = "standby"
+transition = 3.0
+"case.left" = { animation = "soft_breathe", brightness = 15 }
+"case.right" = { animation = "soft_breathe", brightness = 15 }
+
+[lighting.scene.heating]
+on = "heating"
+"case.left" = "bed_thermometer"
+
+[lighting.scene.complete]
+on = "complete"
+duration = 120                      # auto-transition after 2 minutes
+next = "standby"
+"case" = { type = "solid", color = "#00cc66", brightness = 40 }
 ```
 
 - **Default `max_temp = 70.0` °C** (user, 2026-12-03): hot enough to cause burns on prolonged touch,
@@ -227,6 +254,10 @@ transition = 0.5                    # seconds (default: 0.5)
 
 ## Left for later
 
+- **Klipper-provided lights & display blanking:** future design item (user, 2026-12-04) to cover
+  Klipper-attached LEDs/neopixels (such as BlueV2's `LCD` neopixel controlling screen backlight
+  and dial LED) so idle/standby scenes can dim displays and wake on dial touch or print start
+  without spamming Klipper's G-code console.
 - **Optional Klipper plugin for explicit triggers:** open todo (user, 2026-12-04) to add an
   optional Klipper extras module that exports explicit printer events/triggers (such as homing,
   bed meshing, QGL, Z-tilt, or filament runout) directly back to Orrery without requiring manual
