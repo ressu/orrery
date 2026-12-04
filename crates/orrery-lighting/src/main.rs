@@ -201,9 +201,16 @@ impl Lighting {
         }
         self.sync_warnings(true).await;
 
-        agent.register_endpoint("status", &["GET"]).await?;
-        agent.register_endpoint("set_scene", &["POST"]).await?;
-        agent.register_endpoint("cancel_timer", &["POST"]).await?;
+        for (path, methods) in [("status", &["GET"][..]), ("set_scene", &["POST"][..]), ("cancel_timer", &["POST"][..])]
+        {
+            match agent.register_endpoint(path, methods).await {
+                Ok(()) => {}
+                Err(orrery_agent::Error::Rpc { code: -32601, .. }) => {
+                    tracing::debug!("Server does not support HTTP agent endpoints; skipping /agent/lighting/{path}");
+                }
+                Err(e) => return Err(e),
+            }
+        }
         agent.register_remote_method("lighting_scene").await?;
         agent.register_remote_method("lighting_cancel_timer").await?;
 
@@ -272,7 +279,16 @@ impl Lighting {
                 Err(msg) => return Ok((LightingConfig::default(), vec![msg])),
             }
         }
-        let controllers = agent.config(Some("lighting controller")).await?;
+        let controllers = match agent.config(Some("lighting controller")).await {
+            Ok(c) => c,
+            Err(orrery_agent::Error::Rpc { code: -32601, .. }) => {
+                tracing::error!(
+                    "Server does not support orrery.agent.config; pass --config <path> when connecting to Moonraker"
+                );
+                return Ok((LightingConfig::default(), vec!["missing --config for Moonraker".into()]));
+            }
+            Err(e) => return Err(e),
+        };
         let animations = agent.config(Some("lighting animation")).await?;
         let scenes = agent.config(Some("lighting scene")).await?;
         Ok(config::parse_sections(controllers.as_ref(), animations.as_ref(), scenes.as_ref()))
