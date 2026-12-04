@@ -1,9 +1,11 @@
 # LED controllers
 
-**Status (2026-12-03):** Stage 1 design agreed and under implementation: a standalone `orrery-lighting`
-agent using human-readable `[lighting.*]` configuration, live RAM deployment to stock WLED (latest
-0.15.x) over IP, and an initial heater-temperature `thermometer` animation. Persistent preset saving,
-state tables, macro publishing, serial/CAN transports, and the usermod remain for later stages.
+**Status (2026-12-04):** Stage 1 is complete and verified on hardware (`orrery-lighting` + stock
+WLED 0.15.1). Stage 2 is under implementation: curated human-readable animations (`solid`,
+`breathe`, `blink`, `chase`, `scanner`, `rainbow`, `thermometer`, `progress`, plus an explicit
+`wled` pass-through), `[lighting.state.*]` priority arbitration, `lighting_set_state` /
+`lighting_clear_state` remote methods, and a `preview` CLI subcommand. Persistent preset saving,
+serial/CAN transports, macro file publishing, and the usermod remain for later stages.
 
 orrery gets a lighting agent, `orrery-lighting`, that drives LED controllers (starting with WLED).
 Lighting stays clearly separate from printer configuration while still living in orrery's config:
@@ -197,20 +199,33 @@ transition = 0.5                    # seconds (default: 0.5)
 
 1. **Stage 1 — `orrery-lighting` with stock WLED over IP (RAM-only, thermometer):** `[lighting.*]`
    config (plus `--config`), IP-only HTTP JSON deployment (`POST /json/state`), and the
-   heater-temperature `thermometer` animation. Proves the separation between lighting and printer
-   and tests the config shape with minimal surface area.
-2. **Stage 2 — States, priorities, deliberate preset saving, and macros:** state tables, more
-   built-in animations, deliberate preset persistence (controlling flash wear), remote methods /
-   published macros, and optional `.local` (mDNS) resolution via Avahi D-Bus for static musl builds.
-3. **Stage 3 — Serial transport and usermod:** setting up a controller from the config over serial,
-   the heartbeat and "host lost" effect, and custom effects where stock WLED's don't fit.
-4. **Stage 4 — CAN and flashing:** CAN bus support for controllers with a transceiver, and first-time
-   flashing via `espflash`.
-
-Stage 1 is useful by itself, and it tests the shape of the config before any firmware work.
+   heater-temperature `thermometer` animation (rendered via `seg[].i` range triples for
+   flicker-free updates). Complete and verified on hardware.
+2. **Stage 2 — Curated animations, states, priorities, remote methods, and CLI preview:**
+   - Curated human-readable animation types (`solid`, `breathe`, `blink`, `chase`, `scanner`,
+     `rainbow`, `thermometer`, `progress`) plus an explicit `wled` effect pass-through.
+   - `[lighting.state.*]` priority table reacting automatically to Klipper states (`error`,
+     `paused`, `heating`, `printing`, `complete`, `cancelled`, `busy`, `ready`, `standby`,
+     `disconnected`) and custom macro/action states.
+   - Klippy remote methods (`lighting_set_state`, `lighting_clear_state`) and agent RPC/HTTP
+     methods (`set_state`, `clear_state`, `status`).
+   - `orrery-lighting preview` and `list-effects` CLI subcommands for visualizing and testing
+     animations directly on a controller.
+3. **Stage 3 — Macro publishing, deliberate preset saving, and `.local` mDNS:**
+   - Agent file-publishing method (`agents/lighting/macros.cfg`) once the final macro format is
+     settled.
+   - Opt-in, hash-checked preset persistence (`psave`) and disconnect safety policies.
+   - Optional `.local` (mDNS) resolution via Avahi D-Bus for static musl builds.
+4. **Stage 4 — Serial transport, usermod, CAN, and flashing:**
+   - Serial and CAN transports, WLED usermod for setup-hash sync / heartbeat / "host lost"
+     fallback, and first-time flashing via `espflash`.
 
 ## Left for later
 
+- **Optional Klipper plugin for explicit triggers:** open todo (user, 2026-12-04) to add an
+  optional Klipper extras module that exports explicit printer events/triggers (such as homing,
+  bed meshing, QGL, Z-tilt, or filament runout) directly back to Orrery without requiring manual
+  G-code macro wrappers.
 - **Display grids (2D LED matrices):** open question (user, 2026-12-03) whether to support 2D LED
   grids/matrices in the future (e.g., WLED's 2D matrix layouts, icons, text, or 2D meters) and how
   that would extend controller geometry and target definitions beyond 1D `[start, stop)` segments.
