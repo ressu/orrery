@@ -194,6 +194,11 @@ transition = 0.5                    # seconds (default: 0.5)
   numbers. It assumes latest stock WLED (0.15.x).
 - **Live RAM deployment only:** Stage 1 never writes presets (`psave`) or `/json/cfg` to flash.
   Saving presets must be a deliberate feature in a later stage so flash wear stays under control.
+- **Dual-path bar rendering (`seg[].i` + future usermod):** On stock WLED, `thermometer` and
+  `progress` render via `seg[].i` range triples (avoiding `Percent`'s reset flicker while keeping
+  payloads O(1) in strip length). When the future Stage 4 usermod is present on a controller,
+  `orrery-lighting` can detect its custom bar effect via `/json/eff` and delegate smooth 40+ fps
+  interpolation to the controller MCU while keeping `seg[].i` for unmodified WLED devices.
 
 ## The order of work
 
