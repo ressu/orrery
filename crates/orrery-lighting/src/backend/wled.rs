@@ -326,18 +326,18 @@ pub fn build_deploy_state(
             obj.insert("grp".into(), json!(1));
             obj.insert("spc".into(), json!(0));
             obj.insert("of".into(), json!(0));
-            obj.insert("frz".into(), json!(false));
             obj.insert("mi".into(), json!(false));
             obj.insert("on".into(), json!(true));
             obj.insert("bri".into(), json!(s.brightness));
             match f {
                 RenderedFrame::Bar { fill_milli, color, background } => {
+                    // Do not send `"frz": false` or `"fx"` alongside `"i"`, otherwise WLED can
+                    // unfreeze the segment and overwrite the `"i"` pixel buffer with `col[0]`.
                     obj.insert("rev".into(), json!(false));
-                    obj.insert("fx".into(), json!(0));
-                    obj.insert("pal".into(), json!(0));
                     obj.insert("i".into(), Value::Array(bar_ranges(s, *fill_milli, *color, *background)));
                 }
                 RenderedFrame::Effect(eff) => {
+                    obj.insert("frz".into(), json!(false));
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
                 }
             }
@@ -475,8 +475,6 @@ heater = "extruder"
         assert_eq!(deploy["on"], true);
         assert_eq!(deploy["bri"], 255);
         assert_eq!(deploy["tt"], 5);
-        assert_eq!(deploy["seg"][0]["fx"], 0);
-        assert_eq!(deploy["seg"][0]["pal"], 0);
         assert_eq!(deploy["seg"][0]["bri"], 128);
         assert_eq!(deploy["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
         assert!(deploy.get("psave").is_none());

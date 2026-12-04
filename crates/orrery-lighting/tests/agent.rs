@@ -206,8 +206,6 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
     assert_eq!(initial["seg"][0]["n"], "bed_thermometer");
     assert_eq!(initial["seg"][0]["start"], 0);
     assert_eq!(initial["seg"][0]["stop"], 10);
-    assert_eq!(initial["seg"][0]["fx"], 0);
-    assert_eq!(initial["seg"][0]["pal"], 0);
     assert_eq!(initial["seg"][0]["bri"], 128);
     assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 38]]));
 
@@ -482,7 +480,7 @@ heater = "nonexistent_heater"
     let deployed = wled.next_state().await;
     assert_eq!(deployed["seg"][0]["start"], 0);
     assert_eq!(deployed["seg"][0]["stop"], 12);
-    assert_eq!(deployed["seg"][0]["fx"], 0);
+    assert_eq!(deployed["seg"][0]["i"][0], 0);
 
     // Wait for the unknown-heater warning to be reported.
     let deadline = tokio::time::sleep(Duration::from_secs(10));
