@@ -29,6 +29,8 @@ pub struct WledLedsInfo {
     pub count: u16,
     #[serde(default)]
     pub maxseg: Option<u16>,
+    #[serde(default)]
+    pub bootps: Option<u16>,
 }
 
 /// Cached WLED capability tables fetched from a controller on connect.
@@ -105,14 +107,49 @@ impl WledClient {
     }
 
     pub async fn post_state(&self, state: &Value) -> Result<(), String> {
-        let url = format!("{}/json/state", self.base_url);
-        let resp =
-            self.http.post(&url).json(state).send().await.map_err(|e| format!("POST /json/state failed: {e}"))?;
+        self.post_json("/json/state", state).await
+    }
+
+    pub async fn post_cfg(&self, cfg: &Value) -> Result<(), String> {
+        self.post_json("/json/cfg", cfg).await
+    }
+
+    pub async fn fetch_presets(&self) -> Result<Value, String> {
+        let url = format!("{}/presets.json", self.base_url);
+        let resp = self.http.get(&url).send().await.map_err(|e| format!("GET /presets.json failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(json!({}));
+        }
         if !resp.status().is_success() {
-            return Err(format!("POST /json/state returned HTTP {}", resp.status()));
+            return Err(format!("GET /presets.json returned HTTP {}", resp.status()));
+        }
+        resp.json::<Value>().await.map_err(|e| format!("invalid /presets.json JSON: {e}"))
+    }
+
+    async fn post_json(&self, path: &str, body: &Value) -> Result<(), String> {
+        let url = format!("{}{path}", self.base_url);
+        let resp = self.http.post(&url).json(body).send().await.map_err(|e| format!("POST {path} failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("POST {path} returned HTTP {}", resp.status()));
         }
         Ok(())
     }
+}
+
+/// Computes a deterministic tag (`orrery:<16-hex>`) for a rendered preset payload so WLED flash is
+/// only written when the preset contents actually change.
+pub fn preset_tag(payload: &Value) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in payload.to_string().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("orrery:{hash:016x}")
+}
+
+/// Checks whether `/presets.json` already holds `tag` at `slot`.
+pub fn preset_matches_tag(presets: &Value, slot: u8, tag: &str) -> bool {
+    presets.get(slot.to_string()).and_then(|entry| entry.get("n")).and_then(Value::as_str) == Some(tag)
 }
 
 /// Resolves a name (case-insensitively) against WLED's `/json/eff` or `/json/pal` list.
@@ -404,7 +441,11 @@ mod tests {
 
     fn test_caps(count: u16) -> WledCapabilities {
         WledCapabilities {
-            info: WledInfo { leds: WledLedsInfo { count, maxseg: Some(16) }, ver: Some("0.15.1".into()), name: None },
+            info: WledInfo {
+                leds: WledLedsInfo { count, maxseg: Some(16), bootps: None },
+                ver: Some("0.15.1".into()),
+                name: None,
+            },
             effects: vec!["Solid".into(), "Blink".into(), "Breathe".into(), "Chase".into(), "Scanner".into()],
             palettes: vec!["Default".into(), "Lava".into()],
         }

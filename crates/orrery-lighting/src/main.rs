@@ -25,7 +25,8 @@ use tokio::sync::watch;
 
 use animation::{RenderedFrame, evaluate_applied, evaluate_bar_at_percent};
 use backend::wled::{
-    BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state, quantize_frames,
+    BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state,
+    preset_matches_tag, preset_tag, quantize_frames,
 };
 use config::{
     AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS,
@@ -671,9 +672,12 @@ impl Lighting {
         status: &PrinterStatus,
     ) -> Result<Deployed, String> {
         let caps = client.fetch_capabilities().await?;
+        let mut warnings = Vec::new();
+        self.sync_controller_preset(client, controller, &caps, &mut warnings).await?;
         let ctrl_bindings: Vec<(&Target, &AppliedAnimation)> =
             targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
-        let (bound, mut warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
+        let (bound, bind_warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
+        warnings.extend(bind_warnings);
         let applied_list: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
         let frames = evaluate_for_bound(&bound, &applied_list, status);
         let (payload, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
@@ -693,6 +697,56 @@ impl Lighting {
             caps.info.leds.count
         );
         Ok(Deployed { caps, bound, applied: applied_list, last_frames: frames, warnings })
+    }
+
+    async fn sync_controller_preset(
+        &self,
+        client: &WledClient,
+        controller: &ControllerConfig,
+        caps: &WledCapabilities,
+        warnings: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let Some(preset) = &controller.preset else { return Ok(()) };
+        let Some(scene) = self.config().and_then(|cfg| cfg.scenes.get(&preset.scene)) else { return Ok(()) };
+        let preset_bindings: Vec<(&Target, &AppliedAnimation)> = scene
+            .bindings
+            .iter()
+            .filter(|b| b.target.controller == controller.name)
+            .map(|b| (&b.target, &b.applied))
+            .collect();
+        if preset_bindings.is_empty() {
+            return Ok(());
+        }
+        let (bound, bind_warnings) = bind_segments(controller, &preset_bindings, &caps.info);
+        warnings.extend(bind_warnings);
+        if bound.is_empty() {
+            return Ok(());
+        }
+        let applied_list: Vec<AppliedAnimation> = preset_bindings.iter().map(|(_, a)| (*a).clone()).collect();
+        let frames = evaluate_for_bound(&bound, &applied_list, &PrinterStatus::default());
+        let (mut payload, deploy_warnings) = build_deploy_state(caps, &bound, &frames, 0);
+        warnings.extend(deploy_warnings);
+
+        let tag = preset_tag(&payload);
+        let presets = client.fetch_presets().await?;
+        if !preset_matches_tag(&presets, preset.slot, &tag) {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("psave".into(), json!(preset.slot));
+                obj.insert("n".into(), json!(tag));
+            }
+            client.post_state(&payload).await?;
+            tracing::info!(
+                "Saved WLED preset {} ({}) on controller {} ({tag})",
+                preset.slot,
+                preset.scene,
+                controller.name
+            );
+        }
+        if preset.autoboot && caps.info.leds.bootps != Some(u16::from(preset.slot)) {
+            client.post_cfg(&json!({"def": {"ps": preset.slot}})).await?;
+            tracing::info!("Configured WLED controller {} to autoboot preset {}", controller.name, preset.slot);
+        }
+        Ok(())
     }
 
     async fn drive_wled(

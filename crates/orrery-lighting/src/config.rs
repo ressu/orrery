@@ -162,6 +162,14 @@ pub enum ControllerEndpoint {
     Hostname { host: String, port: u16 },
 }
 
+/// Opt-in WLED flash preset persistence for a controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ControllerPreset {
+    pub slot: u8,
+    pub scene: String,
+    pub autoboot: bool,
+}
+
 /// One configured lighting controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerConfig {
@@ -169,6 +177,7 @@ pub struct ControllerConfig {
     pub backend: BackendKind,
     pub endpoint: ControllerEndpoint,
     pub segments: BTreeMap<String, SegmentBounds>,
+    pub preset: Option<ControllerPreset>,
 }
 
 /// Formats `http://<ip>[:<port>]` (omitting `:80` and bracketing IPv6).
@@ -404,7 +413,7 @@ pub fn parse_sections(
                 Err(e) => warnings.push(format!("Lighting scene {name}: {e}")),
             }
         }
-        // Validate `next` targets after all scenes are loaded.
+        // Validate `next` targets and controller `preset_scene` references after all scenes are loaded.
         let scene_names: BTreeSet<String> = cfg.scenes.keys().cloned().collect();
         for scene in cfg.scenes.values_mut() {
             if let Some(next_name) = &scene.next
@@ -416,6 +425,27 @@ pub fn parse_sections(
                 ));
                 scene.next = None;
             }
+        }
+    }
+
+    for controller in cfg.controllers.values_mut() {
+        let Some(preset) = &controller.preset else { continue };
+        match cfg.scenes.get(&preset.scene) {
+            None => {
+                warnings.push(format!(
+                    "Lighting controller {}: preset_scene {:?} does not exist; ignoring preset_slot",
+                    controller.name, preset.scene
+                ));
+                controller.preset = None;
+            }
+            Some(scene) if !scene.bindings.iter().any(|b| b.target.controller == controller.name) => {
+                warnings.push(format!(
+                    "Lighting controller {}: preset_scene {:?} does not target this controller; ignoring preset_slot",
+                    controller.name, preset.scene
+                ));
+                controller.preset = None;
+            }
+            Some(_) => {}
         }
     }
 
@@ -484,7 +514,31 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         }
     }
 
-    Ok(ControllerConfig { name: name.to_owned(), backend, endpoint, segments })
+    let preset_slot = match table.get("preset_slot") {
+        None => None,
+        Some(Value::Number(n)) => {
+            let slot = n.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| (1..=250).contains(&v));
+            Some(slot.ok_or_else(|| format!("preset_slot: expected an integer 1..=250, got {n}"))?)
+        }
+        Some(other) => return Err(format!("preset_slot: expected an integer 1..=250, got {other}")),
+    };
+    let preset_scene = match table.get("preset_scene") {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_ascii_lowercase()),
+        Some(other) => return Err(format!("preset_scene: expected a scene name, got {other}")),
+    };
+    let preset_autoboot_opt = parse_optional_bool(table, "preset_autoboot")?;
+    let preset = match (preset_slot, preset_scene, preset_autoboot_opt) {
+        (Some(slot), Some(scene), autoboot) => {
+            Some(ControllerPreset { slot, scene, autoboot: autoboot.unwrap_or(true) })
+        }
+        (Some(_), None, _) => return Err("preset_slot requires preset_scene".into()),
+        (None, Some(_), _) => return Err("preset_scene requires preset_slot".into()),
+        (None, None, Some(_)) => return Err("preset_autoboot requires preset_slot".into()),
+        (None, None, None) => None,
+    };
+
+    Ok(ControllerConfig { name: name.to_owned(), backend, endpoint, segments, preset })
 }
 
 fn parse_controller_endpoint(host_raw: &str, port_override: Option<u16>) -> Result<ControllerEndpoint, String> {
@@ -1160,5 +1214,33 @@ host = "http://192.168.1.50"
         );
         assert!(!cfg.controllers.contains_key("bad"));
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn parses_and_validates_controller_preset_options() {
+        let ok = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+preset_slot = 1
+preset_scene = "boot_glow"
+
+[lighting.scene.boot_glow]
+"case" = { type = "solid", color = "#003366", brightness = 20 }
+"##;
+        let (cfg, warnings) = parse_toml_file(ok).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            cfg.controllers["case"].preset,
+            Some(ControllerPreset { slot: 1, scene: "boot_glow".into(), autoboot: true })
+        );
+
+        let missing_scene = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+preset_slot = 1
+"##;
+        let (cfg, warnings) = parse_toml_file(missing_scene).unwrap();
+        assert!(!cfg.controllers.contains_key("case"));
+        assert!(warnings[0].contains("requires preset_scene"));
     }
 }

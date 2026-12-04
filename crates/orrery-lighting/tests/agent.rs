@@ -2,6 +2,7 @@
 //! stand-in WLED HTTP server.
 
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -12,6 +13,7 @@ use tokio::sync::mpsc;
 struct MockWled {
     addr: SocketAddr,
     states_rx: mpsc::UnboundedReceiver<Value>,
+    cfgs_rx: mpsc::UnboundedReceiver<Value>,
 }
 
 impl MockWled {
@@ -19,27 +21,55 @@ impl MockWled {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (states_tx, states_rx) = mpsc::unbounded_channel();
+        let (cfgs_tx, cfgs_rx) = mpsc::unbounded_channel();
+        let presets = Arc::new(Mutex::new(json!({})));
+        let bootps = Arc::new(Mutex::new(0u16));
 
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else { return };
                 let effects = effects.clone();
                 let states_tx = states_tx.clone();
+                let cfgs_tx = cfgs_tx.clone();
+                let presets = presets.clone();
+                let bootps = bootps.clone();
                 tokio::spawn(async move {
                     loop {
                         let Some((method, path, body)) = read_http_request(&mut stream).await else {
                             return;
                         };
                         let (status, resp_body) = match (method.as_str(), path.as_str()) {
-                            ("GET", "/json/info") => (
-                                "200 OK",
-                                json!({"ver": "0.15.1", "leds": {"count": led_count, "maxseg": 16}}).to_string(),
-                            ),
+                            ("GET", "/json/info") => {
+                                let bp = *bootps.lock().unwrap();
+                                (
+                                    "200 OK",
+                                    json!({"ver": "0.15.1", "leds": {"count": led_count, "maxseg": 16, "bootps": bp}})
+                                        .to_string(),
+                                )
+                            }
                             ("GET", "/json/eff") => ("200 OK", effects.to_string()),
                             ("GET", "/json/pal") => ("200 OK", json!(["Default", "Lava"]).to_string()),
+                            ("GET", "/presets.json") => ("200 OK", presets.lock().unwrap().to_string()),
                             ("POST", "/json/state") => {
                                 let parsed: Value = serde_json::from_slice(&body).unwrap();
+                                if let Some(slot) = parsed.get("psave").and_then(Value::as_u64) {
+                                    let name = parsed.get("n").and_then(Value::as_str).unwrap_or("");
+                                    presets
+                                        .lock()
+                                        .unwrap()
+                                        .as_object_mut()
+                                        .unwrap()
+                                        .insert(slot.to_string(), json!({"n": name}));
+                                }
                                 let _ = states_tx.send(parsed);
+                                ("200 OK", json!({"success": true}).to_string())
+                            }
+                            ("POST", "/json/cfg") => {
+                                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                                if let Some(ps) = parsed["def"]["ps"].as_u64() {
+                                    *bootps.lock().unwrap() = ps as u16;
+                                }
+                                let _ = cfgs_tx.send(parsed);
                                 ("200 OK", json!({"success": true}).to_string())
                             }
                             _ => ("404 Not Found", "{}".into()),
@@ -56,7 +86,7 @@ impl MockWled {
             }
         });
 
-        Self { addr, states_rx }
+        Self { addr, states_rx, cfgs_rx }
     }
 
     async fn next_state(&mut self) -> Value {
@@ -64,6 +94,13 @@ impl MockWled {
             .await
             .expect("timed out waiting for POST /json/state")
             .expect("mock WLED channel closed")
+    }
+
+    async fn next_cfg(&mut self) -> Value {
+        tokio::time::timeout(Duration::from_secs(10), self.cfgs_rx.recv())
+            .await
+            .expect("timed out waiting for POST /json/cfg")
+            .expect("mock WLED cfg channel closed")
     }
 }
 
@@ -255,7 +292,6 @@ async fn deploys_thermometer_scene_updates_on_status_and_resets_on_disconnect() 
 
     assert!(child.try_wait().unwrap().is_none());
 }
-
 #[tokio::test]
 async fn sparse_scenes_auto_triggers_timers_and_remote_macro_work() {
     let mut wled = MockWled::start(10, json!(["Solid", "Blink", "Breathe", "Scanner"])).await;
@@ -397,7 +433,6 @@ next = "ready"
 
     assert!(child.try_wait().unwrap().is_none());
 }
-
 #[tokio::test]
 async fn cli_preview_and_list_effects_work_without_orrery() {
     let mut wled = MockWled::start(7, json!(["Solid", "Blink", "Breathe", "Scanner"])).await;
@@ -564,4 +599,95 @@ on = ["ready", "disconnected"]
     }
 
     assert!(child.try_wait().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn saves_preset_only_when_hash_changes_and_sets_autoboot() {
+    let mut wled = MockWled::start(10, json!(["Solid"])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("leds.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            r##"
+[lighting.controller.case]
+host = "{}"
+preset_slot = 1
+preset_scene = "boot_glow"
+
+[lighting.scene.boot_glow]
+"case" = {{ type = "solid", color = "#003366", brightness = 20 }}
+
+[lighting.scene.ready]
+on = "ready"
+"case" = {{ type = "solid", color = "#00cc66", brightness = 50 }}
+"##,
+            wled.addr
+        ),
+    )
+    .unwrap();
+
+    let socket = dir.path().join("orrery.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut reader = BufReader::new(reader);
+                let mut buf = Vec::new();
+                while reader.read_until(0x03, &mut buf).await.unwrap_or(0) > 0 {
+                    buf.pop();
+                    let msg: Value = serde_json::from_slice(&buf).unwrap();
+                    buf.clear();
+                    let id = msg["id"].clone();
+                    let result = match msg["method"].as_str().unwrap_or("") {
+                        "server.info" => json!({"klippy_state": "ready"}),
+                        "printer.objects.subscribe" => {
+                            json!({"status": {"idle_timeout": {"state": "Ready"}}})
+                        }
+                        _ => json!({}),
+                    };
+                    let mut resp = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string().into_bytes();
+                    resp.push(0x03);
+                    if writer.write_all(&resp).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    // First run: saves preset 1 with tag and sets bootps = 1, then deploys `ready`.
+    let mut child1 = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&socket)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let saved = wled.next_state().await;
+    assert_eq!(saved["psave"], 1);
+    assert!(saved["n"].as_str().unwrap().starts_with("orrery:"));
+    let cfg_update = wled.next_cfg().await;
+    assert_eq!(cfg_update["def"]["ps"], 1);
+    let live1 = wled.next_state().await;
+    assert!(live1.get("psave").is_none());
+    assert_eq!(live1["seg"][0]["n"], "ready:case");
+    let _ = child1.kill().await;
+
+    // Second run against same MockWled: hash matches and bootps == 1 -> no psave and no /json/cfg.
+    let _child2 = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&socket)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let live2 = wled.next_state().await;
+    assert!(live2.get("psave").is_none());
+    assert_eq!(live2["seg"][0]["n"], "ready:case");
+    assert!(wled.cfgs_rx.try_recv().is_err());
 }
