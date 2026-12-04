@@ -1,27 +1,34 @@
 //! orrery-lighting: lighting controller integration as an orrery agent
 //! (docs/design/2026-11-22-led-controllers.md).
 //!
-//! Stage 1 reads human-readable `[lighting.*]` sections from `orrery.toml` (or from `--config`),
-//! deploys segment and animation configuration live to stock WLED controllers over IP
-//! (`POST /json/state`, RAM only), and drives heater-temperature thermometer animations from
-//! Klipper's status updates.
+//! Reads human-readable `[lighting.*]` sections from `orrery.toml` (or from `--config`), deploys
+//! segment and animation configuration live to stock WLED controllers over IP (`POST /json/state`,
+//! RAM only), reacts to Klipper printer states and macro overrides, and provides `preview` and
+//! `list-effects` CLI subcommands for testing animations directly on hardware.
 
 mod animation;
 mod backend;
 mod config;
+mod state;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use orrery_agent::{Agent, AgentBuilder};
+use orrery_agent::{Agent, AgentBuilder, MethodError};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use animation::{SensorReading, ThermometerFrame, evaluate_thermometer};
-use backend::wled::{BoundSegment, WledClient, bind_segments, build_delta_state, build_deploy_state, quantize_frames};
-use config::{AnimationConfig, AnimationKind, BackendKind, ControllerConfig, LightingConfig, MaxTemp};
+use animation::{RenderedFrame, evaluate_animation, evaluate_bar_at_percent};
+use backend::wled::{
+    BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state, quantize_frames,
+};
+use config::{
+    AnimationConfig, AnimationKind, BackendKind, ControllerConfig, LightingConfig, MaxTemp, Target, parse_toml_file,
+};
+use state::{PrinterStatus, SensorReading, resolve_controller_animations};
 
 const NAME: &str = "lighting";
 /// Minimum time between live HTTP updates to a controller (at most 2 Hz).
@@ -41,6 +48,37 @@ struct Cli {
     config: Option<PathBuf>,
     /// The unix socket to reach orrery at, for tests. orrery gives its agents their socket.
     socket: Option<String>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Preview an animation or state directly on a WLED controller (no Orrery needed).
+    Preview {
+        /// Path to a TOML config containing `[lighting.*]` (or `[controller.*]`, `[animation.*]`).
+        #[arg(long)]
+        config: PathBuf,
+        /// Animation name to preview.
+        #[arg(long, conflicts_with = "state")]
+        animation: Option<String>,
+        /// State name to preview (plays all animations defined for that state).
+        #[arg(long, conflicts_with = "animation")]
+        state: Option<String>,
+        /// Pin progress/thermometer bars to a specific percentage (0..=100). If omitted, sweeps
+        /// 0% -> 100% over `--duration`.
+        #[arg(long)]
+        percent: Option<u8>,
+        /// Sweep duration in seconds for bar animations (default: 5).
+        #[arg(long, default_value_t = 5.0)]
+        duration: f64,
+    },
+    /// List available WLED effects and palettes reported by a controller.
+    ListEffects {
+        /// Controller IP address (optionally `ip:port`).
+        #[arg(long)]
+        host: String,
+    },
 }
 
 #[derive(Default)]
@@ -67,7 +105,7 @@ struct Lighting {
     config_file: Option<PathBuf>,
     config: OnceLock<LightingConfig>,
     agent: Mutex<Option<Agent>>,
-    readings: watch::Sender<HashMap<String, SensorReading>>,
+    status: watch::Sender<PrinterStatus>,
     warnings: Mutex<WarningStore>,
 }
 
@@ -77,7 +115,7 @@ impl Lighting {
             config_file,
             config: OnceLock::new(),
             agent: Mutex::new(None),
-            readings: watch::Sender::new(HashMap::new()),
+            status: watch::Sender::new(PrinterStatus::default()),
             warnings: Mutex::new(WarningStore::default()),
         }
     }
@@ -90,8 +128,6 @@ impl Lighting {
         self.config.get()
     }
 
-    /// Sends the aggregated warning list to orrery when it changed (or unconditionally on
-    /// reconnect).
     async fn sync_warnings(&self, force: bool) {
         let to_send = {
             let mut store = self.warnings.lock().expect("warnings lock");
@@ -141,6 +177,12 @@ impl Lighting {
         }
         self.sync_warnings(true).await;
 
+        agent.register_endpoint("status", &["GET"]).await?;
+        agent.register_endpoint("set_state", &["POST"]).await?;
+        agent.register_endpoint("clear_state", &["POST"]).await?;
+        agent.register_remote_method("lighting_set_state").await?;
+        agent.register_remote_method("lighting_clear_state").await?;
+
         // Subscribe to notifications before querying server.info so no notify_klippy_ready race is
         // missed.
         let mut notifications = agent.notifications();
@@ -160,7 +202,6 @@ impl Lighting {
                     }
                     Err(_) => break,
                 };
-                tracing::debug!("Received notification: {}", n.method);
                 match n.method.as_str() {
                     "notify_status_update" => {
                         if let Some(status) = n.params.get(0) {
@@ -169,11 +210,19 @@ impl Lighting {
                     }
                     "notify_klippy_ready" => {
                         let l = l.clone();
-                        tokio::spawn(async move { l.subscribe_heaters().await });
+                        tokio::spawn(async move { l.subscribe_printer().await });
                     }
-                    "notify_klippy_disconnected" | "notify_klippy_shutdown" => {
-                        tracing::info!("Klippy {} — clearing thermometer readings", n.method);
-                        l.clear_readings();
+                    "notify_klippy_shutdown" => {
+                        tracing::info!("Klippy shutdown — marking error state and clearing readings");
+                        l.status.send_modify(|s| {
+                            s.klippy_connected = true;
+                            s.klippy_shutdown = true;
+                            s.readings.clear();
+                        });
+                    }
+                    "notify_klippy_disconnected" => {
+                        tracing::info!("Klippy disconnected — clearing printer state");
+                        l.clear_printer_state();
                         let l = l.clone();
                         tokio::spawn(async move { l.set_klippy_warnings(Vec::new()).await });
                     }
@@ -184,75 +233,65 @@ impl Lighting {
 
         let info = agent.call("server.info", Value::Null).await?;
         if info["klippy_state"] == "ready" {
-            self.subscribe_heaters().await;
+            self.subscribe_printer().await;
         } else {
-            self.clear_readings();
+            self.clear_printer_state();
         }
         Ok(())
     }
 
     async fn load_config(&self, agent: &Agent) -> Result<(LightingConfig, Vec<String>), orrery_agent::Error> {
         if let Some(path) = &self.config_file {
-            match std::fs::read_to_string(path) {
-                Ok(text) => match config::parse_toml_file(&text) {
-                    Ok(parsed) => return Ok(parsed),
-                    Err(e) => {
-                        return Ok((
-                            LightingConfig::default(),
-                            vec![format!("Lighting config {}: {e}", path.display())],
-                        ));
-                    }
-                },
-                Err(e) => {
-                    return Ok((
-                        LightingConfig::default(),
-                        vec![format!("Can't read lighting config {}: {e}", path.display())],
-                    ));
-                }
+            match read_config_file(path) {
+                Ok(parsed) => return Ok(parsed),
+                Err(msg) => return Ok((LightingConfig::default(), vec![msg])),
             }
         }
         let controllers = agent.config(Some("lighting controller")).await?;
         let animations = agent.config(Some("lighting animation")).await?;
-        Ok(config::parse_sections(controllers.as_ref(), animations.as_ref()))
+        let states = agent.config(Some("lighting state")).await?;
+        Ok(config::parse_sections(controllers.as_ref(), animations.as_ref(), states.as_ref()))
     }
 
     fn spawn_workers(self: &Arc<Self>) {
         let Some(cfg) = self.config() else { return };
         for controller in cfg.controllers.values() {
-            let animations: Vec<AnimationConfig> =
-                cfg.animations.iter().filter(|a| a.target.controller == controller.name).cloned().collect();
-            if animations.is_empty() {
+            let has_animations = cfg.animations.values().any(|a| a.target.controller == controller.name);
+            if !has_animations {
                 tracing::info!("Lighting controller {}: no animations configured, skipping", controller.name);
                 continue;
             }
             let lighting = self.clone();
             let controller = controller.clone();
             tokio::spawn(async move {
-                lighting.run_controller(controller, animations).await;
+                lighting.run_controller(controller).await;
             });
         }
     }
 
-    /// Queries Klipper's available heaters/sensors, validates configured names, subscribes to only
-    /// the configured objects, and seeds initial temperature readings.
-    async fn subscribe_heaters(&self) {
+    /// Queries Klipper's available heaters/sensors, validates configured names, subscribes to
+    /// configured heaters plus printer state objects, and seeds initial readings.
+    async fn subscribe_printer(&self) {
         let Some(agent) = self.agent() else { return };
         let Some(cfg) = self.config() else { return };
         let heaters = configured_heaters(cfg);
-        if heaters.is_empty() {
-            return;
-        }
+
+        self.status.send_modify(|s| {
+            s.klippy_connected = true;
+            s.klippy_shutdown = false;
+        });
 
         let mut warnings = Vec::new();
         let mut available_heaters: Option<BTreeSet<String>> = None;
         let mut available_all: Option<BTreeSet<String>> = None;
 
-        if let Ok(reply) = agent
-            .call(
-                "printer.objects.query",
-                json!({"objects": {"heaters": ["available_heaters", "available_sensors", "available_monitors"]}}),
-            )
-            .await
+        if !heaters.is_empty()
+            && let Ok(reply) = agent
+                .call(
+                    "printer.objects.query",
+                    json!({"objects": {"heaters": ["available_heaters", "available_sensors", "available_monitors"]}}),
+                )
+                .await
             && let Some(h) = reply["status"].get("heaters").and_then(Value::as_object)
         {
             let h_set = string_set(h.get("available_heaters"));
@@ -283,6 +322,15 @@ impl Lighting {
             objects.insert(heater_name.clone(), fields);
         }
 
+        if needs_printer_state_objects(cfg) {
+            objects.insert("print_stats".into(), json!(["state"]));
+            objects.insert("idle_timeout".into(), json!(["state"]));
+            objects.insert("virtual_sdcard".into(), json!(["progress"]));
+            objects.insert("display_status".into(), json!(["progress"]));
+            objects.insert("pause_resume".into(), json!(["is_paused"]));
+            objects.insert("webhooks".into(), json!(["state"]));
+        }
+
         for w in &warnings {
             tracing::warn!("{w}");
         }
@@ -297,33 +345,31 @@ impl Lighting {
                     self.seed_status(status);
                 }
             }
-            Err(e) => tracing::warn!("Can't subscribe to Klipper heaters for lighting: {e}"),
+            Err(e) => tracing::warn!("Can't subscribe to Klipper objects for lighting: {e}"),
         }
     }
 
-    /// Seeds initial readings from `printer.objects.subscribe` without clobbering any newer
-    /// `notify_status_update` that arrived while the subscribe task was waking up.
+    /// Seeds initial status from `printer.objects.subscribe` without overwriting newer
+    /// `notify_status_update` values that arrived while subscribing.
     fn seed_status(&self, status: &Value) {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
-        if watched.is_empty() {
-            return;
-        }
-        self.readings.send_if_modified(|readings| {
-            let mut changed = false;
+        self.status.send_if_modified(|st| {
+            let before = st.clone();
             for (name, val) in map {
-                if !watched.contains_key(name) || readings.contains_key(name) {
+                if watched.contains_key(name) && !st.readings.contains_key(name) {
+                    if let Some(obj) = val.as_object()
+                        && let Some(temperature) = obj.get("temperature").and_then(Value::as_f64)
+                    {
+                        let target = obj.get("target").and_then(Value::as_f64);
+                        st.readings.insert(name.clone(), SensorReading { temperature, target });
+                    }
                     continue;
                 }
-                let Some(obj) = val.as_object() else { continue };
-                if let Some(temperature) = obj.get("temperature").and_then(Value::as_f64) {
-                    let target = obj.get("target").and_then(Value::as_f64);
-                    readings.insert(name.clone(), SensorReading { temperature, target });
-                    changed = true;
-                }
+                apply_printer_object(st, name, val);
             }
-            changed
+            *st != before
         });
     }
 
@@ -331,57 +377,114 @@ impl Lighting {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
-        if watched.is_empty() {
-            return;
-        }
-        self.readings.send_if_modified(|readings| {
-            let mut changed = false;
+        self.status.send_if_modified(|st| {
+            let before = st.clone();
             for (name, val) in map {
-                if !watched.contains_key(name) {
+                if watched.contains_key(name) {
+                    let Some(obj) = val.as_object() else { continue };
+                    let temp = obj.get("temperature").and_then(Value::as_f64);
+                    let target = obj.get("target").and_then(Value::as_f64);
+                    match st.readings.get_mut(name) {
+                        Some(existing) => {
+                            if let Some(t) = temp {
+                                existing.temperature = t;
+                            }
+                            if obj.contains_key("target") {
+                                existing.target = target;
+                            }
+                        }
+                        None => {
+                            if let Some(t) = temp {
+                                st.readings.insert(name.clone(), SensorReading { temperature: t, target });
+                            }
+                        }
+                    }
                     continue;
                 }
-                let Some(obj) = val.as_object() else { continue };
-                let temp = obj.get("temperature").and_then(Value::as_f64);
-                let target = obj.get("target").and_then(Value::as_f64);
-                match readings.get_mut(name) {
-                    Some(existing) => {
-                        let old = *existing;
-                        if let Some(t) = temp {
-                            existing.temperature = t;
-                        }
-                        if obj.contains_key("target") {
-                            existing.target = target;
-                        }
-                        if *existing != old {
-                            changed = true;
-                        }
-                    }
-                    None => {
-                        if let Some(t) = temp {
-                            readings.insert(name.clone(), SensorReading { temperature: t, target });
-                            changed = true;
-                        }
-                    }
-                }
+                apply_printer_object(st, name, val);
             }
-            changed
+            *st != before
         });
     }
 
-    fn clear_readings(&self) {
-        self.readings.send_if_modified(|readings| {
-            if readings.is_empty() {
-                false
-            } else {
-                readings.clear();
-                true
-            }
+    fn clear_printer_state(&self) {
+        self.status.send_if_modified(|st| {
+            let before = st.clone();
+            st.clear_klippy();
+            *st != before
         });
     }
 
-    /// Independent worker task for one controller: deploys on connect/reconnect, rate-limits live
-    /// updates to at most 2 Hz, and retries with backoff when unreachable.
-    async fn run_controller(self: Arc<Self>, controller: ControllerConfig, animations: Vec<AnimationConfig>) {
+    fn set_manual_state(&self, params: &Value) -> Result<Value, MethodError> {
+        let state = params
+            .get("state")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| MethodError::invalid_params("state is required"))?;
+        let exclusive = params.get("exclusive").and_then(Value::as_bool).unwrap_or(false);
+        self.status.send_modify(|st| {
+            if exclusive {
+                st.manual_states.clear();
+            }
+            st.manual_states.insert(state.clone());
+        });
+        let active: Vec<String> = self.status.borrow().active_states().into_iter().collect();
+        Ok(json!({"active_states": active}))
+    }
+
+    fn clear_manual_state(&self, params: &Value) -> Result<Value, MethodError> {
+        let clear_all = params.get("clear_all").and_then(Value::as_bool).unwrap_or(false);
+        let state = params
+            .get("state")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        if !clear_all && state.is_none() {
+            return Err(MethodError::invalid_params("provide state or clear_all = true"));
+        }
+        self.status.send_modify(|st| {
+            if clear_all {
+                st.manual_states.clear();
+            } else if let Some(name) = &state {
+                st.manual_states.remove(name);
+            }
+        });
+        let active: Vec<String> = self.status.borrow().active_states().into_iter().collect();
+        Ok(json!({"active_states": active}))
+    }
+
+    fn status_json(&self) -> Value {
+        let st = self.status.borrow();
+        let active: Vec<String> = st.active_states().into_iter().collect();
+        let manual: Vec<String> = st.manual_states.iter().cloned().collect();
+        let active_set = st.active_states();
+        let mut selected = Map::new();
+        if let Some(cfg) = self.config() {
+            for controller in cfg.controllers.keys() {
+                let anims: Vec<String> = resolve_controller_animations(cfg, controller, &active_set)
+                    .into_iter()
+                    .map(|a| a.name.clone())
+                    .collect();
+                selected.insert(controller.clone(), json!(anims));
+            }
+        }
+        json!({
+            "klippy_connected": st.klippy_connected,
+            "klippy_shutdown": st.klippy_shutdown,
+            "print_state": st.print_state,
+            "idle_state": st.idle_state,
+            "progress": st.progress,
+            "active_states": active,
+            "manual_states": manual,
+            "controller_animations": selected,
+        })
+    }
+
+    /// Independent worker task for one controller: deploys on connect/reconnect, switches
+    /// layouts when printer states change, rate-limits live updates to at most 2 Hz, and retries
+    /// with backoff when unreachable.
+    async fn run_controller(self: Arc<Self>, controller: ControllerConfig) {
         let BackendKind::Wled = controller.backend;
         let client = match WledClient::new(&controller) {
             Ok(c) => c,
@@ -393,14 +496,14 @@ impl Lighting {
             }
         };
 
-        let mut readings_rx = self.readings.subscribe();
+        let mut status_rx = self.status.subscribe();
         let mut retry_delay = INITIAL_RETRY_DELAY;
         let mut last_error: Option<String> = None;
 
         loop {
-            let initial_readings = readings_rx.borrow_and_update().clone();
-            match self.deploy_wled(&client, &controller, &animations, &initial_readings).await {
-                Ok(Deployed { bound, last_frames, warnings }) => {
+            let initial_status = status_rx.borrow_and_update().clone();
+            match self.deploy_wled(&client, &controller, &initial_status).await {
+                Ok(deployed) => {
                     if last_error.is_some() {
                         tracing::info!(
                             "Lighting controller {} ({}) connected and deployed",
@@ -410,11 +513,9 @@ impl Lighting {
                     }
                     last_error = None;
                     retry_delay = INITIAL_RETRY_DELAY;
-                    self.set_controller_warnings(&controller.name, warnings).await;
+                    self.set_controller_warnings(&controller.name, deployed.warnings.clone()).await;
 
-                    if let Err(e) =
-                        self.drive_wled(&client, &controller, &animations, &bound, last_frames, &mut readings_rx).await
-                    {
+                    if let Err(e) = self.drive_wled(&client, &controller, deployed, &mut status_rx).await {
                         let msg = format!(
                             "Lighting controller {} ({}) update failed: {e}",
                             controller.name,
@@ -444,114 +545,328 @@ impl Lighting {
         &self,
         client: &WledClient,
         controller: &ControllerConfig,
-        animations: &[AnimationConfig],
-        readings: &HashMap<String, SensorReading>,
+        status: &PrinterStatus,
     ) -> Result<Deployed, String> {
-        let info = client.fetch_info().await?;
-
-        let anim_refs: Vec<&AnimationConfig> = animations.iter().collect();
-        let (bound, warnings) = bind_segments(controller, &anim_refs, &info);
+        let caps = client.fetch_capabilities().await?;
+        let Some(cfg) = self.config() else {
+            return Err("lighting configuration not initialized".into());
+        };
+        let active_states = status.active_states();
+        let anims = resolve_controller_animations(cfg, &controller.name, &active_states);
+        let (bound, mut warnings) = bind_segments(controller, &anims, &caps.info);
+        let frames = evaluate_for_bound(&bound, cfg, status);
+        let (payload, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
+        warnings.extend(deploy_warnings);
         for w in &warnings {
             tracing::warn!("{w}");
         }
-        if bound.is_empty() {
-            return Ok(Deployed { bound, last_frames: Vec::new(), warnings });
+        if !bound.is_empty() {
+            client.post_state(&payload).await?;
         }
-
-        let frames = quantize_frames(&bound, &evaluate_bound(&bound, animations, readings));
-        let payload = build_deploy_state(&bound, &frames);
-        client.post_state(&payload).await?;
         tracing::info!(
             "Deployed {} animation(s) to WLED controller {} ({}, firmware {}, {} LEDs)",
             bound.len(),
             controller.name,
             client.base_url(),
-            info.ver.as_deref().unwrap_or("unknown"),
-            info.leds.count
+            caps.info.ver.as_deref().unwrap_or("unknown"),
+            caps.info.leds.count
         );
-        Ok(Deployed { bound, last_frames: frames, warnings })
+        Ok(Deployed { caps, bound, last_frames: frames, warnings })
     }
 
     async fn drive_wled(
         &self,
         client: &WledClient,
         controller: &ControllerConfig,
-        animations: &[AnimationConfig],
-        bound: &[BoundSegment],
-        mut last_frames: Vec<ThermometerFrame>,
-        readings_rx: &mut watch::Receiver<HashMap<String, SensorReading>>,
+        mut deployed: Deployed,
+        status_rx: &mut watch::Receiver<PrinterStatus>,
     ) -> Result<(), String> {
+        let Some(cfg) = self.config() else { return Ok(()) };
         let mut last_send = Instant::now();
         loop {
-            if readings_rx.changed().await.is_err() {
+            if status_rx.changed().await.is_err() {
                 return Ok(());
-            }
-            if bound.is_empty() {
-                continue;
             }
             let elapsed = last_send.elapsed();
             if elapsed < MIN_UPDATE_INTERVAL {
                 tokio::time::sleep(MIN_UPDATE_INTERVAL - elapsed).await;
             }
-            let current_frames = {
-                let readings = readings_rx.borrow_and_update();
-                quantize_frames(bound, &evaluate_bound(bound, animations, &readings))
-            };
-            if let Some(delta) = build_delta_state(bound, &last_frames, &current_frames) {
+            let current_status = status_rx.borrow_and_update().clone();
+            let active_states = current_status.active_states();
+            let anims = resolve_controller_animations(cfg, &controller.name, &active_states);
+            let (bound, mut warnings) = bind_segments(controller, &anims, &deployed.caps.info);
+            let current_frames = evaluate_for_bound(&bound, cfg, &current_status);
+
+            if bound != deployed.bound {
+                let prev_count = deployed.bound.len();
+                let (payload, deploy_warnings) =
+                    build_deploy_state(&deployed.caps, &bound, &current_frames, prev_count);
+                warnings.extend(deploy_warnings);
+                if !bound.is_empty() || prev_count > 0 {
+                    tracing::debug!("Re-deploying WLED controller {} after state change: {payload}", controller.name);
+                    client.post_state(&payload).await?;
+                    last_send = Instant::now();
+                }
+                deployed.bound = bound;
+                deployed.last_frames = current_frames;
+                self.set_controller_warnings(&controller.name, warnings).await;
+                continue;
+            }
+
+            if let Some((delta, delta_warnings)) =
+                build_delta_state(&deployed.caps, &deployed.bound, &deployed.last_frames, &current_frames)
+            {
+                warnings.extend(delta_warnings);
                 tracing::debug!("Updating WLED controller {}: {delta}", controller.name);
                 client.post_state(&delta).await?;
-                last_frames = current_frames;
+                deployed.last_frames = current_frames;
                 last_send = Instant::now();
+                self.set_controller_warnings(&controller.name, warnings).await;
             }
         }
     }
 }
 
 struct Deployed {
+    caps: WledCapabilities,
     bound: Vec<BoundSegment>,
-    last_frames: Vec<ThermometerFrame>,
+    last_frames: Vec<RenderedFrame>,
     warnings: Vec<String>,
 }
 
-fn evaluate_bound(
-    bound: &[BoundSegment],
-    animations: &[AnimationConfig],
-    readings: &HashMap<String, SensorReading>,
-) -> Vec<ThermometerFrame> {
-    bound
-        .iter()
-        .map(|seg| {
-            let anim = animations
-                .iter()
-                .find(|a| a.name == seg.animation_name)
-                .expect("bound segment matches configured animation");
-            let AnimationKind::Thermometer(t) = &anim.kind;
-            evaluate_thermometer(t, readings.get(&t.heater))
-        })
-        .collect()
+fn evaluate_for_bound(bound: &[BoundSegment], cfg: &LightingConfig, status: &PrinterStatus) -> Vec<RenderedFrame> {
+    let raw: Vec<RenderedFrame> =
+        bound.iter().map(|seg| evaluate_animation(&cfg.animations[&seg.animation_name], status)).collect();
+    quantize_frames(bound, &raw)
+}
+
+fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value) {
+    let Some(obj) = val.as_object() else { return };
+    match name {
+        "print_stats" => {
+            if let Some(state) = obj.get("state").and_then(Value::as_str) {
+                st.print_state = Some(state.to_owned());
+            }
+        }
+        "idle_timeout" => {
+            if let Some(state) = obj.get("state").and_then(Value::as_str) {
+                st.idle_state = Some(state.to_owned());
+            }
+        }
+        "pause_resume" => {
+            if let Some(paused) = obj.get("is_paused").and_then(Value::as_bool) {
+                st.is_paused = paused;
+            }
+        }
+        "virtual_sdcard" | "display_status" => {
+            if let Some(p) = obj.get("progress").and_then(Value::as_f64) {
+                st.progress = p.clamp(0.0, 1.0);
+            }
+        }
+        "webhooks" => {
+            if let Some(state) = obj.get("state").and_then(Value::as_str) {
+                st.klippy_shutdown = matches!(state, "shutdown" | "error");
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Collects every configured Klipper heater/sensor name and whether any animation uses
 /// `max_temp = "target"` on it.
 fn configured_heaters(cfg: &LightingConfig) -> BTreeMap<String, bool> {
     let mut out = BTreeMap::new();
-    for anim in &cfg.animations {
-        let AnimationKind::Thermometer(t) = &anim.kind;
-        let entry = out.entry(t.heater.clone()).or_insert(false);
-        if matches!(t.max_temp, MaxTemp::Target) {
-            *entry = true;
+    for anim in cfg.animations.values() {
+        if let AnimationKind::Thermometer(t) = &anim.kind {
+            let entry = out.entry(t.heater.clone()).or_insert(false);
+            if matches!(t.max_temp, MaxTemp::Target) {
+                *entry = true;
+            }
         }
     }
     out
+}
+
+fn needs_printer_state_objects(cfg: &LightingConfig) -> bool {
+    !cfg.states.is_empty() || cfg.animations.values().any(|a| matches!(a.kind, AnimationKind::Progress(_)))
 }
 
 fn string_set(value: Option<&Value>) -> BTreeSet<String> {
     value.and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect()
 }
 
+fn read_config_file(path: &Path) -> Result<(LightingConfig, Vec<String>), String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("Can't read lighting config {}: {e}", path.display()))?;
+    parse_toml_file(&text).map_err(|e| format!("Lighting config {}: {e}", path.display()))
+}
+
+async fn run_list_effects(host: &str) -> Result<(), String> {
+    use std::io::Write;
+    let url = if host.starts_with("http://") || host.starts_with("https://") {
+        host.trim_end_matches('/').to_owned()
+    } else {
+        format!("http://{host}")
+    };
+    let client = WledClient::from_base_url(url)?;
+    let caps = client.fetch_capabilities().await?;
+    let mut out = std::io::stdout().lock();
+    let mut write_line = |line: String| -> Result<(), String> {
+        match writeln!(out, "{line}") {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Err("broken_pipe".into()),
+            Err(e) => Err(format!("stdout error: {e}")),
+        }
+    };
+    if let Err(e) = (|| -> Result<(), String> {
+        write_line(format!(
+            "Controller: {} (WLED {}, {} LEDs, maxseg {})",
+            caps.info.name.as_deref().unwrap_or("WLED"),
+            caps.info.ver.as_deref().unwrap_or("unknown"),
+            caps.info.leds.count,
+            caps.info.leds.maxseg.map_or_else(|| "?".into(), |m| m.to_string())
+        ))?;
+        write_line(format!("\nEffects ({}):", caps.effects.len()))?;
+        for (idx, name) in caps.effects.iter().enumerate() {
+            write_line(format!("  {idx:3}: {name}"))?;
+        }
+        write_line(format!("\nPalettes ({}):", caps.palettes.len()))?;
+        for (idx, name) in caps.palettes.iter().enumerate() {
+            write_line(format!("  {idx:3}: {name}"))?;
+        }
+        Ok(())
+    })() && e != "broken_pipe"
+    {
+        return Err(e);
+    }
+    Ok(())
+}
+
+async fn run_preview(
+    path: &Path,
+    animation: Option<&str>,
+    state: Option<&str>,
+    percent: Option<u8>,
+    duration_secs: f64,
+) -> Result<(), String> {
+    let (cfg, warnings) = read_config_file(path)?;
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
+    if cfg.controllers.is_empty() {
+        return Err("no lighting controllers configured".into());
+    }
+
+    let anims: Vec<&AnimationConfig> = match (animation, state) {
+        (Some(name), None) => {
+            let key = name.to_ascii_lowercase();
+            let anim = cfg.animations.get(&key).ok_or_else(|| format!("unknown animation {name:?}"))?;
+            vec![anim]
+        }
+        (None, Some(state_name)) => {
+            let key = state_name.to_ascii_lowercase();
+            let st =
+                cfg.states.iter().find(|s| s.name == key).ok_or_else(|| format!("unknown state {state_name:?}"))?;
+            let mut claimed: BTreeSet<&Target> = BTreeSet::new();
+            st.animations.iter().filter_map(|n| cfg.animations.get(n)).filter(|a| claimed.insert(&a.target)).collect()
+        }
+        (None, None) => return Err("pass --animation <name> or --state <name>".into()),
+        (Some(_), Some(_)) => unreachable!("clap conflicts_with prevents both"),
+    };
+
+    if anims.is_empty() {
+        return Err("no animations matched".into());
+    }
+
+    // Group animations by controller.
+    let mut by_controller: BTreeMap<&str, Vec<&AnimationConfig>> = BTreeMap::new();
+    for anim in anims {
+        by_controller.entry(anim.target.controller.as_str()).or_default().push(anim);
+    }
+
+    let has_bar = by_controller
+        .values()
+        .flatten()
+        .any(|a| matches!(a.kind, AnimationKind::Thermometer(_) | AnimationKind::Progress(_)));
+
+    let mut targets = Vec::new();
+    for (ctrl_name, ctrl_anims) in by_controller {
+        let controller = &cfg.controllers[ctrl_name];
+        let client = WledClient::new(controller)?;
+        let caps = client.fetch_capabilities().await?;
+        let (bound, bind_warnings) = bind_segments(controller, &ctrl_anims, &caps.info);
+        for w in &bind_warnings {
+            eprintln!("warning: {w}");
+        }
+        if bound.is_empty() {
+            continue;
+        }
+        let initial_pct = percent.unwrap_or(0);
+        let frames = preview_frames(&bound, &cfg, initial_pct);
+        let (payload, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
+        for w in &deploy_warnings {
+            eprintln!("warning: {w}");
+        }
+        client.post_state(&payload).await?;
+        println!("Previewing {} animation(s) on {} ({})", bound.len(), controller.name, client.base_url());
+        targets.push((client, caps, bound, frames));
+    }
+
+    if targets.is_empty() {
+        return Err("no valid segments to preview".into());
+    }
+
+    if has_bar && percent.is_none() {
+        let steps = ((duration_secs.max(0.5) * 2.0).round() as usize).max(2);
+        let step_delay = Duration::from_secs_f64(duration_secs.max(0.5) / steps as f64);
+        for i in 1..=steps {
+            tokio::time::sleep(step_delay).await;
+            let pct = ((i * 100) / steps).min(100) as u8;
+            for (client, caps, bound, prev_frames) in &mut targets {
+                let next_frames = preview_frames(bound, &cfg, pct);
+                if let Some((delta, _)) = build_delta_state(caps, bound, prev_frames, &next_frames) {
+                    client.post_state(&delta).await?;
+                    *prev_frames = next_frames;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn preview_frames(bound: &[BoundSegment], cfg: &LightingConfig, percent: u8) -> Vec<RenderedFrame> {
+    let status = PrinterStatus { klippy_connected: true, ..Default::default() };
+    let raw: Vec<RenderedFrame> = bound
+        .iter()
+        .map(|seg| {
+            let anim = &cfg.animations[&seg.animation_name];
+            evaluate_bar_at_percent(anim, percent).unwrap_or_else(|| evaluate_animation(anim, &status))
+        })
+        .collect();
+    quantize_frames(bound, &raw)
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() {
+async fn main() -> ExitCode {
     let cli = <Cli as clap::Parser>::parse();
+    match cli.command {
+        Some(Command::ListEffects { host }) => {
+            if let Err(e) = run_list_effects(&host).await {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        Some(Command::Preview { config, animation, state, percent, duration }) => {
+            if let Err(e) = run_preview(&config, animation.as_deref(), state.as_deref(), percent, duration).await {
+                eprintln!("error: {e}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        None => {}
+    }
+
     orrery_agent::init_logging();
     let lighting = Arc::new(Lighting::new(cli.config));
     let mut builder = AgentBuilder::new(NAME).version(orrery_build::VERSION).notifications(&[
@@ -562,6 +877,27 @@ async fn main() {
     if let Some(socket) = cli.socket {
         builder = builder.socket(socket);
     }
+
+    let l = lighting.clone();
+    builder = builder.method("status", move |_| {
+        let l = l.clone();
+        async move { Ok(l.status_json()) }
+    });
+    for name in ["set_state", "lighting_set_state"] {
+        let l = lighting.clone();
+        builder = builder.method(name, move |params| {
+            let l = l.clone();
+            async move { l.set_manual_state(&params) }
+        });
+    }
+    for name in ["clear_state", "lighting_clear_state"] {
+        let l = lighting.clone();
+        builder = builder.method(name, move |params| {
+            let l = l.clone();
+            async move { l.clear_manual_state(&params) }
+        });
+    }
+
     orrery_agent::run(builder, move |agent| {
         let lighting = lighting.clone();
         async move { lighting.setup(agent).await }

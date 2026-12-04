@@ -15,6 +15,8 @@ pub const DEFAULT_MAX_TEMP: f64 = 70.0;
 pub const DEFAULT_TRANSITION_SECS: f64 = 0.5;
 /// Default brightness percentage (0–100%).
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
+/// Default speed percentage (0–100%) for animated effects.
+pub const DEFAULT_SPEED: u8 = 50;
 
 /// An RGB color with 8-bit channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +28,7 @@ pub struct Color {
 
 impl Color {
     pub const BLACK: Self = Self { r: 0, g: 0, b: 0 };
+    pub const WHITE: Self = Self { r: 255, g: 255, b: 255 };
     pub const DEFAULT_COOL: Self = Self { r: 0x00, g: 0x66, b: 0xff };
     pub const DEFAULT_HOT: Self = Self { r: 0xff, g: 0x22, b: 0x00 };
 
@@ -127,7 +130,62 @@ pub enum MaxTemp {
     Target,
 }
 
-/// Settings for a heater/sensor thermometer animation.
+/// Common visual options shared across animations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CommonVisual {
+    pub brightness: u8,
+    pub reverse: bool,
+    pub transition_secs: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolidConfig {
+    pub color: Color,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BreatheConfig {
+    pub colors: Vec<Color>,
+    pub speed: u8,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlinkConfig {
+    pub color: Color,
+    pub background: Color,
+    pub speed: u8,
+    pub duty_cycle: u8,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChaseConfig {
+    pub color: Color,
+    pub background: Color,
+    pub speed: u8,
+    pub width: u8,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScannerConfig {
+    pub color: Color,
+    pub background: Color,
+    pub speed: u8,
+    pub trail: u8,
+    pub dual: bool,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RainbowConfig {
+    pub speed: u8,
+    pub size: u8,
+    pub visual: CommonVisual,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThermometerConfig {
     pub heater: String,
@@ -135,10 +193,39 @@ pub struct ThermometerConfig {
     pub max_temp: MaxTemp,
     pub colors: Vec<Color>,
     pub background: Color,
-    /// Brightness in human-readable percent (0–100%).
-    pub brightness: u8,
-    pub reverse: bool,
-    pub transition_secs: f64,
+    pub visual: CommonVisual,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgressConfig {
+    pub colors: Vec<Color>,
+    pub background: Color,
+    pub visual: CommonVisual,
+}
+
+/// Explicit WLED effect pass-through for advanced users who want any WLED effect by name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WledEffectConfig {
+    pub effect: String,
+    pub palette: Option<String>,
+    pub colors: Vec<Color>,
+    pub speed: u8,
+    pub intensity: u8,
+    pub visual: CommonVisual,
+}
+
+/// Supported animation types.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AnimationKind {
+    Solid(SolidConfig),
+    Breathe(BreatheConfig),
+    Blink(BlinkConfig),
+    Chase(ChaseConfig),
+    Scanner(ScannerConfig),
+    Rainbow(RainbowConfig),
+    Thermometer(ThermometerConfig),
+    Progress(ProgressConfig),
+    Wled(WledEffectConfig),
 }
 
 /// Which controller (and optional named segment) an animation drives.
@@ -165,12 +252,6 @@ impl Target {
     }
 }
 
-/// Supported animation types.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AnimationKind {
-    Thermometer(ThermometerConfig),
-}
-
 /// One configured animation bound to a target.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AnimationConfig {
@@ -179,17 +260,60 @@ pub struct AnimationConfig {
     pub kind: AnimationKind,
 }
 
-/// Full parsed lighting setup and any non-fatal configuration warnings.
+impl AnimationConfig {
+    pub fn visual(&self) -> CommonVisual {
+        match &self.kind {
+            AnimationKind::Solid(c) => c.visual,
+            AnimationKind::Breathe(c) => c.visual,
+            AnimationKind::Blink(c) => c.visual,
+            AnimationKind::Chase(c) => c.visual,
+            AnimationKind::Scanner(c) => c.visual,
+            AnimationKind::Rainbow(c) => c.visual,
+            AnimationKind::Thermometer(c) => c.visual,
+            AnimationKind::Progress(c) => c.visual,
+            AnimationKind::Wled(c) => c.visual,
+        }
+    }
+}
+
+/// One printer or macro state mapping to the animations that should play while active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateConfig {
+    pub name: String,
+    pub priority: i32,
+    pub animations: Vec<String>,
+}
+
+/// Default priorities for well-known printer states when `priority` is omitted.
+pub fn default_state_priority(name: &str) -> i32 {
+    match name {
+        "error" => 100,
+        "paused" => 80,
+        "heating" => 60,
+        "printing" => 50,
+        "complete" | "done" | "cancelled" => 40,
+        "busy" => 30,
+        "ready" | "idle" => 10,
+        "standby" => 5,
+        "disconnected" => 0,
+        _ => 50,
+    }
+}
+
+/// Full parsed lighting setup.
 #[derive(Debug, Clone, Default)]
 pub struct LightingConfig {
     pub controllers: BTreeMap<String, ControllerConfig>,
-    pub animations: Vec<AnimationConfig>,
+    pub animations: BTreeMap<String, AnimationConfig>,
+    /// Ordered from highest priority to lowest priority.
+    pub states: Vec<StateConfig>,
 }
 
-/// Parses `[lighting.controller.*]` and `[lighting.animation.*]` maps retrieved from orrery.
+/// Parses `[lighting.controller.*]`, `[lighting.animation.*]`, and `[lighting.state.*]` maps.
 pub fn parse_sections(
     controllers_map: Option<&Map<String, Value>>,
     animations_map: Option<&Map<String, Value>>,
+    states_map: Option<&Map<String, Value>>,
 ) -> (LightingConfig, Vec<String>) {
     let mut cfg = LightingConfig::default();
     let mut warnings = Vec::new();
@@ -210,7 +334,6 @@ pub fn parse_sections(
         }
     }
 
-    let mut used_targets = BTreeSet::new();
     if let Some(map) = animations_map {
         for (raw_name, value) in map {
             let name = raw_name.to_ascii_lowercase();
@@ -239,22 +362,48 @@ pub fn parse_sections(
                 ));
                 continue;
             }
-            if !used_targets.insert(animation.target.clone()) {
-                warnings.push(format!("Lighting animation {name}: target already used by another animation; ignoring"));
-                continue;
-            }
-            cfg.animations.push(animation);
+            cfg.animations.insert(name, animation);
         }
     }
 
-    cfg.animations.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(map) = states_map {
+        for (raw_name, value) in map {
+            let name = raw_name.to_ascii_lowercase();
+            let Some(table) = value.as_object() else {
+                warnings.push(format!("Lighting state {name}: expected a table"));
+                continue;
+            };
+            match parse_state(&name, table, &cfg.animations, &mut warnings) {
+                Ok(state) => cfg.states.push(state),
+                Err(e) => warnings.push(format!("Lighting state {name}: {e}")),
+            }
+        }
+        // Highest priority first; tie-break alphabetically for determinism.
+        cfg.states.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.name.cmp(&b.name)));
+    } else {
+        // Without [lighting.state.*], warn if multiple animations share one target (Stage 1 behavior).
+        let mut seen_targets = BTreeSet::new();
+        let mut dupes = Vec::new();
+        for (name, anim) in &cfg.animations {
+            if !seen_targets.insert(anim.target.clone()) {
+                warnings.push(format!(
+                    "Lighting animation {name}: target already used by another animation; ignoring (define [lighting.state.*] to switch animations by state)"
+                ));
+                dupes.push(name.clone());
+            }
+        }
+        for d in dupes {
+            cfg.animations.remove(&d);
+        }
+    }
+
     (cfg, warnings)
 }
 
-/// Parses a standalone TOML config file (used with `--config <path>`).
+/// Parses a standalone TOML config file (used with `--config <path>` or `preview`).
 ///
-/// Accepts either `[lighting.controller.*]` / `[lighting.animation.*]` (the same layout as
-/// `orrery.toml`) or top-level `[controller.*]` / `[animation.*]`.
+/// Accepts either `[lighting.controller.*]` / `[lighting.animation.*]` / `[lighting.state.*]`
+/// (the same layout as `orrery.toml`) or top-level `[controller.*]` / `[animation.*]` / `[state.*]`.
 pub fn parse_toml_file(text: &str) -> Result<(LightingConfig, Vec<String>), String> {
     let root: Value = toml::from_str(text).map_err(|e| format!("invalid TOML: {e}"))?;
     let Some(table) = root.as_object() else {
@@ -265,17 +414,14 @@ pub fn parse_toml_file(text: &str) -> Result<(LightingConfig, Vec<String>), Stri
         Some(_) => return Err("[lighting] must be a table".into()),
         None => table,
     };
-    let controllers = match scope.get("controller") {
-        None => None,
-        Some(Value::Object(m)) => Some(m),
-        Some(_) => return Err("[lighting.controller] must be a table".into()),
+    let get_table = |key: &str| -> Result<Option<&Map<String, Value>>, String> {
+        match scope.get(key) {
+            None => Ok(None),
+            Some(Value::Object(m)) => Ok(Some(m)),
+            Some(_) => Err(format!("[{key}] must be a table")),
+        }
     };
-    let animations = match scope.get("animation") {
-        None => None,
-        Some(Value::Object(m)) => Some(m),
-        Some(_) => return Err("[lighting.animation] must be a table".into()),
-    };
-    Ok(parse_sections(controllers, animations))
+    Ok(parse_sections(get_table("controller")?, get_table("animation")?, get_table("state")?))
 }
 
 fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<ControllerConfig, String> {
@@ -311,7 +457,7 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         SocketAddr::new(ip, port_override.unwrap_or(80))
     } else {
         return Err(format!(
-            "host {host_raw:?} is not an IP address (Stage 1 supports IP addresses only, for example \"192.168.1.50\")"
+            "host {host_raw:?} is not an IP address (IP addresses only, for example \"192.168.1.50\")"
         ));
     };
 
@@ -361,17 +507,83 @@ fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationCo
     let anim_type = table
         .get("type")
         .and_then(Value::as_str)
-        .ok_or_else(|| "type is required (for example \"thermometer\")".to_owned())?;
+        .ok_or_else(|| "type is required (for example \"thermometer\", \"solid\", \"breathe\")".to_owned())?;
 
+    let visual = parse_common_visual(table)?;
     let kind = match anim_type.to_ascii_lowercase().as_str() {
-        "thermometer" => AnimationKind::Thermometer(parse_thermometer(table)?),
-        other => return Err(format!("unsupported animation type {other:?}; expected \"thermometer\"")),
+        "solid" => AnimationKind::Solid(SolidConfig { color: parse_single_color(table, Color::WHITE)?, visual }),
+        "breathe" => AnimationKind::Breathe(BreatheConfig {
+            colors: parse_colors(table, vec![Color::WHITE])?,
+            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            visual,
+        }),
+        "blink" => AnimationKind::Blink(BlinkConfig {
+            color: parse_single_color(table, Color::DEFAULT_HOT)?,
+            background: parse_optional_color(table, "background", Color::BLACK)?,
+            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            duty_cycle: parse_percent(table, "duty_cycle", 50)?,
+            visual,
+        }),
+        "chase" => AnimationKind::Chase(ChaseConfig {
+            color: parse_single_color(table, Color::DEFAULT_COOL)?,
+            background: parse_optional_color(table, "background", Color::BLACK)?,
+            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            width: parse_percent(table, "width", 30)?,
+            visual,
+        }),
+        "scanner" => AnimationKind::Scanner(ScannerConfig {
+            color: parse_single_color(table, Color::DEFAULT_COOL)?,
+            background: parse_optional_color(table, "background", Color::BLACK)?,
+            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            trail: parse_percent(table, "trail", 50)?,
+            dual: parse_bool(table, "dual", false)?,
+            visual,
+        }),
+        "rainbow" => AnimationKind::Rainbow(RainbowConfig {
+            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            size: parse_percent(table, "size", 50)?,
+            visual,
+        }),
+        "thermometer" => AnimationKind::Thermometer(parse_thermometer(table, visual)?),
+        "progress" => AnimationKind::Progress(ProgressConfig {
+            colors: parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?,
+            background: parse_optional_color(table, "background", Color::BLACK)?,
+            visual,
+        }),
+        "wled" => AnimationKind::Wled(parse_wled_effect(table, visual)?),
+        other => {
+            return Err(format!(
+                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, wled"
+            ));
+        }
     };
 
     Ok(AnimationConfig { name: name.to_owned(), target, kind })
 }
 
-fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, String> {
+impl Color {
+    const fn new_const(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+}
+
+fn parse_common_visual(table: &Map<String, Value>) -> Result<CommonVisual, String> {
+    let brightness = parse_percent(table, "brightness", DEFAULT_BRIGHTNESS)?;
+    let reverse = parse_bool(table, "reverse", false)?;
+    let transition_secs = match table.get("transition") {
+        None => DEFAULT_TRANSITION_SECS,
+        Some(v) => {
+            let secs = parse_f64("transition", v)?;
+            if secs < 0.0 {
+                return Err(format!("transition: expected a non-negative number of seconds, got {secs}"));
+            }
+            secs
+        }
+    };
+    Ok(CommonVisual { brightness, reverse, transition_secs })
+}
+
+fn parse_thermometer(table: &Map<String, Value>, visual: CommonVisual) -> Result<ThermometerConfig, String> {
     let heater = table
         .get("heater")
         .and_then(Value::as_str)
@@ -397,8 +609,97 @@ fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, St
         return Err(format!("min_temp ({min_temp}) must be less than max_temp ({max})"));
     }
 
-    let colors = match (table.get("colors"), table.get("color")) {
-        (Some(_), Some(_)) => return Err("set either colors or color, not both".into()),
+    let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
+    let background = parse_optional_color(table, "background", Color::BLACK)?;
+
+    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, visual })
+}
+
+fn parse_wled_effect(table: &Map<String, Value>, visual: CommonVisual) -> Result<WledEffectConfig, String> {
+    let effect = table
+        .get("effect")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "effect is required for type = \"wled\" (for example \"Colorwaves\")".to_owned())?
+        .to_owned();
+    let palette = match table.get("palette") {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Some(other) => return Err(format!("palette: expected a non-empty string, got {other}")),
+    };
+    let mut colors = parse_colors(table, Vec::new())?;
+    if colors.len() > 3 {
+        return Err("WLED effects accept at most 3 colors".into());
+    }
+    if colors.is_empty() && palette.is_none() {
+        colors.push(Color::WHITE);
+    }
+    let speed = parse_percent(table, "speed", DEFAULT_SPEED)?;
+    let intensity = parse_percent(table, "intensity", 50)?;
+    Ok(WledEffectConfig { effect, palette, colors, speed, intensity, visual })
+}
+
+fn parse_state(
+    name: &str,
+    table: &Map<String, Value>,
+    known_animations: &BTreeMap<String, AnimationConfig>,
+    warnings: &mut Vec<String>,
+) -> Result<StateConfig, String> {
+    let priority = match table.get("priority") {
+        None => default_state_priority(name),
+        Some(Value::Number(n)) => {
+            let p = n.as_i64().and_then(|v| i32::try_from(v).ok());
+            p.ok_or_else(|| format!("priority: expected an integer, got {n}"))?
+        }
+        Some(other) => return Err(format!("priority: expected an integer, got {other}")),
+    };
+
+    let raw_anims = match (table.get("animations"), table.get("animation")) {
+        (Some(_), Some(_)) => return Err("set either animations or animation, not both".into()),
+        (Some(Value::Array(items)), None) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .ok_or_else(|| format!("animations: expected animation names, got {v}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (Some(Value::String(s)), None) => vec![s.trim().to_ascii_lowercase()],
+        (Some(other), None) => return Err(format!("animations: expected a list of animation names, got {other}")),
+        (None, Some(Value::String(s))) => vec![s.trim().to_ascii_lowercase()],
+        (None, Some(other)) => return Err(format!("animation: expected an animation name, got {other}")),
+        (None, None) => return Err("animations is required (for example animations = [\"case_standby\"])".into()),
+    };
+
+    let mut animations = Vec::new();
+    for anim_name in raw_anims {
+        if known_animations.contains_key(&anim_name) {
+            animations.push(anim_name);
+        } else {
+            warnings.push(format!("Lighting state {name}: unknown animation {anim_name:?}"));
+        }
+    }
+    Ok(StateConfig { name: name.to_owned(), priority, animations })
+}
+
+fn parse_single_color(table: &Map<String, Value>, default: Color) -> Result<Color, String> {
+    match (table.get("color"), table.get("colors")) {
+        (Some(_), Some(_)) => Err("set either color or colors, not both".into()),
+        (Some(Value::String(s)), None) => Color::parse(s),
+        (Some(other), None) => Err(format!("color: expected a hex color string, got {other}")),
+        (None, Some(Value::Array(items))) if items.len() == 1 => {
+            let s = items[0].as_str().ok_or_else(|| format!("colors: expected hex strings, got {}", items[0]))?;
+            Color::parse(s)
+        }
+        (None, Some(_)) => Err("expected a single color for this animation type".into()),
+        (None, None) => Ok(default),
+    }
+}
+
+fn parse_colors(table: &Map<String, Value>, default: Vec<Color>) -> Result<Vec<Color>, String> {
+    match (table.get("colors"), table.get("color")) {
+        (Some(_), Some(_)) => Err("set either colors or color, not both".into()),
         (Some(Value::Array(items)), None) => {
             if items.is_empty() {
                 return Err("colors must contain at least one color".into());
@@ -409,49 +710,42 @@ fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, St
                     let s = v.as_str().ok_or_else(|| format!("colors: expected hex strings, got {v}"))?;
                     Color::parse(s)
                 })
-                .collect::<Result<Vec<_>, _>>()?
+                .collect()
         }
-        (Some(Value::String(s)), None) => vec![Color::parse(s)?],
-        (Some(other), None) => return Err(format!("colors: expected a list of hex colors, got {other}")),
-        (None, Some(Value::String(s))) => vec![Color::parse(s)?],
-        (None, Some(other)) => return Err(format!("color: expected a hex color string, got {other}")),
-        (None, None) => vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT],
-    };
+        (Some(Value::String(s)), None) => Ok(vec![Color::parse(s)?]),
+        (Some(other), None) => Err(format!("colors: expected a list of hex colors, got {other}")),
+        (None, Some(Value::String(s))) => Ok(vec![Color::parse(s)?]),
+        (None, Some(other)) => Err(format!("color: expected a hex color string, got {other}")),
+        (None, None) => Ok(default),
+    }
+}
 
-    let background = match table.get("background") {
-        None => Color::BLACK,
-        Some(Value::String(s)) => Color::parse(s)?,
-        Some(other) => return Err(format!("background: expected a hex color string, got {other}")),
-    };
+fn parse_optional_color(table: &Map<String, Value>, key: &str, default: Color) -> Result<Color, String> {
+    match table.get(key) {
+        None => Ok(default),
+        Some(Value::String(s)) => Color::parse(s),
+        Some(other) => Err(format!("{key}: expected a hex color string, got {other}")),
+    }
+}
 
-    let brightness = match table.get("brightness") {
-        None => DEFAULT_BRIGHTNESS,
+fn parse_percent(table: &Map<String, Value>, key: &str, default: u8) -> Result<u8, String> {
+    match table.get(key) {
+        None => Ok(default),
         Some(Value::Number(n)) => n
             .as_u64()
             .filter(|&v| v <= 100)
             .map(|v| v as u8)
-            .ok_or_else(|| format!("brightness: expected an integer 0..=100, got {n}"))?,
-        Some(other) => return Err(format!("brightness: expected an integer 0..=100, got {other}")),
-    };
+            .ok_or_else(|| format!("{key}: expected an integer 0..=100, got {n}")),
+        Some(other) => Err(format!("{key}: expected an integer 0..=100, got {other}")),
+    }
+}
 
-    let reverse = match table.get("reverse") {
-        None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(other) => return Err(format!("reverse: expected true or false, got {other}")),
-    };
-
-    let transition_secs = match table.get("transition") {
-        None => DEFAULT_TRANSITION_SECS,
-        Some(v) => {
-            let secs = parse_f64("transition", v)?;
-            if secs < 0.0 {
-                return Err(format!("transition: expected a non-negative number of seconds, got {secs}"));
-            }
-            secs
-        }
-    };
-
-    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, brightness, reverse, transition_secs })
+fn parse_bool(table: &Map<String, Value>, key: &str, default: bool) -> Result<bool, String> {
+    match table.get(key) {
+        None => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(other) => Err(format!("{key}: expected true or false, got {other}")),
+    }
 }
 
 fn parse_f64(key: &str, value: &Value) -> Result<f64, String> {
@@ -504,11 +798,62 @@ brightness = 50
         assert_eq!(ctrl.http_base_url(), "http://192.168.1.50");
         assert_eq!(ctrl.segments["bed"], SegmentBounds { start: 0, stop: 10 });
         assert_eq!(cfg.animations.len(), 1);
-        let AnimationKind::Thermometer(t) = &cfg.animations[0].kind;
+        let AnimationKind::Thermometer(t) = &cfg.animations["bed_temp"].kind else {
+            panic!("expected thermometer");
+        };
         assert_eq!(t.heater, "heater_bed");
         assert_eq!(t.min_temp, 25.0);
         assert_eq!(t.max_temp, MaxTemp::Fixed(70.0));
-        assert_eq!(t.brightness, 50);
+        assert_eq!(t.visual.brightness, 50);
+    }
+
+    #[test]
+    fn parses_curated_animations_wled_passthrough_and_states() {
+        let toml = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+segments = { bar = [0, 10], logo = [10, 14] }
+
+[lighting.animation.idle_glow]
+target = "case.logo"
+type = "breathe"
+color = "#00aaff"
+speed = 35
+
+[lighting.animation.mesh_scan]
+target = "case.bar"
+type = "scanner"
+color = "#ff00aa"
+dual = true
+
+[lighting.animation.progress_bar]
+target = "case.bar"
+type = "progress"
+colors = ["#0066ff", "#00cc66"]
+
+[lighting.animation.custom_fire]
+target = "case.bar"
+type = "wled"
+effect = "Colorwaves"
+palette = "Lava"
+speed = 40
+intensity = 70
+
+[lighting.state.meshing]
+priority = 75
+animations = ["mesh_scan"]
+
+[lighting.state.printing]
+animations = ["progress_bar", "idle_glow"]
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.animations.len(), 4);
+        assert_eq!(cfg.states.len(), 2);
+        assert_eq!(cfg.states[0].name, "meshing");
+        assert_eq!(cfg.states[0].priority, 75);
+        assert_eq!(cfg.states[1].name, "printing");
+        assert_eq!(cfg.states[1].priority, 50);
     }
 
     #[test]
@@ -527,7 +872,9 @@ color = "#ff8800"
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(cfg.controllers["strip"].http_base_url(), "http://127.0.0.1:8080");
-        let AnimationKind::Thermometer(t) = &cfg.animations[0].kind;
+        let AnimationKind::Thermometer(t) = &cfg.animations["hotend"].kind else {
+            panic!("expected thermometer");
+        };
         assert_eq!(t.max_temp, MaxTemp::Target);
         assert_eq!(t.colors, vec![Color::new(0xff, 0x88, 0x00)]);
     }
@@ -562,7 +909,7 @@ heater = "heater_bed"
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert_eq!(cfg.controllers.len(), 1);
         assert_eq!(cfg.animations.len(), 1);
-        assert_eq!(cfg.animations[0].name, "ok");
+        assert!(cfg.animations.contains_key("ok"));
         assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert!(warnings.iter().any(|w| w.contains("not an IP address")));
         assert!(warnings.iter().any(|w| w.contains("no segment \"missing\"")));

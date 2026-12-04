@@ -1,16 +1,18 @@
 //! Stock WLED (0.15.x) HTTP JSON backend.
 //!
-//! Stage 1 performs live RAM deployment via `POST /json/state` only (never writing presets or
-//! `/json/cfg` to flash). Thermometer bars are rendered via WLED's individual-LED range syntax
-//! (`seg[].i`) so updates are flicker-free and O(1) in segment length.
+//! Stage 1/2 perform live RAM deployment via `POST /json/state` only (never writing presets or
+//! `/json/cfg` to flash). Bar animations (`thermometer`, `progress`) use `seg[].i` range triples
+//! for flicker-free O(1) updates; animated effects (`breathe`, `blink`, `chase`, `scanner`,
+//! `rainbow`, `wled`) resolve effect and palette names dynamically via `GET /json/eff` and
+//! `GET /json/pal`.
 
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
-use crate::animation::ThermometerFrame;
-use crate::config::{AnimationConfig, AnimationKind, ControllerConfig, SegmentBounds};
+use crate::animation::{EffectFrame, RenderedFrame};
+use crate::config::{AnimationConfig, ControllerConfig, SegmentBounds};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -18,6 +20,8 @@ pub struct WledInfo {
     pub leds: WledLedsInfo,
     #[serde(default)]
     pub ver: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -27,8 +31,16 @@ pub struct WledLedsInfo {
     pub maxseg: Option<u16>,
 }
 
+/// Cached WLED capability tables fetched from a controller on connect.
+#[derive(Debug, Clone)]
+pub struct WledCapabilities {
+    pub info: WledInfo,
+    pub effects: Vec<String>,
+    pub palettes: Vec<String>,
+}
+
 /// One animation resolved to concrete WLED segment coordinates on a controller.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundSegment {
     pub seg_id: u16,
     pub animation_name: String,
@@ -46,6 +58,10 @@ pub struct WledClient {
 
 impl WledClient {
     pub fn new(controller: &ControllerConfig) -> Result<Self, String> {
+        Self::from_base_url(controller.http_base_url())
+    }
+
+    pub fn from_base_url(base_url: impl Into<String>) -> Result<Self, String> {
         // WLED uses plain HTTP, but when Cargo builds the workspace together reqwest inherits
         // `rustls-no-provider` from other agents and panics without a default crypto provider.
         static PROVIDER: std::sync::Once = std::sync::Once::new();
@@ -57,7 +73,7 @@ impl WledClient {
             .timeout(Duration::from_secs(5))
             .build()
             .map_err(|e| format!("can't create HTTP client: {e}"))?;
-        Ok(Self { base_url: controller.http_base_url(), http })
+        Ok(Self { base_url: base_url.into(), http })
     }
 
     pub fn base_url(&self) -> &str {
@@ -65,12 +81,31 @@ impl WledClient {
     }
 
     pub async fn fetch_info(&self) -> Result<WledInfo, String> {
-        let url = format!("{}/json/info", self.base_url);
-        let resp = self.http.get(&url).send().await.map_err(|e| format!("GET /json/info failed: {e}"))?;
+        self.get_json("/json/info").await
+    }
+
+    pub async fn fetch_effects(&self) -> Result<Vec<String>, String> {
+        self.get_json("/json/eff").await
+    }
+
+    pub async fn fetch_palettes(&self) -> Result<Vec<String>, String> {
+        self.get_json("/json/pal").await
+    }
+
+    pub async fn fetch_capabilities(&self) -> Result<WledCapabilities, String> {
+        let info = self.fetch_info().await?;
+        let effects = self.fetch_effects().await?;
+        let palettes = self.fetch_palettes().await?;
+        Ok(WledCapabilities { info, effects, palettes })
+    }
+
+    async fn get_json<T: for<'de> Deserialize<'de>>(&self, path: &str) -> Result<T, String> {
+        let url = format!("{}{path}", self.base_url);
+        let resp = self.http.get(&url).send().await.map_err(|e| format!("GET {path} failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("GET /json/info returned HTTP {}", resp.status()));
+            return Err(format!("GET {path} returned HTTP {}", resp.status()));
         }
-        resp.json::<WledInfo>().await.map_err(|e| format!("invalid /json/info JSON: {e}"))
+        resp.json::<T>().await.map_err(|e| format!("invalid {path} JSON: {e}"))
     }
 
     pub async fn post_state(&self, state: &Value) -> Result<(), String> {
@@ -84,8 +119,13 @@ impl WledClient {
     }
 }
 
-/// Converts human-readable brightness (`0..=100%`) to WLED's `0..=255` scale.
-pub fn brightness_to_wled(percent: u8) -> u8 {
+/// Resolves a name (case-insensitively) against WLED's `/json/eff` or `/json/pal` list.
+pub fn find_by_name(list: &[String], name: &str) -> Option<u16> {
+    list.iter().position(|e| e.eq_ignore_ascii_case(name)).and_then(|i| u16::try_from(i).ok())
+}
+
+/// Converts a `0..=100%` human-readable parameter to WLED's `0..=255` scale.
+pub fn percent_to_wled_byte(percent: u8) -> u8 {
     let clamped = u16::from(percent.min(100));
     ((clamped * 255 + 50) / 100) as u8
 }
@@ -95,8 +135,8 @@ pub fn transition_to_deciseconds(secs: f64) -> u16 {
     (secs.clamp(0.0, 6553.5) * 10.0).round() as u16
 }
 
-/// Quantizes `percent` (`0..=100`) to a segment's LED count so `Percent` (`ix`) is only sent when
-/// the number of lit LEDs actually changes, avoiding unnecessary `Percent` resets on WLED.
+/// Quantizes `percent` (`0..=100`) to a segment's LED count so bar frames only update when the
+/// number of lit LEDs actually changes.
 pub fn quantize_percent(percent: u8, led_count: u16) -> u8 {
     if percent == 0 || percent >= 100 || led_count == 0 || led_count >= 100 {
         return percent.min(100);
@@ -106,14 +146,21 @@ pub fn quantize_percent(percent: u8, led_count: u16) -> u8 {
     ((step * 100 + led_count / 2) / led_count).min(100) as u8
 }
 
-/// Applies `quantize_percent` to each frame using its bound segment's LED count.
-pub fn quantize_frames(segments: &[BoundSegment], frames: &[ThermometerFrame]) -> Vec<ThermometerFrame> {
+/// Applies `quantize_percent` to any `Bar` frames using their bound segment's LED count.
+pub fn quantize_frames(segments: &[BoundSegment], frames: &[RenderedFrame]) -> Vec<RenderedFrame> {
     segments
         .iter()
         .zip(frames)
-        .map(|(seg, frame)| {
-            let led_count = seg.bounds.stop.saturating_sub(seg.bounds.start);
-            ThermometerFrame { percent: quantize_percent(frame.percent, led_count), ..*frame }
+        .map(|(seg, frame)| match frame {
+            RenderedFrame::Bar { percent, color, background } => {
+                let led_count = seg.bounds.stop.saturating_sub(seg.bounds.start);
+                RenderedFrame::Bar {
+                    percent: quantize_percent(*percent, led_count),
+                    color: *color,
+                    background: *background,
+                }
+            }
+            RenderedFrame::Effect(eff) => RenderedFrame::Effect(eff.clone()),
         })
         .collect()
 }
@@ -172,35 +219,35 @@ pub fn bind_segments(
             raw_bounds
         };
 
-        let AnimationKind::Thermometer(t) = &anim.kind;
+        let visual = anim.visual();
         bound.push(BoundSegment {
             seg_id: bound.len() as u16,
             animation_name: anim.name.clone(),
             bounds,
-            brightness: brightness_to_wled(t.brightness),
-            reverse: t.reverse,
-            transition_ds: transition_to_deciseconds(t.transition_secs),
+            brightness: percent_to_wled_byte(visual.brightness),
+            reverse: visual.reverse,
+            transition_ds: transition_to_deciseconds(visual.transition_secs),
         });
     }
     (bound, warnings)
 }
 
-/// Builds WLED `seg[].i` range triples (`[start, stop, [r, g, b], ...]`) for a 1D thermometer
-/// bar of `len` LEDs filled to `percent`.
-fn bar_ranges(seg: &BoundSegment, frame: &ThermometerFrame) -> Vec<Value> {
+/// Builds WLED `seg[].i` range triples (`[start, stop, [r, g, b], ...]`) for a 1D bar of `len`
+/// LEDs filled to `percent`.
+fn bar_ranges(seg: &BoundSegment, percent: u8, color: [u8; 3], background: [u8; 3]) -> Vec<Value> {
     let len = seg.bounds.stop.saturating_sub(seg.bounds.start);
     if len == 0 {
         return Vec::new();
     }
-    let lit = if frame.percent == 0 {
+    let lit = if percent == 0 {
         0
-    } else if frame.percent >= 100 {
+    } else if percent >= 100 {
         len
     } else {
-        ((u32::from(frame.percent) * u32::from(len) + 50) / 100).clamp(1, u32::from(len)) as u16
+        ((u32::from(percent) * u32::from(len) + 50) / 100).clamp(1, u32::from(len)) as u16
     };
-    let fg = json!(frame.color.as_array());
-    let bg = json!(frame.background.as_array());
+    let fg = json!(color);
+    let bg = json!(background);
 
     let mut out = Vec::with_capacity(6);
     if !seg.reverse {
@@ -222,66 +269,154 @@ fn bar_ranges(seg: &BoundSegment, frame: &ThermometerFrame) -> Vec<Value> {
     out
 }
 
-/// Builds the full RAM deployment payload sent on connect/reconnect.
-pub fn build_deploy_state(segments: &[BoundSegment], frames: &[ThermometerFrame]) -> Value {
+fn build_effect_fields(
+    seg_obj: &mut Map<String, Value>,
+    seg: &BoundSegment,
+    eff: &EffectFrame,
+    caps: &WledCapabilities,
+    warnings: &mut Vec<String>,
+) {
+    let fx = match find_by_name(&caps.effects, &eff.effect_name) {
+        Some(id) => id,
+        None => {
+            warnings.push(format!(
+                "Lighting animation {:?}: WLED firmware has no effect {:?}; falling back to Solid",
+                seg.animation_name, eff.effect_name
+            ));
+            0
+        }
+    };
+    let pal = match &eff.palette_name {
+        None => 0,
+        Some(name) => match find_by_name(&caps.palettes, name) {
+            Some(id) => id,
+            None => {
+                warnings.push(format!(
+                    "Lighting animation {:?}: WLED firmware has no palette {name:?}; using Default",
+                    seg.animation_name
+                ));
+                0
+            }
+        },
+    };
+    seg_obj.insert("rev".into(), json!(seg.reverse));
+    seg_obj.insert("fx".into(), json!(fx));
+    seg_obj.insert("pal".into(), json!(pal));
+    seg_obj.insert("sx".into(), json!(percent_to_wled_byte(eff.speed.unwrap_or(50))));
+    seg_obj.insert("ix".into(), json!(percent_to_wled_byte(eff.intensity.unwrap_or(50))));
+    seg_obj.insert("o1".into(), json!(eff.option_1.unwrap_or(false)));
+    if !eff.colors.is_empty() {
+        let mut cols: Vec<[u8; 3]> = eff.colors.iter().take(3).map(|c| c.as_array()).collect();
+        while cols.len() < 3 {
+            cols.push([0, 0, 0]);
+        }
+        seg_obj.insert("col".into(), json!(cols));
+    }
+}
+
+/// Builds a full RAM deployment payload sent on connect or whenever the active segment layout
+/// changes (e.g. a printer state transition). Turns off any trailing segment IDs up to
+/// `prev_segment_count` that are no longer claimed by the new state.
+pub fn build_deploy_state(
+    caps: &WledCapabilities,
+    segments: &[BoundSegment],
+    frames: &[RenderedFrame],
+    prev_segment_count: usize,
+) -> (Value, Vec<String>) {
+    let mut warnings = Vec::new();
     let tt = segments.iter().map(|s| s.transition_ds).max().unwrap_or(5);
-    let segs: Vec<Value> = segments
+    let mut segs: Vec<Value> = segments
         .iter()
         .zip(frames)
         .map(|(s, f)| {
-            json!({
-                "id": s.seg_id,
-                "n": s.animation_name,
-                "start": s.bounds.start,
-                "stop": s.bounds.stop,
-                "grp": 1,
-                "spc": 0,
-                "of": 0,
-                "frz": false,
-                "mi": false,
-                "rev": false,
-                "on": true,
-                "bri": s.brightness,
-                "fx": 0,
-                "pal": 0,
-                "i": bar_ranges(s, f),
-            })
+            let mut obj = Map::new();
+            obj.insert("id".into(), json!(s.seg_id));
+            obj.insert("n".into(), json!(s.animation_name));
+            obj.insert("start".into(), json!(s.bounds.start));
+            obj.insert("stop".into(), json!(s.bounds.stop));
+            obj.insert("grp".into(), json!(1));
+            obj.insert("spc".into(), json!(0));
+            obj.insert("of".into(), json!(0));
+            obj.insert("frz".into(), json!(false));
+            obj.insert("mi".into(), json!(false));
+            obj.insert("on".into(), json!(true));
+            obj.insert("bri".into(), json!(s.brightness));
+            match f {
+                RenderedFrame::Bar { percent, color, background } => {
+                    obj.insert("rev".into(), json!(false));
+                    obj.insert("fx".into(), json!(0));
+                    obj.insert("pal".into(), json!(0));
+                    obj.insert(
+                        "i".into(),
+                        Value::Array(bar_ranges(s, *percent, color.as_array(), background.as_array())),
+                    );
+                }
+                RenderedFrame::Effect(eff) => {
+                    build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
+                }
+            }
+            Value::Object(obj)
         })
         .collect();
-    json!({
+
+    for extra_id in segments.len()..prev_segment_count {
+        segs.push(json!({
+            "id": extra_id,
+            "on": false,
+            "stop": 0,
+        }));
+    }
+
+    let payload = json!({
         "on": true,
         "bri": 255,
         "tt": tt,
         "seg": segs,
-    })
+    });
+    (payload, warnings)
 }
 
-/// Builds a minimal incremental `POST /json/state` update containing only changed segments.
-/// Returns `None` when every segment matches the last deployed frame.
+/// Builds a minimal incremental `POST /json/state` update containing only changed segments when
+/// the bound segment layout is unchanged. Returns `None` when every segment matches `previous`.
 pub fn build_delta_state(
+    caps: &WledCapabilities,
     segments: &[BoundSegment],
-    previous: &[ThermometerFrame],
-    current: &[ThermometerFrame],
-) -> Option<Value> {
+    previous: &[RenderedFrame],
+    current: &[RenderedFrame],
+) -> Option<(Value, Vec<String>)> {
     let mut changed = Vec::new();
+    let mut warnings = Vec::new();
     let mut tt = 0u16;
     for ((seg, prev), cur) in segments.iter().zip(previous).zip(current) {
         if prev == cur {
             continue;
         }
         tt = tt.max(seg.transition_ds);
-        changed.push(json!({
-            "id": seg.seg_id,
-            "i": bar_ranges(seg, cur),
-        }));
+        let mut obj = Map::new();
+        obj.insert("id".into(), json!(seg.seg_id));
+        match cur {
+            RenderedFrame::Bar { percent, color, background } => {
+                obj.insert(
+                    "i".into(),
+                    Value::Array(bar_ranges(seg, *percent, color.as_array(), background.as_array())),
+                );
+            }
+            RenderedFrame::Effect(eff) => {
+                build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
+            }
+        }
+        changed.push(Value::Object(obj));
     }
     if changed.is_empty() {
         return None;
     }
-    Some(json!({
-        "tt": tt,
-        "seg": changed,
-    }))
+    Some((
+        json!({
+            "tt": tt,
+            "seg": changed,
+        }),
+        warnings,
+    ))
 }
 
 #[cfg(test)]
@@ -289,16 +424,23 @@ mod tests {
     use super::*;
     use crate::config::{Color, parse_toml_file};
 
+    fn test_caps(count: u16) -> WledCapabilities {
+        WledCapabilities {
+            info: WledInfo { leds: WledLedsInfo { count, maxseg: Some(16) }, ver: Some("0.15.1".into()), name: None },
+            effects: vec!["Solid".into(), "Blink".into(), "Breathe".into(), "Chase".into(), "Scanner".into()],
+            palettes: vec!["Default".into(), "Lava".into()],
+        }
+    }
+
     #[test]
-    fn maps_units_and_resolves_effect_id() {
-        assert_eq!(brightness_to_wled(0), 0);
-        assert_eq!(brightness_to_wled(50), 128);
-        assert_eq!(brightness_to_wled(100), 255);
+    fn maps_units_and_quantizes() {
+        assert_eq!(percent_to_wled_byte(0), 0);
+        assert_eq!(percent_to_wled_byte(50), 128);
+        assert_eq!(percent_to_wled_byte(100), 255);
         assert_eq!(transition_to_deciseconds(0.0), 0);
         assert_eq!(transition_to_deciseconds(0.5), 5);
         assert_eq!(transition_to_deciseconds(1.25), 13);
 
-        // Quantizing to 7 LEDs collapses intermediate 1% steps into per-LED buckets.
         assert_eq!(quantize_percent(0, 7), 0);
         assert_eq!(quantize_percent(10, 7), 14);
         assert_eq!(quantize_percent(15, 7), 14);
@@ -329,18 +471,19 @@ heater = "extruder"
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert!(warnings.is_empty());
         let ctrl = &cfg.controllers["case"];
-        let anims: Vec<&AnimationConfig> = cfg.animations.iter().collect();
-        let info = WledInfo { leds: WledLedsInfo { count: 20, maxseg: Some(16) }, ver: Some("0.15.0".into()) };
-        let (bound, bind_warnings) = bind_segments(ctrl, &anims, &info);
+        let anims: Vec<&AnimationConfig> = cfg.animations.values().collect();
+        let caps = test_caps(20);
+        let (bound, bind_warnings) = bind_segments(ctrl, &anims, &caps.info);
         assert_eq!(bound.len(), 2);
-        assert_eq!(bound[1].bounds, SegmentBounds { start: 10, stop: 20 }); // clamped
+        assert_eq!(bound[1].bounds, SegmentBounds { start: 10, stop: 20 });
         assert_eq!(bind_warnings.len(), 1);
         assert!(bind_warnings[0].contains("clamping to controller's 20 LEDs"));
 
-        let f0 = ThermometerFrame { percent: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
-        let f1 = ThermometerFrame { percent: 50, color: Color::new(128, 68, 128), background: Color::BLACK };
+        let f0 = RenderedFrame::Bar { percent: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
+        let f1 = RenderedFrame::Bar { percent: 50, color: Color::new(128, 68, 128), background: Color::BLACK };
 
-        let deploy = build_deploy_state(&bound, &[f0, f0]);
+        let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, &[f0.clone(), f0.clone()], 0);
+        assert!(deploy_warnings.is_empty());
         assert_eq!(deploy["on"], true);
         assert_eq!(deploy["bri"], 255);
         assert_eq!(deploy["tt"], 5);
@@ -350,10 +493,48 @@ heater = "extruder"
         assert_eq!(deploy["seg"][0]["i"], json!([0, 10, [0, 0, 0]]));
         assert!(deploy.get("psave").is_none());
 
-        assert!(build_delta_state(&bound, &[f0, f0], &[f0, f0]).is_none());
-        let delta = build_delta_state(&bound, &[f0, f0], &[f1, f0]).unwrap();
+        assert!(build_delta_state(&caps, &bound, &[f0.clone(), f0.clone()], &[f0.clone(), f0.clone()]).is_none());
+        let (delta, _) = build_delta_state(&caps, &bound, &[f0.clone(), f0.clone()], &[f1, f0]).unwrap();
         assert_eq!(delta["seg"].as_array().unwrap().len(), 1);
         assert_eq!(delta["seg"][0]["id"], 0);
         assert_eq!(delta["seg"][0]["i"], json!([0, 5, [128, 68, 128], 5, 10, [0, 0, 0]]));
+    }
+
+    #[test]
+    fn builds_effect_payload_and_clears_unused_segments() {
+        let toml = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+segments = { bar = [0, 10] }
+
+[lighting.animation.scan]
+target = "case.bar"
+type = "scanner"
+color = "#ff00aa"
+dual = true
+speed = 80
+trail = 40
+"##;
+        let (cfg, _) = parse_toml_file(toml).unwrap();
+        let ctrl = &cfg.controllers["case"];
+        let anims: Vec<&AnimationConfig> = cfg.animations.values().collect();
+        let caps = test_caps(10);
+        let (bound, _) = bind_segments(ctrl, &anims, &caps.info);
+        let frame = RenderedFrame::Effect(EffectFrame {
+            effect_name: "Scanner".into(),
+            palette_name: None,
+            colors: vec![Color::new(255, 0, 170), Color::BLACK],
+            speed: Some(80),
+            intensity: Some(40),
+            option_1: Some(true),
+        });
+        let (deploy, warnings) = build_deploy_state(&caps, &bound, &[frame], 2);
+        assert!(warnings.is_empty());
+        assert_eq!(deploy["seg"].as_array().unwrap().len(), 2);
+        assert_eq!(deploy["seg"][0]["fx"], 4);
+        assert_eq!(deploy["seg"][0]["o1"], true);
+        assert_eq!(deploy["seg"][0]["sx"], 204);
+        assert_eq!(deploy["seg"][0]["ix"], 102);
+        assert_eq!(deploy["seg"][1], json!({"id": 1, "on": false, "stop": 0}));
     }
 }
