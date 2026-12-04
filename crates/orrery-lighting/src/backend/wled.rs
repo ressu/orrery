@@ -57,10 +57,6 @@ pub struct WledClient {
 }
 
 impl WledClient {
-    pub fn new(controller: &ControllerConfig) -> Result<Self, String> {
-        Self::from_base_url(controller.http_base_url())
-    }
-
     pub fn from_base_url(base_url: impl Into<String>) -> Result<Self, String> {
         // WLED uses plain HTTP, but when Cargo builds the workspace together reqwest inherits
         // `rustls-no-provider` from other agents and panics without a default crypto provider.

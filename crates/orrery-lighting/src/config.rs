@@ -155,24 +155,29 @@ pub struct SegmentBounds {
     pub stop: u16,
 }
 
+/// How to reach a configured controller over IP or `.local` mDNS.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControllerEndpoint {
+    Ip(SocketAddr),
+    Mdns { host: String, port: u16 },
+}
+
 /// One configured lighting controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ControllerConfig {
     pub name: String,
     pub backend: BackendKind,
-    pub address: SocketAddr,
+    pub endpoint: ControllerEndpoint,
     pub segments: BTreeMap<String, SegmentBounds>,
 }
 
-impl ControllerConfig {
-    /// Base HTTP URL for talking to this controller over IP.
-    pub fn http_base_url(&self) -> String {
-        match (self.address.ip(), self.address.port()) {
-            (IpAddr::V4(ip), 80) => format!("http://{ip}"),
-            (IpAddr::V4(ip), port) => format!("http://{ip}:{port}"),
-            (IpAddr::V6(ip), 80) => format!("http://[{ip}]"),
-            (IpAddr::V6(ip), port) => format!("http://[{ip}]:{port}"),
-        }
+/// Formats `http://<ip>[:<port>]` (omitting `:80` and bracketing IPv6).
+pub fn format_http_base_url(ip: IpAddr, port: u16) -> String {
+    match (ip, port) {
+        (IpAddr::V4(ip), 80) => format!("http://{ip}"),
+        (IpAddr::V4(ip), port) => format!("http://{ip}:{port}"),
+        (IpAddr::V6(ip), 80) => format!("http://[{ip}]"),
+        (IpAddr::V6(ip), port) => format!("http://[{ip}]:{port}"),
     }
 }
 
@@ -465,18 +470,7 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         Some(other) => return Err(format!("port: expected a number, got {other}")),
     };
 
-    let address = if let Ok(mut sock) = host_raw.parse::<SocketAddr>() {
-        if let Some(p) = port_override {
-            sock.set_port(p);
-        }
-        sock
-    } else if let Ok(ip) = host_raw.parse::<IpAddr>() {
-        SocketAddr::new(ip, port_override.unwrap_or(80))
-    } else {
-        return Err(format!(
-            "host {host_raw:?} is not an IP address (IP addresses only, for example \"192.168.1.50\")"
-        ));
-    };
+    let endpoint = parse_controller_endpoint(host_raw, port_override)?;
 
     let mut segments = BTreeMap::new();
     if let Some(segs_val) = table.get("segments") {
@@ -490,7 +484,40 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         }
     }
 
-    Ok(ControllerConfig { name: name.to_owned(), backend, address, segments })
+    Ok(ControllerConfig { name: name.to_owned(), backend, endpoint, segments })
+}
+
+fn parse_controller_endpoint(host_raw: &str, port_override: Option<u16>) -> Result<ControllerEndpoint, String> {
+    if let Ok(mut sock) = host_raw.parse::<SocketAddr>() {
+        if let Some(p) = port_override {
+            sock.set_port(p);
+        }
+        return Ok(ControllerEndpoint::Ip(sock));
+    }
+    if let Ok(ip) = host_raw.parse::<IpAddr>() {
+        return Ok(ControllerEndpoint::Ip(SocketAddr::new(ip, port_override.unwrap_or(80))));
+    }
+    let (host, embedded_port) = match host_raw.rsplit_once(':') {
+        Some((h, p)) if !h.contains(':') => {
+            let port = p
+                .parse::<u16>()
+                .ok()
+                .filter(|&v| v > 0)
+                .ok_or_else(|| format!("host {host_raw:?} has invalid port {p:?}"))?;
+            (h, Some(port))
+        }
+        _ => (host_raw, None),
+    };
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.len() > ".local".len() && trimmed.to_ascii_lowercase().ends_with(".local") {
+        return Ok(ControllerEndpoint::Mdns {
+            host: trimmed.to_owned(),
+            port: port_override.or(embedded_port).unwrap_or(80),
+        });
+    }
+    Err(format!(
+        "host {host_raw:?} must be an IP address or a .local mDNS hostname (for example \"192.168.1.50\" or \"wled-case.local\")"
+    ))
 }
 
 fn parse_segment_bounds(name: &str, value: &Value) -> Result<SegmentBounds, String> {
@@ -1107,5 +1134,27 @@ background = "#646464"
 
         let AnimationKind::Blink(blink) = &cfg.animations["blink_default_bg_bri"].kind else { panic!() };
         assert_eq!(blink.background, Color::new(15, 15, 15));
+    }
+
+    #[test]
+    fn parses_ip_and_mdns_controller_endpoints() {
+        let toml = r##"
+[lighting.controller.ip]
+host = "192.168.1.50"
+
+[lighting.controller.mdns]
+host = "wled-case.local:8080"
+
+[lighting.controller.bad]
+host = "example.com"
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert_eq!(cfg.controllers["ip"].endpoint, ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()));
+        assert_eq!(
+            cfg.controllers["mdns"].endpoint,
+            ControllerEndpoint::Mdns { host: "wled-case.local".into(), port: 8080 }
+        );
+        assert!(!cfg.controllers.contains_key("bad"));
+        assert_eq!(warnings.len(), 1);
     }
 }

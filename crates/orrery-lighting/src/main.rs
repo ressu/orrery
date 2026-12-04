@@ -10,6 +10,7 @@
 mod animation;
 mod backend;
 mod config;
+mod mdns;
 mod state;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -598,15 +599,6 @@ impl Lighting {
     /// with backoff when unreachable.
     async fn run_controller(self: Arc<Self>, controller: ControllerConfig) {
         let BackendKind::Wled = controller.backend;
-        let client = match WledClient::new(&controller) {
-            Ok(c) => c,
-            Err(e) => {
-                let msg = format!("Lighting controller {}: {e}", controller.name);
-                tracing::warn!("{msg}");
-                self.set_controller_warnings(&controller.name, vec![msg]).await;
-                return;
-            }
-        };
 
         let mut status_rx = self.status.subscribe();
         let mut targets_rx = self.targets.subscribe();
@@ -614,6 +606,20 @@ impl Lighting {
         let mut last_error: Option<String> = None;
 
         loop {
+            let client = match mdns::resolve_base_url(&controller.endpoint).await.and_then(WledClient::from_base_url) {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!("Lighting controller {}: {e}", controller.name);
+                    if last_error.as_deref() != Some(msg.as_str()) {
+                        tracing::warn!("{msg}");
+                        last_error = Some(msg.clone());
+                        self.set_controller_warnings(&controller.name, vec![msg]).await;
+                    }
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+                    continue;
+                }
+            };
             let initial_status = status_rx.borrow_and_update().clone();
             let initial_targets = targets_rx.borrow_and_update().clone();
             match self.deploy_wled(&client, &controller, &initial_targets, &initial_status).await {
@@ -869,7 +875,16 @@ async fn run_list_effects(host: &str) -> Result<(), String> {
     let url = if host.starts_with("http://") || host.starts_with("https://") {
         host.trim_end_matches('/').to_owned()
     } else {
-        format!("http://{host}")
+        let (name, port) = match host.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, p.parse::<u16>().ok().filter(|&v| v > 0).unwrap_or(80)),
+            _ => (host, 80),
+        };
+        if name.trim_end_matches('.').to_ascii_lowercase().ends_with(".local") {
+            let ip = mdns::resolve_hostname(name).await?;
+            config::format_http_base_url(ip, port)
+        } else {
+            format!("http://{host}")
+        }
     };
     let client = WledClient::from_base_url(url)?;
     let caps = client.fetch_capabilities().await?;
@@ -981,7 +996,8 @@ async fn run_preview(
     let mut targets = Vec::new();
     for (ctrl_name, ctrl_bindings) in by_controller {
         let controller = &cfg.controllers[ctrl_name];
-        let client = WledClient::new(controller)?;
+        let base_url = mdns::resolve_base_url(&controller.endpoint).await?;
+        let client = WledClient::from_base_url(base_url)?;
         let caps = client.fetch_capabilities().await?;
         let (bound, bind_warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
         for w in &bind_warnings {
