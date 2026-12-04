@@ -65,7 +65,7 @@ Each table defines one LED controller on the local network.
 | `host` | required | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` | Optional HTTP port override |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
-| `preset_slot` | none | Opt-in WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
+| `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |
 | `preset_autoboot` | `true` | Automatically configure WLED's startup preset (`bootps`) to `preset_slot` when it differs |
 
