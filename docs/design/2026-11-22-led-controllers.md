@@ -202,6 +202,7 @@ transition = 3.0
 
 [lighting.scene.heating]
 on = "heating"
+heater = "heater_bed"
 "case.left" = "bed_thermometer"
 
 [lighting.scene.complete]

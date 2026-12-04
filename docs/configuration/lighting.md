@@ -40,6 +40,7 @@ transition = 3.0
 
 [lighting.scene.heating]
 on = "heating"
+heater = "heater_bed"
 "case.left" = "bed_thermometer"
 
 [lighting.scene.printing]
@@ -213,7 +214,7 @@ Override precedence: **per-target override → scene setting → animation defau
 |---|---|---|
 | `error` | `100` | Klippy shutdown/error (`webhooks.state` or `print_stats.state == "error"`) |
 | `paused` | `80` | Print paused (`print_stats.state == "paused"` or `pause_resume.is_paused`) |
-| `heating` | `60` | Any configured heater has `target > 0` and `temperature < target - 2.0` |
+| `heating` (with `heater` / `heaters`, or `"heating:<heater>"`) | `60` | Named Klipper heater has `target > 0` and `temperature < target - 2.0` |
 | `printing` | `50` | Print in progress (`print_stats.state == "printing"`) |
 | `complete` (alias `done`) | `40` | Print finished (`print_stats.state == "complete"`) |
 | `cancelled` | `40` | Print cancelled (`print_stats.state == "cancelled"`) |
