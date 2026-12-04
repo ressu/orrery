@@ -35,10 +35,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const ETX: u8 = 0x03;
 
@@ -47,6 +49,8 @@ const ETX: u8 = 0x03;
 pub enum Error {
     #[error("can't connect to orrery at {path}: {source}")]
     Connect { path: PathBuf, source: std::io::Error },
+    #[error("can't connect to {url}: {message}")]
+    ConnectWebSocket { url: String, message: String },
     #[error("the connection to orrery closed")]
     Closed,
     /// orrery, or the method it ran, answered with an error.
@@ -183,9 +187,19 @@ impl AgentBuilder {
     /// Connects and identifies as an agent.
     pub async fn connect(self) -> Result<Agent, Error> {
         let path = self.socket_path();
-        let stream =
-            UnixStream::connect(&path).await.map_err(|source| Error::Connect { path: path.clone(), source })?;
-        let agent = Agent::start(stream, self.methods.clone());
+        let agent = match path.to_str() {
+            Some(url) if url.starts_with("ws://") || url.starts_with("wss://") => {
+                let (ws, _) = tokio_tungstenite::connect_async(url)
+                    .await
+                    .map_err(|e| Error::ConnectWebSocket { url: url.to_owned(), message: e.to_string() })?;
+                Agent::start_ws(ws, self.methods.clone())
+            }
+            _ => {
+                let stream =
+                    UnixStream::connect(&path).await.map_err(|source| Error::Connect { path: path.clone(), source })?;
+                Agent::start(stream, self.methods.clone())
+            }
+        };
         let identity = json!({
             "client_name": self.name,
             "version": self.version,
@@ -225,13 +239,12 @@ struct Inner {
     shutdown: watch::Sender<bool>,
 }
 
-impl Agent {
-    fn start(stream: UnixStream, methods: HashMap<String, Method>) -> Self {
-        let (reader, mut writer) = stream.into_split();
-        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+impl Inner {
+    fn channel_pair() -> (Arc<Self>, mpsc::UnboundedReceiver<String>, watch::Sender<bool>, watch::Receiver<bool>) {
+        let (out, out_rx) = mpsc::unbounded_channel::<String>();
         let (closed_tx, closed) = watch::channel(false);
-        let (shutdown, mut shutdown_rx) = watch::channel(false);
-        let inner = Arc::new(Inner {
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let inner = Arc::new(Self {
             out,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -239,6 +252,21 @@ impl Agent {
             closed,
             shutdown,
         });
+        (inner, out_rx, closed_tx, shutdown_rx)
+    }
+
+    fn finish_reader(&self, closed_tx: &watch::Sender<bool>) {
+        // Marked closed first, so a call that starts now fails at once; then the calls still
+        // waiting fail with `Closed`.
+        let _ = closed_tx.send(true);
+        self.pending.lock().expect("pending lock").clear();
+    }
+}
+
+impl Agent {
+    fn start(stream: UnixStream, methods: HashMap<String, Method>) -> Self {
+        let (reader, mut writer) = stream.into_split();
+        let (inner, mut out_rx, closed_tx, mut shutdown_rx) = Inner::channel_pair();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -275,10 +303,42 @@ impl Agent {
                     Err(e) => tracing::warn!("orrery sent a message that isn't JSON: {e}"),
                 }
             }
-            // Marked closed first, so a call that starts now fails at once; then the calls still
-            // waiting fail with `Closed`.
-            let _ = closed_tx.send(true);
-            reader_inner.pending.lock().expect("pending lock").clear();
+            reader_inner.finish_reader(&closed_tx);
+        });
+        Self { inner }
+    }
+
+    fn start_ws(ws: WebSocketStream<MaybeTlsStream<TcpStream>>, methods: HashMap<String, Method>) -> Self {
+        let (mut writer, mut reader) = ws.split();
+        let (inner, mut out_rx, closed_tx, mut shutdown_rx) = Inner::channel_pair();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    text = out_rx.recv() => {
+                        let Some(text) = text else { break };
+                        if writer.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ = async { drop(shutdown_rx.wait_for(|s| *s).await) } => break,
+                }
+            }
+            let _ = writer.close().await;
+        });
+        let reader_inner = inner.clone();
+        tokio::spawn(async move {
+            while let Some(frame) = reader.next().await {
+                let Ok(msg) = frame else { break };
+                match msg {
+                    Message::Text(text) => match serde_json::from_str::<Value>(&text) {
+                        Ok(val) => reader_inner.receive(val, &methods),
+                        Err(e) => tracing::warn!("server sent a message that isn't JSON: {e}"),
+                    },
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+            reader_inner.finish_reader(&closed_tx);
         });
         Self { inner }
     }
