@@ -879,11 +879,11 @@ async fn run_list_effects(host: &str) -> Result<(), String> {
             Some((h, p)) if !h.contains(':') => (h, p.parse::<u16>().ok().filter(|&v| v > 0).unwrap_or(80)),
             _ => (host, 80),
         };
-        if name.trim_end_matches('.').to_ascii_lowercase().ends_with(".local") {
-            let ip = mdns::resolve_hostname(name).await?;
-            config::format_http_base_url(ip, port)
-        } else {
+        if name.parse::<std::net::IpAddr>().is_ok() {
             format!("http://{host}")
+        } else {
+            let ip = mdns::resolve_hostname(name, port).await?;
+            config::format_http_base_url(ip, port)
         }
     };
     let client = WledClient::from_base_url(url)?;

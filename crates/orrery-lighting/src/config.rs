@@ -155,11 +155,11 @@ pub struct SegmentBounds {
     pub stop: u16,
 }
 
-/// How to reach a configured controller over IP or `.local` mDNS.
+/// How to reach a configured controller over IP, `.local` mDNS, or DNS hostname.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControllerEndpoint {
     Ip(SocketAddr),
-    Mdns { host: String, port: u16 },
+    Hostname { host: String, port: u16 },
 }
 
 /// One configured lighting controller.
@@ -509,15 +509,12 @@ fn parse_controller_endpoint(host_raw: &str, port_override: Option<u16>) -> Resu
         _ => (host_raw, None),
     };
     let trimmed = host.trim_end_matches('.');
-    if trimmed.len() > ".local".len() && trimmed.to_ascii_lowercase().ends_with(".local") {
-        return Ok(ControllerEndpoint::Mdns {
-            host: trimmed.to_owned(),
-            port: port_override.or(embedded_port).unwrap_or(80),
-        });
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "host {host_raw:?} must be an IP address or hostname (for example \"192.168.1.50\" or \"wled-case.local\")"
+        ));
     }
-    Err(format!(
-        "host {host_raw:?} must be an IP address or a .local mDNS hostname (for example \"192.168.1.50\" or \"wled-case.local\")"
-    ))
+    Ok(ControllerEndpoint::Hostname { host: trimmed.to_owned(), port: port_override.or(embedded_port).unwrap_or(80) })
 }
 
 fn parse_segment_bounds(name: &str, value: &Value) -> Result<SegmentBounds, String> {
@@ -1137,7 +1134,7 @@ background = "#646464"
     }
 
     #[test]
-    fn parses_ip_and_mdns_controller_endpoints() {
+    fn parses_ip_and_hostname_controller_endpoints() {
         let toml = r##"
 [lighting.controller.ip]
 host = "192.168.1.50"
@@ -1145,14 +1142,21 @@ host = "192.168.1.50"
 [lighting.controller.mdns]
 host = "wled-case.local:8080"
 
+[lighting.controller.dns]
+host = "wled-case.home.lan"
+
 [lighting.controller.bad]
-host = "example.com"
+host = "http://192.168.1.50"
 "##;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert_eq!(cfg.controllers["ip"].endpoint, ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()));
         assert_eq!(
             cfg.controllers["mdns"].endpoint,
-            ControllerEndpoint::Mdns { host: "wled-case.local".into(), port: 8080 }
+            ControllerEndpoint::Hostname { host: "wled-case.local".into(), port: 8080 }
+        );
+        assert_eq!(
+            cfg.controllers["dns"].endpoint,
+            ControllerEndpoint::Hostname { host: "wled-case.home.lan".into(), port: 80 }
         );
         assert!(!cfg.controllers.contains_key("bad"));
         assert_eq!(warnings.len(), 1);

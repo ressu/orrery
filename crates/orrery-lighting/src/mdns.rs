@@ -14,20 +14,48 @@ const AVAHI_IF_UNSPEC: i32 = -1;
 const AVAHI_PROTO_INET: i32 = 0;
 const AVAHI_PROTO_UNSPEC: i32 = -1;
 
-/// Resolves a `ControllerEndpoint` into an `http://...` base URL, querying Avahi for `.local`
-/// hostnames.
+/// Resolves a `ControllerEndpoint` into an `http://...` base URL, using Avahi D-Bus for `.local`
+/// hostnames (with system-resolver fallback) and the system resolver for regular DNS hostnames.
 pub async fn resolve_base_url(endpoint: &ControllerEndpoint) -> Result<String, String> {
     match endpoint {
         ControllerEndpoint::Ip(addr) => Ok(format_http_base_url(addr.ip(), addr.port())),
-        ControllerEndpoint::Mdns { host, port } => {
-            let ip = resolve_hostname(host).await?;
+        ControllerEndpoint::Hostname { host, port } => {
+            let ip = resolve_hostname(host, *port).await?;
             Ok(format_http_base_url(ip, *port))
         }
     }
 }
 
-/// Resolves a `.local` hostname via `org.freedesktop.Avahi.Server.ResolveHostName`.
-pub async fn resolve_hostname(host: &str) -> Result<IpAddr, String> {
+/// Resolves a hostname to an IP address. `.local` hostnames try Avahi D-Bus first (needed for
+/// static musl builds on systems with `libnss-mdns`) and fall back to the system resolver.
+pub async fn resolve_hostname(host: &str, port: u16) -> Result<IpAddr, String> {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.to_ascii_lowercase().ends_with(".local") {
+        match resolve_via_avahi(trimmed).await {
+            Ok(ip) => return Ok(ip),
+            Err(avahi_err) => {
+                if let Ok(ip) = resolve_via_system(trimmed, port).await {
+                    return Ok(ip);
+                }
+                return Err(avahi_err);
+            }
+        }
+    }
+    resolve_via_system(trimmed, port).await
+}
+
+async fn resolve_via_system(host: &str, port: u16) -> Result<IpAddr, String> {
+    let mut addrs = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("can't resolve {host:?}: {e}"))?
+        .map(|s| s.ip())
+        .collect::<Vec<_>>();
+    // Prefer IPv4 when both v4 and v6 are returned.
+    addrs.sort_by_key(|ip| u8::from(ip.is_ipv6()));
+    addrs.into_iter().next().ok_or_else(|| format!("no IP addresses found for {host:?}"))
+}
+
+async fn resolve_via_avahi(host: &str) -> Result<IpAddr, String> {
     let bus = Bus::system().await.map_err(|e| format!("can't connect to system D-Bus to resolve {host:?}: {e}"))?;
 
     // Prefer IPv4 for embedded LED controllers (ESP8266/ESP32); fall back to any protocol.

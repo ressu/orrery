@@ -62,7 +62,7 @@ Each table defines one LED controller on the local network.
 | Option | Default | What it does |
 |---|---|---|
 | `backend` | `"wled"` | Controller driver (`"wled"`, targeting stock WLED 0.15.x) |
-| `host` | required | Controller IP address or `.local` mDNS hostname (optionally with `:port`, default port `80`; `.local` resolves via Avahi D-Bus) |
+| `host` | required | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` | Optional HTTP port override |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 
