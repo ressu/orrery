@@ -201,8 +201,7 @@ transition = 3.0
 "case.right" = { animation = "soft_breathe", brightness = 15 }
 
 [lighting.scene.heating]
-on = "heating"
-heater = "heater_bed"
+on = "heating[heater_bed]"
 "case.left" = "bed_thermometer"
 
 [lighting.scene.complete]

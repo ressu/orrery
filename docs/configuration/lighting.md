@@ -39,8 +39,7 @@ transition = 3.0
 "case.right" = { animation = "soft_breathe", brightness = 15 }
 
 [lighting.scene.heating]
-on = "heating"
-heater = "heater_bed"
+on = "heating[heater_bed]"
 "case.left" = "bed_thermometer"
 
 [lighting.scene.printing]
@@ -114,6 +113,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 |---|---|---|
 | `color` | `"#ff2200"` | Active flash color |
 | `background` | `"#000000"` | Off-phase color |
+| `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
 | `speed` | `50` | Blink rate (`0`–`100%`) |
 | `duty_cycle` | `50` | Percentage of each cycle spent on `color` (`0`–`100%`) |
 
@@ -122,7 +122,8 @@ also accepts optional defaults that a scene or per-target binding can override:
 | Option | Default | What it does |
 |---|---|---|
 | `color` | `"#0066ff"` | Pulse color |
-| `background` | `"#000000"` | Unlit background color |
+| `background` | `"#000000"` | Background color for inactive LEDs |
+| `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
 | `speed` | `50` | Travel speed (`0`–`100%`) |
 | `width` | `30` | Pulse width (`0`–`100%`) |
 
@@ -132,6 +133,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 |---|---|---|
 | `color` | `"#0066ff"` | Scanner color |
 | `background` | `"#000000"` | Background color |
+| `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
 | `speed` | `50` | Sweep speed (`0`–`100%`) |
 | `trail` | `50` | Tail decay length (`0`–`100%`) |
 | `dual` | `false` | Mirror two scanners from opposite ends |
@@ -214,7 +216,7 @@ Override precedence: **per-target override → scene setting → animation defau
 |---|---|---|
 | `error` | `100` | Klippy shutdown/error (`webhooks.state` or `print_stats.state == "error"`) |
 | `paused` | `80` | Print paused (`print_stats.state == "paused"` or `pause_resume.is_paused`) |
-| `heating` (with `heater` / `heaters`, or `"heating:<heater>"`) | `60` | Named Klipper heater has `target > 0` and `temperature < target - 2.0` |
+| `heating` or `heating[<heater>]` | `60` | Any Klipper heater (or only `<heater>`, comma-separated for multiple) has `target > 0` and `temperature < target - 2.0` |
 | `printing` | `50` | Print in progress (`print_stats.state == "printing"`) |
 | `complete` (alias `done`) | `40` | Print finished (`print_stats.state == "complete"`) |
 | `cancelled` | `40` | Print cancelled (`print_stats.state == "cancelled"`) |
