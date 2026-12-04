@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::animation::{EffectFrame, RenderedFrame};
-use crate::config::{AnimationConfig, Color, ControllerConfig, SegmentBounds};
+use crate::config::{AppliedAnimation, Color, ControllerConfig, SegmentBounds, Target};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -141,28 +141,28 @@ pub fn quantize_frames(_segments: &[BoundSegment], frames: &[RenderedFrame]) -> 
     frames.to_vec()
 }
 
-/// Resolves a controller's animations into concrete WLED segments, checking `leds.count` and
-/// `leds.maxseg` and returning any non-fatal warnings alongside the bound segments.
+/// Resolves a controller's active target bindings into concrete WLED segments, checking
+/// `leds.count` and `leds.maxseg` and returning any non-fatal warnings alongside the bound segments.
 pub fn bind_segments(
     controller: &ControllerConfig,
-    animations: &[&AnimationConfig],
+    bindings: &[(&Target, &AppliedAnimation)],
     info: &WledInfo,
 ) -> (Vec<BoundSegment>, Vec<String>) {
     let mut bound = Vec::new();
     let mut warnings = Vec::new();
     let max_segments = info.leds.maxseg.map(usize::from);
 
-    for anim in animations {
+    for (target, applied) in bindings {
         if let Some(limit) = max_segments
             && bound.len() >= limit
         {
             warnings.push(format!(
                 "Lighting controller {}: animation {:?} skipped because controller supports at most {limit} segments",
-                controller.name, anim.name
+                controller.name, applied.label
             ));
             continue;
         }
-        let raw_bounds = match &anim.target.segment {
+        let raw_bounds = match &target.segment {
             Some(seg_name) => match controller.segments.get(seg_name) {
                 Some(&b) => b,
                 None => continue,
@@ -171,7 +171,7 @@ pub fn bind_segments(
                 if info.leds.count == 0 {
                     warnings.push(format!(
                         "Lighting controller {}: reports 0 LEDs, skipping animation {:?}",
-                        controller.name, anim.name
+                        controller.name, applied.label
                     ));
                     continue;
                 }
@@ -181,28 +181,27 @@ pub fn bind_segments(
         if raw_bounds.start >= info.leds.count {
             warnings.push(format!(
                 "Lighting controller {}: animation {:?} starts at LED {}, beyond controller's {} LEDs",
-                controller.name, anim.name, raw_bounds.start, info.leds.count
+                controller.name, applied.label, raw_bounds.start, info.leds.count
             ));
             continue;
         }
         let bounds = if raw_bounds.stop > info.leds.count {
             warnings.push(format!(
                 "Lighting controller {}: animation {:?} stops at LED {}, clamping to controller's {} LEDs",
-                controller.name, anim.name, raw_bounds.stop, info.leds.count
+                controller.name, applied.label, raw_bounds.stop, info.leds.count
             ));
             SegmentBounds { start: raw_bounds.start, stop: info.leds.count }
         } else {
             raw_bounds
         };
 
-        let visual = anim.visual();
         bound.push(BoundSegment {
             seg_id: bound.len() as u16,
-            animation_name: anim.name.clone(),
+            animation_name: applied.label.clone(),
             bounds,
-            brightness: percent_to_wled_byte(visual.brightness),
-            reverse: visual.reverse,
-            transition_ds: transition_to_deciseconds(visual.transition_secs),
+            brightness: percent_to_wled_byte(applied.brightness),
+            reverse: applied.reverse,
+            transition_ds: transition_to_deciseconds(applied.transition_secs),
         });
     }
     (bound, warnings)
@@ -444,24 +443,17 @@ mod tests {
 host = "192.168.1.50"
 segments = { bed = [0, 10], hotend = [10, 25] }
 
-[lighting.animation.bed_temp]
-target = "case.bed"
-type = "thermometer"
-heater = "heater_bed"
-brightness = 50
-transition = 0.5
-
-[lighting.animation.hotend_temp]
-target = "case.hotend"
-type = "thermometer"
-heater = "extruder"
+[lighting.scene.heating]
+"case.bed" = { type = "thermometer", heater = "heater_bed", brightness = 50, transition = 0.5 }
+"case.hotend" = { type = "thermometer", heater = "extruder" }
 "#;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert!(warnings.is_empty());
         let ctrl = &cfg.controllers["case"];
-        let anims: Vec<&AnimationConfig> = cfg.animations.values().collect();
+        let bindings: Vec<(&Target, &AppliedAnimation)> =
+            cfg.scenes["heating"].bindings.iter().map(|b| (&b.target, &b.applied)).collect();
         let caps = test_caps(20);
-        let (bound, bind_warnings) = bind_segments(ctrl, &anims, &caps.info);
+        let (bound, bind_warnings) = bind_segments(ctrl, &bindings, &caps.info);
         assert_eq!(bound.len(), 2);
         assert_eq!(bound[1].bounds, SegmentBounds { start: 10, stop: 20 });
         assert_eq!(bind_warnings.len(), 1);
@@ -493,19 +485,15 @@ heater = "extruder"
 host = "192.168.1.50"
 segments = { bar = [0, 10] }
 
-[lighting.animation.scan]
-target = "case.bar"
-type = "scanner"
-color = "#ff00aa"
-dual = true
-speed = 80
-trail = 40
+[lighting.scene.scan]
+"case.bar" = { type = "scanner", color = "#ff00aa", dual = true, speed = 80, trail = 40 }
 "##;
         let (cfg, _) = parse_toml_file(toml).unwrap();
         let ctrl = &cfg.controllers["case"];
-        let anims: Vec<&AnimationConfig> = cfg.animations.values().collect();
+        let bindings: Vec<(&Target, &AppliedAnimation)> =
+            cfg.scenes["scan"].bindings.iter().map(|b| (&b.target, &b.applied)).collect();
         let caps = test_caps(10);
-        let (bound, _) = bind_segments(ctrl, &anims, &caps.info);
+        let (bound, _) = bind_segments(ctrl, &bindings, &caps.info);
         let frame = RenderedFrame::Effect(EffectFrame {
             effect_name: "Scanner".into(),
             palette_name: None,

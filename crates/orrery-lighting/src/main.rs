@@ -1,10 +1,11 @@
 //! orrery-lighting: lighting controller integration as an orrery agent
 //! (docs/design/2026-11-22-led-controllers.md).
 //!
-//! Reads human-readable `[lighting.*]` sections from `orrery.toml` (or from `--config`), deploys
-//! segment and animation configuration live to stock WLED controllers over IP (`POST /json/state`,
-//! RAM only), reacts to Klipper printer states and macro overrides, and provides `preview` and
-//! `list-effects` CLI subcommands for testing animations directly on hardware.
+//! Reads human-readable `[lighting.*]` sections (`controller`, `animation`, `scene`) from
+//! `orrery.toml` (or `--config`), applies sparse scenes to stock WLED controllers over IP
+//! (`POST /json/state`, RAM only), reacts to explicit `scene.on` printer-state triggers, supports
+//! `duration` + `next` auto-transition timers, exposes `lighting_scene` / `lighting_cancel_timer`
+//! for Klipper macros, and provides `preview` and `list-effects` CLI subcommands.
 
 mod animation;
 mod backend;
@@ -21,14 +22,15 @@ use orrery_agent::{Agent, AgentBuilder, MethodError};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use animation::{RenderedFrame, evaluate_animation, evaluate_bar_at_percent};
+use animation::{RenderedFrame, evaluate_applied, evaluate_bar_at_percent};
 use backend::wled::{
     BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state, quantize_frames,
 };
 use config::{
-    AnimationConfig, AnimationKind, BackendKind, ControllerConfig, LightingConfig, MaxTemp, Target, parse_toml_file,
+    AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS,
+    LightingConfig, MaxTemp, Target, parse_toml_file,
 };
-use state::{PrinterStatus, SensorReading, resolve_controller_animations};
+use state::{PrinterStatus, SensorReading, apply_scene_to_targets, matching_auto_scene};
 
 const NAME: &str = "lighting";
 /// Minimum time between live HTTP updates to a controller (at most 2 Hz).
@@ -54,17 +56,20 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Command {
-    /// Preview an animation or state directly on a WLED controller (no Orrery needed).
+    /// Preview a scene or reusable animation directly on a WLED controller (no Orrery needed).
     Preview {
-        /// Path to a TOML config containing `[lighting.*]` (or `[controller.*]`, `[animation.*]`).
+        /// Path to a TOML config containing `[lighting.*]` (or `[controller.*]`, `[scene.*]`).
         #[arg(long)]
         config: PathBuf,
-        /// Animation name to preview.
-        #[arg(long, conflicts_with = "state")]
-        animation: Option<String>,
-        /// State name to preview (plays all animations defined for that state).
+        /// Scene name to preview.
         #[arg(long, conflicts_with = "animation")]
-        state: Option<String>,
+        scene: Option<String>,
+        /// Reusable animation name to preview on `--controller` (or the sole configured controller).
+        #[arg(long, conflicts_with = "scene")]
+        animation: Option<String>,
+        /// Controller (or `<controller>.<segment>`) target when previewing `--animation`.
+        #[arg(long)]
+        controller: Option<String>,
         /// Pin progress/thermometer bars to a specific percentage (0..=100). If omitted, sweeps
         /// 0% -> 100% over `--duration`.
         #[arg(long)]
@@ -101,11 +106,28 @@ impl WarningStore {
     }
 }
 
+struct PendingTimer {
+    id: u64,
+    scene: String,
+    cancel_on_change: bool,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct SceneRuntime {
+    last_auto_scene: Option<String>,
+    last_entered_scene: Option<String>,
+    next_timer_id: u64,
+    pending_timer: Option<PendingTimer>,
+}
+
 struct Lighting {
     config_file: Option<PathBuf>,
     config: OnceLock<LightingConfig>,
     agent: Mutex<Option<Agent>>,
     status: watch::Sender<PrinterStatus>,
+    targets: watch::Sender<BTreeMap<Target, AppliedAnimation>>,
+    scene_runtime: Mutex<SceneRuntime>,
     warnings: Mutex<WarningStore>,
 }
 
@@ -116,6 +138,8 @@ impl Lighting {
             config: OnceLock::new(),
             agent: Mutex::new(None),
             status: watch::Sender::new(PrinterStatus::default()),
+            targets: watch::Sender::new(BTreeMap::new()),
+            scene_runtime: Mutex::new(SceneRuntime::default()),
             warnings: Mutex::new(WarningStore::default()),
         }
     }
@@ -178,10 +202,10 @@ impl Lighting {
         self.sync_warnings(true).await;
 
         agent.register_endpoint("status", &["GET"]).await?;
-        agent.register_endpoint("set_state", &["POST"]).await?;
-        agent.register_endpoint("clear_state", &["POST"]).await?;
-        agent.register_remote_method("lighting_set_state").await?;
-        agent.register_remote_method("lighting_clear_state").await?;
+        agent.register_endpoint("set_scene", &["POST"]).await?;
+        agent.register_endpoint("cancel_timer", &["POST"]).await?;
+        agent.register_remote_method("lighting_scene").await?;
+        agent.register_remote_method("lighting_cancel_timer").await?;
 
         // Subscribe to notifications before querying server.info so no notify_klippy_ready race is
         // missed.
@@ -213,12 +237,13 @@ impl Lighting {
                         tokio::spawn(async move { l.subscribe_printer().await });
                     }
                     "notify_klippy_shutdown" => {
-                        tracing::info!("Klippy shutdown — marking error state and clearing readings");
+                        tracing::info!("Klippy shutdown — updating lighting state");
                         l.status.send_modify(|s| {
                             s.klippy_connected = true;
                             s.klippy_shutdown = true;
                             s.readings.clear();
                         });
+                        l.maybe_apply_auto_scene();
                     }
                     "notify_klippy_disconnected" => {
                         tracing::info!("Klippy disconnected — clearing printer state");
@@ -249,16 +274,17 @@ impl Lighting {
         }
         let controllers = agent.config(Some("lighting controller")).await?;
         let animations = agent.config(Some("lighting animation")).await?;
-        let states = agent.config(Some("lighting state")).await?;
-        Ok(config::parse_sections(controllers.as_ref(), animations.as_ref(), states.as_ref()))
+        let scenes = agent.config(Some("lighting scene")).await?;
+        Ok(config::parse_sections(controllers.as_ref(), animations.as_ref(), scenes.as_ref()))
     }
 
     fn spawn_workers(self: &Arc<Self>) {
         let Some(cfg) = self.config() else { return };
         for controller in cfg.controllers.values() {
-            let has_animations = cfg.animations.values().any(|a| a.target.controller == controller.name);
-            if !has_animations {
-                tracing::info!("Lighting controller {}: no animations configured, skipping", controller.name);
+            let used_by_scene =
+                cfg.scenes.values().any(|s| s.bindings.iter().any(|b| b.target.controller == controller.name));
+            if !used_by_scene {
+                tracing::info!("Lighting controller {}: no scenes target it, skipping", controller.name);
                 continue;
             }
             let lighting = self.clone();
@@ -271,7 +297,7 @@ impl Lighting {
 
     /// Queries Klipper's available heaters/sensors, validates configured names, subscribes to
     /// configured heaters plus printer state objects, and seeds initial readings.
-    async fn subscribe_printer(&self) {
+    async fn subscribe_printer(self: &Arc<Self>) {
         let Some(agent) = self.agent() else { return };
         let Some(cfg) = self.config() else { return };
         let heaters = configured_heaters(cfg);
@@ -337,6 +363,7 @@ impl Lighting {
         self.set_klippy_warnings(warnings).await;
 
         if objects.is_empty() {
+            self.maybe_apply_auto_scene();
             return;
         }
         match agent.call("printer.objects.subscribe", json!({"objects": objects})).await {
@@ -344,13 +371,12 @@ impl Lighting {
                 if let Some(status) = reply.get("status") {
                     self.seed_status(status);
                 }
+                self.maybe_apply_auto_scene();
             }
             Err(e) => tracing::warn!("Can't subscribe to Klipper objects for lighting: {e}"),
         }
     }
 
-    /// Seeds initial status from `printer.objects.subscribe` without overwriting newer
-    /// `notify_status_update` values that arrived while subscribing.
     fn seed_status(&self, status: &Value) {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
@@ -373,11 +399,11 @@ impl Lighting {
         });
     }
 
-    fn apply_status_update(&self, status: &Value) {
+    fn apply_status_update(self: &Arc<Self>, status: &Value) {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
-        self.status.send_if_modified(|st| {
+        let modified = self.status.send_if_modified(|st| {
             let before = st.clone();
             for (name, val) in map {
                 if watched.contains_key(name) {
@@ -405,69 +431,131 @@ impl Lighting {
             }
             *st != before
         });
+        if modified {
+            self.maybe_apply_auto_scene();
+        }
     }
 
-    fn clear_printer_state(&self) {
+    fn clear_printer_state(self: &Arc<Self>) {
         self.status.send_if_modified(|st| {
             let before = st.clone();
             st.clear_klippy();
             *st != before
         });
+        self.maybe_apply_auto_scene();
     }
 
-    fn set_manual_state(&self, params: &Value) -> Result<Value, MethodError> {
-        let state = params
-            .get("state")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| MethodError::invalid_params("state is required"))?;
-        let exclusive = params.get("exclusive").and_then(Value::as_bool).unwrap_or(false);
-        self.status.send_modify(|st| {
-            if exclusive {
-                st.manual_states.clear();
+    fn maybe_apply_auto_scene(self: &Arc<Self>) {
+        let Some(cfg) = self.config() else { return };
+        let next_name = {
+            let st = self.status.borrow();
+            matching_auto_scene(cfg, &st).map(|s| s.name.clone())
+        };
+        let should_apply = {
+            let mut rt = self.scene_runtime.lock().expect("scene runtime lock");
+            if rt.last_auto_scene == next_name {
+                None
+            } else {
+                rt.last_auto_scene = next_name.clone();
+                next_name
             }
-            st.manual_states.insert(state.clone());
-        });
-        let active: Vec<String> = self.status.borrow().active_states().into_iter().collect();
-        Ok(json!({"active_states": active}))
-    }
-
-    fn clear_manual_state(&self, params: &Value) -> Result<Value, MethodError> {
-        let clear_all = params.get("clear_all").and_then(Value::as_bool).unwrap_or(false);
-        let state = params
-            .get("state")
-            .and_then(Value::as_str)
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty());
-        if !clear_all && state.is_none() {
-            return Err(MethodError::invalid_params("provide state or clear_all = true"));
+        };
+        if let Some(scene_name) = should_apply {
+            let _ = self.enter_scene(&scene_name);
         }
-        self.status.send_modify(|st| {
-            if clear_all {
-                st.manual_states.clear();
-            } else if let Some(name) = &state {
-                st.manual_states.remove(name);
-            }
+    }
+
+    fn enter_scene(self: &Arc<Self>, scene_name: &str) -> Result<Value, MethodError> {
+        let Some(cfg) = self.config() else {
+            return Err(MethodError::new(503, "lighting configuration not loaded"));
+        };
+        let key = scene_name.trim().to_ascii_lowercase();
+        let Some(scene) = cfg.scenes.get(&key) else {
+            return Err(MethodError::invalid_params(format!("unknown lighting scene {scene_name:?}")));
+        };
+
+        self.targets.send_modify(|targets| {
+            apply_scene_to_targets(targets, scene);
         });
-        let active: Vec<String> = self.status.borrow().active_states().into_iter().collect();
-        Ok(json!({"active_states": active}))
+
+        {
+            let mut rt = self.scene_runtime.lock().expect("scene runtime lock");
+            rt.last_entered_scene = Some(scene.name.clone());
+            if let Some(existing) = rt.pending_timer.as_ref()
+                && existing.cancel_on_change
+                && let Some(old) = rt.pending_timer.take()
+            {
+                old.handle.abort();
+            }
+            if let Some(secs) = scene.duration_secs {
+                // Replace any previous timer (even a persistent one if the same scene re-arms it).
+                if let Some(old) = rt.pending_timer.take() {
+                    old.handle.abort();
+                }
+                rt.next_timer_id += 1;
+                let timer_id = rt.next_timer_id;
+                let next_scene = scene.next.clone();
+                let cancel_on_change = scene.cancel_on_change;
+                let source_scene = scene.name.clone();
+                let timer_scene = source_scene.clone();
+                let l = self.clone();
+                let handle = tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                    let is_current = {
+                        let mut rt = l.scene_runtime.lock().expect("scene runtime lock");
+                        if rt.pending_timer.as_ref().is_some_and(|t| t.id == timer_id) {
+                            rt.pending_timer = None;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !is_current {
+                        return;
+                    }
+                    if let Some(target_scene) = next_scene {
+                        tracing::info!("Scene {timer_scene} timer expired -> entering {target_scene}");
+                        let _ = l.enter_scene(&target_scene);
+                    } else if let Some(cfg) = l.config() {
+                        let auto_scene = {
+                            let st = l.status.borrow();
+                            matching_auto_scene(cfg, &st).map(|s| s.name.clone())
+                        };
+                        if let Some(target_scene) = auto_scene {
+                            tracing::info!("Scene {timer_scene} timer expired -> returning to {target_scene}");
+                            let _ = l.enter_scene(&target_scene);
+                        }
+                    }
+                });
+                rt.pending_timer = Some(PendingTimer { id: timer_id, scene: source_scene, cancel_on_change, handle });
+            }
+        }
+
+        tracing::info!("Entered lighting scene {}", scene.name);
+        Ok(self.status_json())
+    }
+
+    fn cancel_timer(&self) -> Value {
+        let mut rt = self.scene_runtime.lock().expect("scene runtime lock");
+        if let Some(old) = rt.pending_timer.take() {
+            old.handle.abort();
+            tracing::info!("Cancelled lighting timer from scene {}", old.scene);
+        }
+        drop(rt);
+        self.status_json()
     }
 
     fn status_json(&self) -> Value {
         let st = self.status.borrow();
-        let active: Vec<String> = st.active_states().into_iter().collect();
-        let manual: Vec<String> = st.manual_states.iter().cloned().collect();
-        let active_set = st.active_states();
-        let mut selected = Map::new();
-        if let Some(cfg) = self.config() {
-            for controller in cfg.controllers.keys() {
-                let anims: Vec<String> = resolve_controller_animations(cfg, controller, &active_set)
-                    .into_iter()
-                    .map(|a| a.name.clone())
-                    .collect();
-                selected.insert(controller.clone(), json!(anims));
-            }
+        let rt = self.scene_runtime.lock().expect("scene runtime lock");
+        let targets = self.targets.borrow();
+        let mut applied = Map::new();
+        for (target, anim) in targets.iter() {
+            let key = match &target.segment {
+                Some(seg) => format!("{}.{seg}", target.controller),
+                None => target.controller.clone(),
+            };
+            applied.insert(key, json!({"animation": anim.label, "brightness": anim.brightness}));
         }
         json!({
             "klippy_connected": st.klippy_connected,
@@ -475,14 +563,16 @@ impl Lighting {
             "print_state": st.print_state,
             "idle_state": st.idle_state,
             "progress": st.progress,
-            "active_states": active,
-            "manual_states": manual,
-            "controller_animations": selected,
+            "active_triggers": st.active_triggers(),
+            "last_auto_scene": rt.last_auto_scene,
+            "last_entered_scene": rt.last_entered_scene,
+            "pending_timer_scene": rt.pending_timer.as_ref().map(|t| t.scene.clone()),
+            "applied_targets": applied,
         })
     }
 
     /// Independent worker task for one controller: deploys on connect/reconnect, switches
-    /// layouts when printer states change, rate-limits live updates to at most 2 Hz, and retries
+    /// layouts when scenes update targets, rate-limits live updates to at most 2 Hz, and retries
     /// with backoff when unreachable.
     async fn run_controller(self: Arc<Self>, controller: ControllerConfig) {
         let BackendKind::Wled = controller.backend;
@@ -497,12 +587,14 @@ impl Lighting {
         };
 
         let mut status_rx = self.status.subscribe();
+        let mut targets_rx = self.targets.subscribe();
         let mut retry_delay = INITIAL_RETRY_DELAY;
         let mut last_error: Option<String> = None;
 
         loop {
             let initial_status = status_rx.borrow_and_update().clone();
-            match self.deploy_wled(&client, &controller, &initial_status).await {
+            let initial_targets = targets_rx.borrow_and_update().clone();
+            match self.deploy_wled(&client, &controller, &initial_targets, &initial_status).await {
                 Ok(deployed) => {
                     if last_error.is_some() {
                         tracing::info!(
@@ -515,7 +607,9 @@ impl Lighting {
                     retry_delay = INITIAL_RETRY_DELAY;
                     self.set_controller_warnings(&controller.name, deployed.warnings.clone()).await;
 
-                    if let Err(e) = self.drive_wled(&client, &controller, deployed, &mut status_rx).await {
+                    if let Err(e) =
+                        self.drive_wled(&client, &controller, deployed, &mut targets_rx, &mut status_rx).await
+                    {
                         let msg = format!(
                             "Lighting controller {} ({}) update failed: {e}",
                             controller.name,
@@ -545,16 +639,15 @@ impl Lighting {
         &self,
         client: &WledClient,
         controller: &ControllerConfig,
+        targets: &BTreeMap<Target, AppliedAnimation>,
         status: &PrinterStatus,
     ) -> Result<Deployed, String> {
         let caps = client.fetch_capabilities().await?;
-        let Some(cfg) = self.config() else {
-            return Err("lighting configuration not initialized".into());
-        };
-        let active_states = status.active_states();
-        let anims = resolve_controller_animations(cfg, &controller.name, &active_states);
-        let (bound, mut warnings) = bind_segments(controller, &anims, &caps.info);
-        let frames = evaluate_for_bound(&bound, cfg, status);
+        let ctrl_bindings: Vec<(&Target, &AppliedAnimation)> =
+            targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
+        let (bound, mut warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
+        let applied_list: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
+        let frames = evaluate_for_bound(&bound, &applied_list, status);
         let (payload, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
         warnings.extend(deploy_warnings);
         for w in &warnings {
@@ -564,14 +657,14 @@ impl Lighting {
             client.post_state(&payload).await?;
         }
         tracing::info!(
-            "Deployed {} animation(s) to WLED controller {} ({}, firmware {}, {} LEDs)",
+            "Deployed {} segment(s) to WLED controller {} ({}, firmware {}, {} LEDs)",
             bound.len(),
             controller.name,
             client.base_url(),
             caps.info.ver.as_deref().unwrap_or("unknown"),
             caps.info.leds.count
         );
-        Ok(Deployed { caps, bound, last_frames: frames, warnings })
+        Ok(Deployed { caps, bound, applied: applied_list, last_frames: frames, warnings })
     }
 
     async fn drive_wled(
@@ -579,35 +672,53 @@ impl Lighting {
         client: &WledClient,
         controller: &ControllerConfig,
         mut deployed: Deployed,
+        targets_rx: &mut watch::Receiver<BTreeMap<Target, AppliedAnimation>>,
         status_rx: &mut watch::Receiver<PrinterStatus>,
     ) -> Result<(), String> {
-        let Some(cfg) = self.config() else { return Ok(()) };
         let mut last_send = Instant::now();
         loop {
-            if status_rx.changed().await.is_err() {
-                return Ok(());
-            }
-            let elapsed = last_send.elapsed();
-            if elapsed < MIN_UPDATE_INTERVAL {
-                tokio::time::sleep(MIN_UPDATE_INTERVAL - elapsed).await;
-            }
-            let current_status = status_rx.borrow_and_update().clone();
-            let active_states = current_status.active_states();
-            let anims = resolve_controller_animations(cfg, &controller.name, &active_states);
-            let (bound, mut warnings) = bind_segments(controller, &anims, &deployed.caps.info);
-            let current_frames = evaluate_for_bound(&bound, cfg, &current_status);
+            let targets_changed = tokio::select! {
+                res = targets_rx.changed() => {
+                    if res.is_err() {
+                        return Ok(());
+                    }
+                    true
+                }
+                res = status_rx.changed() => {
+                    if res.is_err() {
+                        return Ok(());
+                    }
+                    false
+                }
+            };
 
-            if bound != deployed.bound {
+            if !targets_changed {
+                let elapsed = last_send.elapsed();
+                if elapsed < MIN_UPDATE_INTERVAL {
+                    tokio::time::sleep(MIN_UPDATE_INTERVAL - elapsed).await;
+                }
+            }
+
+            let current_targets = targets_rx.borrow_and_update().clone();
+            let current_status = status_rx.borrow_and_update().clone();
+            let ctrl_bindings: Vec<(&Target, &AppliedAnimation)> =
+                current_targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
+            let (bound, mut warnings) = bind_segments(controller, &ctrl_bindings, &deployed.caps.info);
+            let applied_list: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
+            let current_frames = evaluate_for_bound(&bound, &applied_list, &current_status);
+
+            if bound != deployed.bound || applied_list != deployed.applied {
                 let prev_count = deployed.bound.len();
                 let (payload, deploy_warnings) =
                     build_deploy_state(&deployed.caps, &bound, &current_frames, prev_count);
                 warnings.extend(deploy_warnings);
                 if !bound.is_empty() || prev_count > 0 {
-                    tracing::debug!("Re-deploying WLED controller {} after state change: {payload}", controller.name);
+                    tracing::debug!("Deploying scene update to WLED controller {}: {payload}", controller.name);
                     client.post_state(&payload).await?;
                     last_send = Instant::now();
                 }
                 deployed.bound = bound;
+                deployed.applied = applied_list;
                 deployed.last_frames = current_frames;
                 self.set_controller_warnings(&controller.name, warnings).await;
                 continue;
@@ -630,13 +741,17 @@ impl Lighting {
 struct Deployed {
     caps: WledCapabilities,
     bound: Vec<BoundSegment>,
+    applied: Vec<AppliedAnimation>,
     last_frames: Vec<RenderedFrame>,
     warnings: Vec<String>,
 }
 
-fn evaluate_for_bound(bound: &[BoundSegment], cfg: &LightingConfig, status: &PrinterStatus) -> Vec<RenderedFrame> {
-    let raw: Vec<RenderedFrame> =
-        bound.iter().map(|seg| evaluate_animation(&cfg.animations[&seg.animation_name], status)).collect();
+fn evaluate_for_bound(
+    bound: &[BoundSegment],
+    applied: &[AppliedAnimation],
+    status: &PrinterStatus,
+) -> Vec<RenderedFrame> {
+    let raw: Vec<RenderedFrame> = applied.iter().map(|a| evaluate_applied(a, status)).collect();
     quantize_frames(bound, &raw)
 }
 
@@ -672,23 +787,34 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value) {
     }
 }
 
-/// Collects every configured Klipper heater/sensor name and whether any animation uses
-/// `max_temp = "target"` on it.
+/// Collects every configured Klipper heater/sensor name across all scenes and reusable
+/// animations, and whether any uses `max_temp = "target"`.
 fn configured_heaters(cfg: &LightingConfig) -> BTreeMap<String, bool> {
     let mut out = BTreeMap::new();
-    for anim in cfg.animations.values() {
-        if let AnimationKind::Thermometer(t) = &anim.kind {
+    let mut record = |kind: &AnimationKind| {
+        if let AnimationKind::Thermometer(t) = kind {
             let entry = out.entry(t.heater.clone()).or_insert(false);
             if matches!(t.max_temp, MaxTemp::Target) {
                 *entry = true;
             }
+        }
+    };
+    for anim in cfg.animations.values() {
+        record(&anim.kind);
+    }
+    for scene in cfg.scenes.values() {
+        for binding in &scene.bindings {
+            record(&binding.applied.kind);
         }
     }
     out
 }
 
 fn needs_printer_state_objects(cfg: &LightingConfig) -> bool {
-    !cfg.states.is_empty() || cfg.animations.values().any(|a| matches!(a.kind, AnimationKind::Progress(_)))
+    let has_triggers = cfg.scenes.values().any(|s| !s.on.is_empty());
+    let has_progress = cfg.animations.values().any(|a| matches!(a.kind, AnimationKind::Progress(_)))
+        || cfg.scenes.values().any(|s| s.bindings.iter().any(|b| matches!(b.applied.kind, AnimationKind::Progress(_))));
+    has_triggers || has_progress
 }
 
 fn string_set(value: Option<&Value>) -> BTreeSet<String> {
@@ -744,8 +870,9 @@ async fn run_list_effects(host: &str) -> Result<(), String> {
 
 async fn run_preview(
     path: &Path,
+    scene: Option<&str>,
     animation: Option<&str>,
-    state: Option<&str>,
+    controller_target: Option<&str>,
     percent: Option<u8>,
     duration_secs: f64,
 ) -> Result<(), String> {
@@ -757,59 +884,85 @@ async fn run_preview(
         return Err("no lighting controllers configured".into());
     }
 
-    let anims: Vec<&AnimationConfig> = match (animation, state) {
-        (Some(name), None) => {
-            let key = name.to_ascii_lowercase();
-            let anim = cfg.animations.get(&key).ok_or_else(|| format!("unknown animation {name:?}"))?;
-            vec![anim]
+    let bindings: Vec<(Target, AppliedAnimation)> = match (scene, animation) {
+        (Some(scene_name), None) => {
+            let key = scene_name.to_ascii_lowercase();
+            let s = cfg.scenes.get(&key).ok_or_else(|| format!("unknown scene {scene_name:?}"))?;
+            s.bindings.iter().map(|b| (b.target.clone(), b.applied.clone())).collect()
         }
-        (None, Some(state_name)) => {
-            let key = state_name.to_ascii_lowercase();
-            let st =
-                cfg.states.iter().find(|s| s.name == key).ok_or_else(|| format!("unknown state {state_name:?}"))?;
-            let mut claimed: BTreeSet<&Target> = BTreeSet::new();
-            st.animations.iter().filter_map(|n| cfg.animations.get(n)).filter(|a| claimed.insert(&a.target)).collect()
+        (None, Some(anim_name)) => {
+            let key = anim_name.to_ascii_lowercase();
+            let def = cfg.animations.get(&key).ok_or_else(|| format!("unknown animation {anim_name:?}"))?;
+            let target = match controller_target {
+                Some(raw) => Target::parse(raw)?,
+                None if cfg.controllers.len() == 1 => {
+                    let only = cfg.controllers.keys().next().expect("checked len == 1");
+                    Target { controller: only.clone(), segment: None }
+                }
+                None => {
+                    return Err(
+                        "pass --controller <name> (or <controller>.<segment>) when previewing --animation".into()
+                    );
+                }
+            };
+            let ctrl = cfg
+                .controllers
+                .get(&target.controller)
+                .ok_or_else(|| format!("unknown controller {:?}", target.controller))?;
+            let applied = AppliedAnimation {
+                label: def.name.clone(),
+                kind: def.kind.clone(),
+                brightness: def.brightness.unwrap_or(DEFAULT_BRIGHTNESS),
+                reverse: def.reverse.unwrap_or(false),
+                transition_secs: def.transition_secs.unwrap_or(DEFAULT_TRANSITION_SECS),
+            };
+            if target.segment.is_none() && !ctrl.segments.is_empty() {
+                ctrl.segments
+                    .keys()
+                    .map(|seg| (Target { controller: ctrl.name.clone(), segment: Some(seg.clone()) }, applied.clone()))
+                    .collect()
+            } else {
+                vec![(target, applied)]
+            }
         }
-        (None, None) => return Err("pass --animation <name> or --state <name>".into()),
+        (None, None) => return Err("pass --scene <name> or --animation <name>".into()),
         (Some(_), Some(_)) => unreachable!("clap conflicts_with prevents both"),
     };
 
-    if anims.is_empty() {
-        return Err("no animations matched".into());
+    if bindings.is_empty() {
+        return Err("no targets matched".into());
     }
 
-    // Group animations by controller.
-    let mut by_controller: BTreeMap<&str, Vec<&AnimationConfig>> = BTreeMap::new();
-    for anim in anims {
-        by_controller.entry(anim.target.controller.as_str()).or_default().push(anim);
+    let mut by_controller: BTreeMap<&str, Vec<(&Target, &AppliedAnimation)>> = BTreeMap::new();
+    for (t, a) in &bindings {
+        by_controller.entry(t.controller.as_str()).or_default().push((t, a));
     }
 
-    let has_bar = by_controller
-        .values()
-        .flatten()
-        .any(|a| matches!(a.kind, AnimationKind::Thermometer(_) | AnimationKind::Progress(_)));
+    let has_bar =
+        bindings.iter().any(|(_, a)| matches!(a.kind, AnimationKind::Thermometer(_) | AnimationKind::Progress(_)));
 
     let mut targets = Vec::new();
-    for (ctrl_name, ctrl_anims) in by_controller {
+    for (ctrl_name, ctrl_bindings) in by_controller {
         let controller = &cfg.controllers[ctrl_name];
         let client = WledClient::new(controller)?;
         let caps = client.fetch_capabilities().await?;
-        let (bound, bind_warnings) = bind_segments(controller, &ctrl_anims, &caps.info);
+        let (bound, bind_warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
         for w in &bind_warnings {
             eprintln!("warning: {w}");
         }
         if bound.is_empty() {
             continue;
         }
+        let applied_list: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
         let initial_pct = percent.unwrap_or(0);
-        let frames = preview_frames(&bound, &cfg, initial_pct);
+        let frames = preview_frames(&bound, &applied_list, initial_pct);
         let (payload, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
         for w in &deploy_warnings {
             eprintln!("warning: {w}");
         }
         client.post_state(&payload).await?;
-        println!("Previewing {} animation(s) on {} ({})", bound.len(), controller.name, client.base_url());
-        targets.push((client, caps, bound, frames));
+        println!("Previewing {} segment(s) on {} ({})", bound.len(), controller.name, client.base_url());
+        targets.push((client, caps, bound, applied_list, frames));
     }
 
     if targets.is_empty() {
@@ -822,8 +975,8 @@ async fn run_preview(
         for i in 1..=steps {
             tokio::time::sleep(step_delay).await;
             let pct = ((i * 100) / steps).min(100) as u8;
-            for (client, caps, bound, prev_frames) in &mut targets {
-                let next_frames = preview_frames(bound, &cfg, pct);
+            for (client, caps, bound, applied_list, prev_frames) in &mut targets {
+                let next_frames = preview_frames(bound, applied_list, pct);
                 if let Some((delta, _)) = build_delta_state(caps, bound, prev_frames, &next_frames) {
                     client.post_state(&delta).await?;
                     *prev_frames = next_frames;
@@ -834,14 +987,11 @@ async fn run_preview(
     Ok(())
 }
 
-fn preview_frames(bound: &[BoundSegment], cfg: &LightingConfig, percent: u8) -> Vec<RenderedFrame> {
+fn preview_frames(bound: &[BoundSegment], applied: &[AppliedAnimation], percent: u8) -> Vec<RenderedFrame> {
     let status = PrinterStatus { klippy_connected: true, ..Default::default() };
-    let raw: Vec<RenderedFrame> = bound
+    let raw: Vec<RenderedFrame> = applied
         .iter()
-        .map(|seg| {
-            let anim = &cfg.animations[&seg.animation_name];
-            evaluate_bar_at_percent(anim, percent).unwrap_or_else(|| evaluate_animation(anim, &status))
-        })
+        .map(|a| evaluate_bar_at_percent(&a.kind, percent).unwrap_or_else(|| evaluate_applied(a, &status)))
         .collect();
     quantize_frames(bound, &raw)
 }
@@ -857,8 +1007,11 @@ async fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        Some(Command::Preview { config, animation, state, percent, duration }) => {
-            if let Err(e) = run_preview(&config, animation.as_deref(), state.as_deref(), percent, duration).await {
+        Some(Command::Preview { config, scene, animation, controller, percent, duration }) => {
+            if let Err(e) =
+                run_preview(&config, scene.as_deref(), animation.as_deref(), controller.as_deref(), percent, duration)
+                    .await
+            {
                 eprintln!("error: {e}");
                 return ExitCode::FAILURE;
             }
@@ -883,18 +1036,24 @@ async fn main() -> ExitCode {
         let l = l.clone();
         async move { Ok(l.status_json()) }
     });
-    for name in ["set_state", "lighting_set_state"] {
+    for name in ["set_scene", "lighting_scene"] {
         let l = lighting.clone();
         builder = builder.method(name, move |params| {
             let l = l.clone();
-            async move { l.set_manual_state(&params) }
+            async move {
+                let scene = params
+                    .get("scene")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| MethodError::invalid_params("scene is required"))?;
+                l.enter_scene(scene)
+            }
         });
     }
-    for name in ["clear_state", "lighting_clear_state"] {
+    for name in ["cancel_timer", "lighting_cancel_timer"] {
         let l = lighting.clone();
-        builder = builder.method(name, move |params| {
+        builder = builder.method(name, move |_| {
             let l = l.clone();
-            async move { l.clear_manual_state(&params) }
+            async move { Ok(l.cancel_timer()) }
         });
     }
 

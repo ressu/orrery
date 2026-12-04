@@ -109,8 +109,8 @@ async fn send_rpc(writer: &mut tokio::net::unix::OwnedWriteHalf, msg: Value) {
 }
 
 #[tokio::test]
-async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
-    let mut wled = MockWled::start(20, json!(["Solid", "Blink", "Percent"])).await;
+async fn deploys_thermometer_scene_updates_on_status_and_resets_on_disconnect() {
+    let mut wled = MockWled::start(20, json!(["Solid", "Blink"])).await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("moonraker.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -151,13 +151,21 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
                                 "exists": true,
                                 "options": {
                                     "bed_thermometer": {
-                                        "target": "case.bed",
                                         "type": "thermometer",
                                         "heater": "heater_bed",
                                         "min_temp": 25.0,
                                         "max_temp": 70.0,
                                         "colors": ["#0000ff", "#ff0000"],
                                         "brightness": 50
+                                    }
+                                }
+                            }),
+                            Some("lighting scene") => json!({
+                                "exists": true,
+                                "options": {
+                                    "heating": {
+                                        "on": ["ready", "heating", "disconnected"],
+                                        "case.bed": "bed_thermometer"
                                     }
                                 }
                             }),
@@ -175,7 +183,12 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
                         }),
                         "printer.objects.subscribe" => {
                             subscribed = Some(params);
-                            json!({"status": {"heater_bed": {"temperature": 25.0, "target": 60.0}}})
+                            json!({
+                                "status": {
+                                    "idle_timeout": {"state": "Ready"},
+                                    "heater_bed": {"temperature": 25.0, "target": 60.0}
+                                }
+                            })
                         }
                         _ => json!("ok"),
                     };
@@ -197,7 +210,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .spawn()
         .unwrap();
 
-    // 1. Initial RAM deployment sets segment 0 to 0% at 25°C via `seg[].i` range syntax.
+    // 1. Initial RAM deployment sets segment 0 to 0% at 25°C via `seg[].i`.
     let initial = wled.next_state().await;
     assert_eq!(initial["on"], true);
     assert_eq!(initial["bri"], 255);
@@ -244,7 +257,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
 }
 
 #[tokio::test]
-async fn switches_states_by_priority_and_accepts_remote_method_overrides() {
+async fn sparse_scenes_auto_triggers_timers_and_remote_macro_work() {
     let mut wled = MockWled::start(10, json!(["Solid", "Blink", "Breathe", "Scanner"])).await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("moonraker.sock");
@@ -255,34 +268,26 @@ async fn switches_states_by_priority_and_accepts_remote_method_overrides() {
             r##"
 [lighting.controller.case]
 host = "{}"
+segments = {{ bar = [0, 8], nozzle = [8, 10] }}
 
-[lighting.animation.standby]
-target = "case"
-type = "solid"
+[lighting.animation.soft_glow]
+type = "breathe"
 color = "#0044ff"
 
-[lighting.animation.print_progress]
-target = "case"
-type = "progress"
-colors = ["#0066ff", "#00cc66"]
+[lighting.scene.ready]
+on = "ready"
+brightness = 60
+"case.bar" = "soft_glow"
+"case.nozzle" = {{ type = "solid", color = "#ffffff", brightness = 50 }}
 
-[lighting.animation.meshing_scan]
-target = "case"
-type = "scanner"
-color = "#ff00aa"
-dual = true
+[lighting.scene.meshing]
+"case.bar" = {{ type = "scanner", color = "#ff00aa", dual = true }}
 
-[lighting.state.meshing]
-priority = 70
-animations = ["meshing_scan"]
-
-[lighting.state.printing]
-priority = 50
-animations = ["print_progress"]
-
-[lighting.state.ready]
-priority = 10
-animations = ["standby"]
+[lighting.scene.complete]
+on = "complete"
+duration = 1.0
+next = "ready"
+"case.bar" = {{ type = "solid", color = "#00cc66", brightness = 40 }}
 "##,
             wled.addr
         ),
@@ -343,62 +348,121 @@ animations = ["standby"]
         .spawn()
         .unwrap();
 
-    // Wait for remote method registrations.
     let mut registered = Vec::new();
     for _ in 0..2 {
         let m = tokio::time::timeout(Duration::from_secs(5), remote_rx.recv()).await.unwrap().unwrap();
         registered.push(m);
     }
-    assert!(registered.contains(&"lighting_set_state".to_owned()));
-    assert!(registered.contains(&"lighting_clear_state".to_owned()));
+    assert!(registered.contains(&"lighting_scene".to_owned()));
+    assert!(registered.contains(&"lighting_cancel_timer".to_owned()));
 
-    // Initial deploy has no state yet -> 0 segments, then ready arrives -> Solid [0, 68, 255].
-    let mut state = wled.next_state().await;
-    if state["seg"][0]["n"] != "standby" {
-        state = wled.next_state().await;
+    // 1. Ready scene sets both case.bar (Breathe, bri 60%) and case.nozzle (Solid, bri 50%).
+    let mut ready = wled.next_state().await;
+    if ready["seg"].as_array().is_some_and(|a| a.is_empty()) {
+        ready = wled.next_state().await;
     }
-    assert_eq!(state["seg"][0]["n"], "standby");
-    assert_eq!(state["seg"][0]["fx"], 0);
-    assert_eq!(state["seg"][0]["col"][0], json!([0, 68, 255]));
+    assert_eq!(ready["seg"][0]["n"], "soft_glow");
+    assert_eq!(ready["seg"][0]["fx"], 2); // Breathe
+    assert_eq!(ready["seg"][0]["bri"], 153); // 60%
+    assert_eq!(ready["seg"][1]["bri"], 128); // 50%
 
-    // Printing starts at 40% progress -> progress bar (4 LEDs lit).
+    // 2. Macro triggers sparse `meshing` scene -> only case.bar changes to Scanner; case.nozzle stays!
+    notify_tx
+        .send(json!({
+            "jsonrpc": "2.0",
+            "method": "lighting_scene",
+            "params": {"scene": "meshing"}
+        }))
+        .unwrap();
+    let meshing = wled.next_state().await;
+    assert_eq!(meshing["seg"][0]["fx"], 3); // Scanner
+    assert_eq!(meshing["seg"][0]["o1"], true);
+    assert_eq!(meshing["seg"][1]["bri"], 128); // nozzle still intact
+
+    // 3. Print finishes (`complete` trigger) -> green for 0.3s, then auto-transitions to `ready`!
     notify_tx
         .send(json!({
             "jsonrpc": "2.0",
             "method": "notify_status_update",
-            "params": [{"print_stats": {"state": "printing"}, "virtual_sdcard": {"progress": 0.4}}, 1.0]
+            "params": [{"print_stats": {"state": "complete"}}, 1.0]
         }))
         .unwrap();
-    let printing = wled.next_state().await;
-    assert_eq!(printing["seg"][0]["n"], "print_progress");
-    assert_eq!(printing["seg"][0]["i"][0], 0);
-    assert_eq!(printing["seg"][0]["i"][1], 4);
+    let complete = wled.next_state().await;
+    assert_eq!(complete["seg"][0]["fx"], 0); // Solid
+    assert_eq!(complete["seg"][0]["col"][0], json!([0, 204, 102]));
 
-    // Macro calls lighting_set_state(state="meshing") -> priority 70 overrides printing (50).
-    notify_tx
-        .send(json!({
-            "jsonrpc": "2.0",
-            "method": "lighting_set_state",
-            "params": {"state": "meshing"}
-        }))
-        .unwrap();
-    let meshing = wled.next_state().await;
-    assert_eq!(meshing["seg"][0]["n"], "meshing_scan");
-    assert_eq!(meshing["seg"][0]["fx"], 3); // Scanner
-    assert_eq!(meshing["seg"][0]["o1"], true); // dual = true
-
-    // Macro calls lighting_clear_state(state="meshing") -> falls back to print_progress.
-    notify_tx
-        .send(json!({
-            "jsonrpc": "2.0",
-            "method": "lighting_clear_state",
-            "params": {"state": "meshing"}
-        }))
-        .unwrap();
-    let restored = wled.next_state().await;
-    assert_eq!(restored["seg"][0]["n"], "print_progress");
+    let after_timer = wled.next_state().await;
+    assert_eq!(after_timer["seg"][0]["n"], "soft_glow");
+    assert_eq!(after_timer["seg"][0]["fx"], 2); // back to Breathe
 
     assert!(child.try_wait().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn cli_preview_and_list_effects_work_without_orrery() {
+    let mut wled = MockWled::start(7, json!(["Solid", "Blink", "Breathe", "Scanner"])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("leds.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            r##"
+[lighting.controller.pumpkin]
+host = "{}"
+
+[lighting.animation.bed_temp]
+type = "thermometer"
+heater = "heater_bed"
+colors = ["#0066ff", "#ff2200"]
+
+[lighting.scene.meshing]
+"pumpkin" = {{ type = "scanner", color = "#ff00aa", dual = true }}
+"##,
+            wled.addr
+        ),
+    )
+    .unwrap();
+
+    // 1. list-effects prints the controller's effects and palettes.
+    let list_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .args(["list-effects", "--host", &wled.addr.to_string()])
+        .output()
+        .await
+        .unwrap();
+    assert!(list_out.status.success(), "{}", String::from_utf8_lossy(&list_out.stderr));
+    let stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(stdout.contains("Scanner"));
+    assert!(stdout.contains("Lava"));
+
+    // 2. preview --animation bed_temp --percent 50 deploys 50% (3 full + 1 50% edge LED on 7 LEDs).
+    let prev_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("preview")
+        .arg("--config")
+        .arg(&config_path)
+        .args(["--animation", "bed_temp", "--percent", "50"])
+        .output()
+        .await
+        .unwrap();
+    assert!(prev_out.status.success(), "{}", String::from_utf8_lossy(&prev_out.stderr));
+    let bar = wled.next_state().await;
+    assert_eq!(bar["seg"][0]["i"][0], 0);
+    assert_eq!(bar["seg"][0]["i"][1], 3);
+    assert_eq!(bar["seg"][0]["i"][3], 3);
+    assert_eq!(bar["seg"][0]["i"][4], 4);
+
+    // 3. preview --scene meshing deploys Scanner and exits.
+    let scene_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("preview")
+        .arg("--config")
+        .arg(&config_path)
+        .args(["--scene", "meshing"])
+        .output()
+        .await
+        .unwrap();
+    assert!(scene_out.status.success(), "{}", String::from_utf8_lossy(&scene_out.stderr));
+    let scan = wled.next_state().await;
+    assert_eq!(scan["seg"][0]["fx"], 3);
+    assert_eq!(scan["seg"][0]["o1"], true);
 }
 
 #[tokio::test]
@@ -410,15 +474,14 @@ async fn reads_standalone_config_file_and_reports_warnings() {
     std::fs::write(
         &config_path,
         format!(
-            r#"
+            r##"
 [lighting.controller.strip]
 host = "{}"
 
-[lighting.animation.missing_heater]
-target = "strip"
-type = "thermometer"
-heater = "nonexistent_heater"
-"#,
+[lighting.scene.always]
+on = ["ready", "disconnected"]
+"strip" = {{ type = "thermometer", heater = "nonexistent_heater" }}
+"##,
             wled.addr
         ),
     )
@@ -462,6 +525,11 @@ heater = "nonexistent_heater"
                         }
                     }
                 }),
+                "printer.objects.subscribe" => json!({
+                    "status": {
+                        "idle_timeout": {"state": "Ready"}
+                    }
+                }),
                 _ => json!("ok"),
             };
             send_rpc(&mut writer, json!({"jsonrpc": "2.0", "result": result, "id": msg["id"]})).await;
@@ -482,7 +550,6 @@ heater = "nonexistent_heater"
     assert_eq!(deployed["seg"][0]["stop"], 12);
     assert_eq!(deployed["seg"][0]["i"][0], 0);
 
-    // Wait for the unknown-heater warning to be reported.
     let deadline = tokio::time::sleep(Duration::from_secs(10));
     tokio::pin!(deadline);
     loop {
@@ -497,78 +564,4 @@ heater = "nonexistent_heater"
     }
 
     assert!(child.try_wait().unwrap().is_none());
-}
-
-#[tokio::test]
-async fn cli_preview_and_list_effects_work_without_orrery() {
-    let mut wled = MockWled::start(7, json!(["Solid", "Blink", "Breathe", "Scanner"])).await;
-    let dir = tempfile::tempdir().unwrap();
-    let config_path = dir.path().join("leds.toml");
-    std::fs::write(
-        &config_path,
-        format!(
-            r##"
-[lighting.controller.pumpkin]
-host = "{}"
-
-[lighting.animation.bed_temp]
-target = "pumpkin"
-type = "thermometer"
-heater = "heater_bed"
-colors = ["#0066ff", "#ff2200"]
-
-[lighting.animation.mesh_scan]
-target = "pumpkin"
-type = "scanner"
-color = "#ff00aa"
-dual = true
-
-[lighting.state.meshing]
-animations = ["mesh_scan"]
-"##,
-            wled.addr
-        ),
-    )
-    .unwrap();
-
-    // 1. list-effects prints the controller's effects and palettes.
-    let list_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
-        .args(["list-effects", "--host", &wled.addr.to_string()])
-        .output()
-        .await
-        .unwrap();
-    assert!(list_out.status.success(), "{}", String::from_utf8_lossy(&list_out.stderr));
-    let stdout = String::from_utf8_lossy(&list_out.stdout);
-    assert!(stdout.contains("Scanner"));
-    assert!(stdout.contains("Lava"));
-
-    // 2. preview --animation bed_temp --percent 50 deploys 50% (3 full + 1 50% edge LED on 7 LEDs) and exits.
-    let prev_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
-        .arg("preview")
-        .arg("--config")
-        .arg(&config_path)
-        .args(["--animation", "bed_temp", "--percent", "50"])
-        .output()
-        .await
-        .unwrap();
-    assert!(prev_out.status.success(), "{}", String::from_utf8_lossy(&prev_out.stderr));
-    let bar = wled.next_state().await;
-    assert_eq!(bar["seg"][0]["i"][0], 0);
-    assert_eq!(bar["seg"][0]["i"][1], 3);
-    assert_eq!(bar["seg"][0]["i"][3], 3);
-    assert_eq!(bar["seg"][0]["i"][4], 4);
-
-    // 3. preview --state meshing deploys Scanner and exits.
-    let state_out = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
-        .arg("preview")
-        .arg("--config")
-        .arg(&config_path)
-        .args(["--state", "meshing"])
-        .output()
-        .await
-        .unwrap();
-    assert!(state_out.status.success(), "{}", String::from_utf8_lossy(&state_out.stderr));
-    let scan = wled.next_state().await;
-    assert_eq!(scan["seg"][0]["fx"], 3);
-    assert_eq!(scan["seg"][0]["o1"], true);
 }

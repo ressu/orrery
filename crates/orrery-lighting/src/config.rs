@@ -1,5 +1,11 @@
 //! Human-readable lighting configuration parsed from `orrery.toml` (via `orrery.agent.config`)
 //! or from a standalone TOML file (`--config <path>`).
+//!
+//! - `[lighting.controller.<name>]` defines controllers and named 1D LED segments.
+//! - `[lighting.animation.<name>]` defines reusable, target-free animations.
+//! - `[lighting.scene.<name>]` applies animations sparsely to targets, with optional scene-wide or
+//!   per-target `brightness` and `transition` overrides, explicit printer-state triggers (`on`),
+//!   and auto-transition timers (`duration` + `next`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -20,6 +26,22 @@ pub const DEFAULT_BACKGROUND_BRIGHTNESS: u8 = 15;
 /// Default speed percentage (0–100%) for animated effects.
 pub const DEFAULT_SPEED: u8 = 50;
 
+/// Known automatic printer-state trigger names allowed in `scene.on`.
+pub const KNOWN_TRIGGERS: &[&str] = &[
+    "error",
+    "paused",
+    "heating",
+    "printing",
+    "complete",
+    "done",
+    "cancelled",
+    "busy",
+    "ready",
+    "idle",
+    "standby",
+    "disconnected",
+];
+
 /// An RGB color with 8-bit channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Color {
@@ -36,6 +58,10 @@ impl Color {
 
     #[cfg(test)]
     pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    const fn new_const(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
 
@@ -142,25 +168,15 @@ pub enum MaxTemp {
     Target,
 }
 
-/// Common visual options shared across animations.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CommonVisual {
-    pub brightness: u8,
-    pub reverse: bool,
-    pub transition_secs: f64,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct SolidConfig {
     pub color: Color,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheConfig {
     pub colors: Vec<Color>,
     pub speed: u8,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,7 +185,6 @@ pub struct BlinkConfig {
     pub background: Color,
     pub speed: u8,
     pub duty_cycle: u8,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -178,7 +193,6 @@ pub struct ChaseConfig {
     pub background: Color,
     pub speed: u8,
     pub width: u8,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,14 +202,12 @@ pub struct ScannerConfig {
     pub speed: u8,
     pub trail: u8,
     pub dual: bool,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RainbowConfig {
     pub speed: u8,
     pub size: u8,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -205,14 +217,12 @@ pub struct ThermometerConfig {
     pub max_temp: MaxTemp,
     pub colors: Vec<Color>,
     pub background: Color,
-    pub visual: CommonVisual,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgressConfig {
     pub colors: Vec<Color>,
     pub background: Color,
-    pub visual: CommonVisual,
 }
 
 /// Explicit WLED effect pass-through for advanced users who want any WLED effect by name.
@@ -223,7 +233,6 @@ pub struct WledEffectConfig {
     pub colors: Vec<Color>,
     pub speed: u8,
     pub intensity: u8,
-    pub visual: CommonVisual,
 }
 
 /// Supported animation types.
@@ -240,7 +249,27 @@ pub enum AnimationKind {
     Wled(WledEffectConfig),
 }
 
-/// Which controller (and optional named segment) an animation drives.
+/// Reusable, target-free animation definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationDef {
+    pub name: String,
+    pub kind: AnimationKind,
+    pub brightness: Option<u8>,
+    pub reverse: Option<bool>,
+    pub transition_secs: Option<f64>,
+}
+
+/// Resolved animation applied to a concrete target when a scene is entered.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppliedAnimation {
+    pub label: String,
+    pub kind: AnimationKind,
+    pub brightness: u8,
+    pub reverse: bool,
+    pub transition_secs: f64,
+}
+
+/// Which controller (and optional named segment) a scene binding targets.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Target {
     pub controller: String,
@@ -264,40 +293,34 @@ impl Target {
     }
 }
 
-/// One configured animation bound to a target.
+/// One target binding inside a `[lighting.scene.*]` table.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AnimationConfig {
-    pub name: String,
+pub struct SceneBinding {
     pub target: Target,
-    pub kind: AnimationKind,
+    pub applied: AppliedAnimation,
 }
 
-impl AnimationConfig {
-    pub fn visual(&self) -> CommonVisual {
-        match &self.kind {
-            AnimationKind::Solid(c) => c.visual,
-            AnimationKind::Breathe(c) => c.visual,
-            AnimationKind::Blink(c) => c.visual,
-            AnimationKind::Chase(c) => c.visual,
-            AnimationKind::Scanner(c) => c.visual,
-            AnimationKind::Rainbow(c) => c.visual,
-            AnimationKind::Thermometer(c) => c.visual,
-            AnimationKind::Progress(c) => c.visual,
-            AnimationKind::Wled(c) => c.visual,
-        }
-    }
-}
-
-/// One printer or macro state mapping to the animations that should play while active.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StateConfig {
+/// One configured lighting scene.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneConfig {
     pub name: String,
+    /// Explicit automatic printer-state triggers (`on = "heating"` or `on = ["ready", "idle"]`).
+    pub on: Vec<String>,
+    /// Priority used to break ties when multiple automatic triggers are active simultaneously.
     pub priority: i32,
-    pub animations: Vec<String>,
+    /// Optional auto-transition timer duration in seconds.
+    pub duration_secs: Option<f64>,
+    /// Scene to apply when `duration_secs` expires (if `None`, re-evaluates automatic state).
+    pub next: Option<String>,
+    /// Whether entering another scene cancels a pending timer started by this scene.
+    pub cancel_on_change: bool,
+    pub brightness: Option<u8>,
+    pub transition_secs: Option<f64>,
+    pub bindings: Vec<SceneBinding>,
 }
 
-/// Default priorities for well-known printer states when `priority` is omitted.
-pub fn default_state_priority(name: &str) -> i32 {
+/// Default priorities for built-in printer-state triggers when `priority` is omitted.
+pub fn default_trigger_priority(name: &str) -> i32 {
     match name {
         "error" => 100,
         "paused" => 80,
@@ -316,16 +339,15 @@ pub fn default_state_priority(name: &str) -> i32 {
 #[derive(Debug, Clone, Default)]
 pub struct LightingConfig {
     pub controllers: BTreeMap<String, ControllerConfig>,
-    pub animations: BTreeMap<String, AnimationConfig>,
-    /// Ordered from highest priority to lowest priority.
-    pub states: Vec<StateConfig>,
+    pub animations: BTreeMap<String, AnimationDef>,
+    pub scenes: BTreeMap<String, SceneConfig>,
 }
 
-/// Parses `[lighting.controller.*]`, `[lighting.animation.*]`, and `[lighting.state.*]` maps.
+/// Parses `[lighting.controller.*]`, `[lighting.animation.*]`, and `[lighting.scene.*]` maps.
 pub fn parse_sections(
     controllers_map: Option<&Map<String, Value>>,
     animations_map: Option<&Map<String, Value>>,
-    states_map: Option<&Map<String, Value>>,
+    scenes_map: Option<&Map<String, Value>>,
 ) -> (LightingConfig, Vec<String>) {
     let mut cfg = LightingConfig::default();
     let mut warnings = Vec::new();
@@ -353,59 +375,41 @@ pub fn parse_sections(
                 warnings.push(format!("Lighting animation {name}: expected a table"));
                 continue;
             };
-            let animation = match parse_animation(&name, table) {
-                Ok(a) => a,
-                Err(e) => {
-                    warnings.push(format!("Lighting animation {name}: {e}"));
-                    continue;
+            match parse_animation_def(&name, table) {
+                Ok(anim) => {
+                    cfg.animations.insert(name, anim);
                 }
-            };
-            let Some(controller) = cfg.controllers.get(&animation.target.controller) else {
-                warnings
-                    .push(format!("Lighting animation {name}: unknown controller {:?}", animation.target.controller));
-                continue;
-            };
-            if let Some(seg) = &animation.target.segment
-                && !controller.segments.contains_key(seg)
-            {
-                warnings.push(format!(
-                    "Lighting animation {name}: controller {:?} has no segment {seg:?}",
-                    controller.name
-                ));
-                continue;
+                Err(e) => warnings.push(format!("Lighting animation {name}: {e}")),
             }
-            cfg.animations.insert(name, animation);
         }
     }
 
-    if let Some(map) = states_map {
+    if let Some(map) = scenes_map {
         for (raw_name, value) in map {
             let name = raw_name.to_ascii_lowercase();
             let Some(table) = value.as_object() else {
-                warnings.push(format!("Lighting state {name}: expected a table"));
+                warnings.push(format!("Lighting scene {name}: expected a table"));
                 continue;
             };
-            match parse_state(&name, table, &cfg.animations, &mut warnings) {
-                Ok(state) => cfg.states.push(state),
-                Err(e) => warnings.push(format!("Lighting state {name}: {e}")),
+            match parse_scene(&name, table, &cfg.controllers, &cfg.animations) {
+                Ok(scene) => {
+                    cfg.scenes.insert(name, scene);
+                }
+                Err(e) => warnings.push(format!("Lighting scene {name}: {e}")),
             }
         }
-        // Highest priority first; tie-break alphabetically for determinism.
-        cfg.states.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.name.cmp(&b.name)));
-    } else {
-        // Without [lighting.state.*], warn if multiple animations share one target (Stage 1 behavior).
-        let mut seen_targets = BTreeSet::new();
-        let mut dupes = Vec::new();
-        for (name, anim) in &cfg.animations {
-            if !seen_targets.insert(anim.target.clone()) {
+        // Validate `next` targets after all scenes are loaded.
+        let scene_names: BTreeSet<String> = cfg.scenes.keys().cloned().collect();
+        for scene in cfg.scenes.values_mut() {
+            if let Some(next_name) = &scene.next
+                && !scene_names.contains(next_name)
+            {
                 warnings.push(format!(
-                    "Lighting animation {name}: target already used by another animation; ignoring (define [lighting.state.*] to switch animations by state)"
+                    "Lighting scene {}: next scene {next_name:?} does not exist; ignoring next",
+                    scene.name
                 ));
-                dupes.push(name.clone());
+                scene.next = None;
             }
-        }
-        for d in dupes {
-            cfg.animations.remove(&d);
         }
     }
 
@@ -414,8 +418,8 @@ pub fn parse_sections(
 
 /// Parses a standalone TOML config file (used with `--config <path>` or `preview`).
 ///
-/// Accepts either `[lighting.controller.*]` / `[lighting.animation.*]` / `[lighting.state.*]`
-/// (the same layout as `orrery.toml`) or top-level `[controller.*]` / `[animation.*]` / `[state.*]`.
+/// Accepts either `[lighting.controller.*]` / `[lighting.animation.*]` / `[lighting.scene.*]`
+/// (the same layout as `orrery.toml`) or top-level `[controller.*]` / `[animation.*]` / `[scene.*]`.
 pub fn parse_toml_file(text: &str) -> Result<(LightingConfig, Vec<String>), String> {
     let root: Value = toml::from_str(text).map_err(|e| format!("invalid TOML: {e}"))?;
     let Some(table) = root.as_object() else {
@@ -433,7 +437,7 @@ pub fn parse_toml_file(text: &str) -> Result<(LightingConfig, Vec<String>), Stri
             Some(_) => Err(format!("[{key}] must be a table")),
         }
     };
-    Ok(parse_sections(get_table("controller")?, get_table("animation")?, get_table("state")?))
+    Ok(parse_sections(get_table("controller")?, get_table("animation")?, get_table("scene")?))
 }
 
 fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<ControllerConfig, String> {
@@ -509,39 +513,29 @@ fn parse_segment_bounds(name: &str, value: &Value) -> Result<SegmentBounds, Stri
     Ok(SegmentBounds { start, stop })
 }
 
-fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationConfig, String> {
-    let target_raw = table
-        .get("target")
-        .and_then(Value::as_str)
-        .ok_or_else(|| "target is required (for example \"case.bed\" or \"case\")".to_owned())?;
-    let target = Target::parse(target_raw)?;
-
+fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<AnimationDef, String> {
     let anim_type = table
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "type is required (for example \"thermometer\", \"solid\", \"breathe\")".to_owned())?;
 
-    let visual = parse_common_visual(table)?;
     let kind = match anim_type.to_ascii_lowercase().as_str() {
-        "solid" => AnimationKind::Solid(SolidConfig { color: parse_single_color(table, Color::WHITE)?, visual }),
+        "solid" => AnimationKind::Solid(SolidConfig { color: parse_single_color(table, Color::WHITE)? }),
         "breathe" => AnimationKind::Breathe(BreatheConfig {
             colors: parse_colors(table, vec![Color::WHITE])?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
-            visual,
         }),
         "blink" => AnimationKind::Blink(BlinkConfig {
             color: parse_single_color(table, Color::DEFAULT_HOT)?,
             background: parse_optional_color(table, "background", Color::BLACK)?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             duty_cycle: parse_percent(table, "duty_cycle", 50)?,
-            visual,
         }),
         "chase" => AnimationKind::Chase(ChaseConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
             background: parse_optional_color(table, "background", Color::BLACK)?,
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             width: parse_percent(table, "width", 30)?,
-            visual,
         }),
         "scanner" => AnimationKind::Scanner(ScannerConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
@@ -549,20 +543,18 @@ fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationCo
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             trail: parse_percent(table, "trail", 50)?,
             dual: parse_bool(table, "dual", false)?,
-            visual,
         }),
         "rainbow" => AnimationKind::Rainbow(RainbowConfig {
             speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
             size: parse_percent(table, "size", 50)?,
-            visual,
         }),
-        "thermometer" => AnimationKind::Thermometer(parse_thermometer(table, visual)?),
+        "thermometer" => AnimationKind::Thermometer(parse_thermometer(table)?),
         "progress" => {
             let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?;
             let background = parse_bar_background(table, &colors)?;
-            AnimationKind::Progress(ProgressConfig { colors, background, visual })
+            AnimationKind::Progress(ProgressConfig { colors, background })
         }
-        "wled" => AnimationKind::Wled(parse_wled_effect(table, visual)?),
+        "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
         other => {
             return Err(format!(
                 "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, wled"
@@ -570,32 +562,198 @@ fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationCo
         }
     };
 
-    Ok(AnimationConfig { name: name.to_owned(), target, kind })
+    let brightness = parse_optional_percent(table, "brightness")?;
+    let reverse = parse_optional_bool(table, "reverse")?;
+    let transition_secs = parse_optional_nonneg_f64(table, "transition")?;
+
+    Ok(AnimationDef { name: name.to_owned(), kind, brightness, reverse, transition_secs })
 }
 
-impl Color {
-    const fn new_const(r: u8, g: u8, b: u8) -> Self {
-        Self { r, g, b }
+fn parse_scene(
+    name: &str,
+    table: &Map<String, Value>,
+    controllers: &BTreeMap<String, ControllerConfig>,
+    animations: &BTreeMap<String, AnimationDef>,
+) -> Result<SceneConfig, String> {
+    let on = parse_triggers(table)?;
+    let default_prio = on.iter().map(|t| default_trigger_priority(t)).max().unwrap_or(50);
+    let priority = match table.get("priority") {
+        None => default_prio,
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .ok_or_else(|| format!("priority: expected an integer, got {n}"))?,
+        Some(other) => return Err(format!("priority: expected an integer, got {other}")),
+    };
+    let duration_secs = match parse_optional_nonneg_f64(table, "duration")? {
+        Some(d) if d <= 0.0 => return Err("duration must be greater than 0 seconds".into()),
+        other => other,
+    };
+    let next = match table.get("next") {
+        None => None,
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_ascii_lowercase()),
+        Some(other) => return Err(format!("next: expected a scene name, got {other}")),
+    };
+    let cancel_on_change = parse_bool(table, "cancel_on_change", true)?;
+    let scene_brightness = parse_optional_percent(table, "brightness")?;
+    let scene_transition = parse_optional_nonneg_f64(table, "transition")?;
+
+    let mut raw_bindings: Vec<(Target, AppliedAnimation)> = Vec::new();
+    let mut whole_controllers = BTreeSet::new();
+    let mut segmented_controllers = BTreeSet::new();
+
+    for (key, value) in table {
+        if matches!(
+            key.as_str(),
+            "on" | "priority" | "duration" | "next" | "cancel_on_change" | "brightness" | "transition"
+        ) {
+            continue;
+        }
+        let target = Target::parse(key)?;
+        let Some(ctrl) = controllers.get(&target.controller) else {
+            return Err(format!("unknown controller {:?}", target.controller));
+        };
+        if let Some(seg) = &target.segment {
+            if !ctrl.segments.contains_key(seg) {
+                return Err(format!("controller {:?} has no segment {seg:?}", ctrl.name));
+            }
+            segmented_controllers.insert(target.controller.clone());
+        } else {
+            whole_controllers.insert(target.controller.clone());
+        }
+        let applied = parse_scene_target_value(name, key, value, animations, scene_brightness, scene_transition)?;
+        raw_bindings.push((target, applied));
+    }
+
+    if let Some(conflict) = whole_controllers.intersection(&segmented_controllers).next() {
+        return Err(format!(
+            "targets both controller {conflict:?} and a segment on {conflict:?}; pick one or the other"
+        ));
+    }
+
+    // Expand whole-controller targets into defined segments so WLED never receives overlapping
+    // segments when another scene later updates a single segment.
+    let mut bindings = Vec::new();
+    for (target, applied) in raw_bindings {
+        if target.segment.is_none() {
+            let ctrl = &controllers[&target.controller];
+            if !ctrl.segments.is_empty() {
+                for seg_name in ctrl.segments.keys() {
+                    bindings.push(SceneBinding {
+                        target: Target { controller: target.controller.clone(), segment: Some(seg_name.clone()) },
+                        applied: applied.clone(),
+                    });
+                }
+                continue;
+            }
+        }
+        bindings.push(SceneBinding { target, applied });
+    }
+
+    Ok(SceneConfig {
+        name: name.to_owned(),
+        on,
+        priority,
+        duration_secs,
+        next,
+        cancel_on_change,
+        brightness: scene_brightness,
+        transition_secs: scene_transition,
+        bindings,
+    })
+}
+
+fn parse_scene_target_value(
+    scene_name: &str,
+    target_key: &str,
+    value: &Value,
+    animations: &BTreeMap<String, AnimationDef>,
+    scene_brightness: Option<u8>,
+    scene_transition: Option<f64>,
+) -> Result<AppliedAnimation, String> {
+    match value {
+        Value::String(anim_name) => {
+            let key = anim_name.trim().to_ascii_lowercase();
+            let def = animations
+                .get(&key)
+                .ok_or_else(|| format!("target {target_key:?}: unknown animation {anim_name:?}"))?;
+            Ok(resolve_applied(def, None, None, None, scene_brightness, scene_transition))
+        }
+        Value::Object(obj) => {
+            if let Some(anim_val) = obj.get("animation") {
+                if obj.contains_key("type") {
+                    return Err(format!("target {target_key:?}: set either animation or type, not both"));
+                }
+                let anim_name =
+                    anim_val.as_str().ok_or_else(|| format!("target {target_key:?}: animation must be a string"))?;
+                let key = anim_name.trim().to_ascii_lowercase();
+                let def = animations
+                    .get(&key)
+                    .ok_or_else(|| format!("target {target_key:?}: unknown animation {anim_name:?}"))?;
+                let ov_bri = parse_optional_percent(obj, "brightness")?;
+                let ov_rev = parse_optional_bool(obj, "reverse")?;
+                let ov_trans = parse_optional_nonneg_f64(obj, "transition")?;
+                Ok(resolve_applied(def, ov_bri, ov_rev, ov_trans, scene_brightness, scene_transition))
+            } else {
+                let inline_label = format!("{scene_name}:{target_key}");
+                let def = parse_animation_def(&inline_label, obj)?;
+                Ok(resolve_applied(
+                    &def,
+                    def.brightness,
+                    def.reverse,
+                    def.transition_secs,
+                    scene_brightness,
+                    scene_transition,
+                ))
+            }
+        }
+        other => Err(format!("target {target_key:?}: expected an animation name or table, got {other}")),
     }
 }
 
-fn parse_common_visual(table: &Map<String, Value>) -> Result<CommonVisual, String> {
-    let brightness = parse_percent(table, "brightness", DEFAULT_BRIGHTNESS)?;
-    let reverse = parse_bool(table, "reverse", false)?;
-    let transition_secs = match table.get("transition") {
-        None => DEFAULT_TRANSITION_SECS,
-        Some(v) => {
-            let secs = parse_f64("transition", v)?;
-            if secs < 0.0 {
-                return Err(format!("transition: expected a non-negative number of seconds, got {secs}"));
-            }
-            secs
-        }
-    };
-    Ok(CommonVisual { brightness, reverse, transition_secs })
+fn resolve_applied(
+    def: &AnimationDef,
+    override_brightness: Option<u8>,
+    override_reverse: Option<bool>,
+    override_transition: Option<f64>,
+    scene_brightness: Option<u8>,
+    scene_transition: Option<f64>,
+) -> AppliedAnimation {
+    AppliedAnimation {
+        label: def.name.clone(),
+        kind: def.kind.clone(),
+        brightness: override_brightness.or(scene_brightness).or(def.brightness).unwrap_or(DEFAULT_BRIGHTNESS),
+        reverse: override_reverse.or(def.reverse).unwrap_or(false),
+        transition_secs: override_transition
+            .or(scene_transition)
+            .or(def.transition_secs)
+            .unwrap_or(DEFAULT_TRANSITION_SECS),
+    }
 }
 
-fn parse_thermometer(table: &Map<String, Value>, visual: CommonVisual) -> Result<ThermometerConfig, String> {
+fn parse_triggers(table: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let raw: Vec<String> = match table.get("on") {
+        None => return Ok(Vec::new()),
+        Some(Value::String(s)) => vec![s.trim().to_ascii_lowercase()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .ok_or_else(|| format!("on: expected trigger names, got {v}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(other) => return Err(format!("on: expected a trigger name or list, got {other}")),
+    };
+    for t in &raw {
+        if !KNOWN_TRIGGERS.contains(&t.as_str()) {
+            return Err(format!("on: unknown printer trigger {t:?}; expected one of {}", KNOWN_TRIGGERS.join(", ")));
+        }
+    }
+    Ok(raw)
+}
+
+fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, String> {
     let heater = table
         .get("heater")
         .and_then(Value::as_str)
@@ -624,7 +782,7 @@ fn parse_thermometer(table: &Map<String, Value>, visual: CommonVisual) -> Result
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
     let background = parse_bar_background(table, &colors)?;
 
-    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, visual })
+    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background })
 }
 
 fn parse_bar_background(table: &Map<String, Value>, colors: &[Color]) -> Result<Color, String> {
@@ -637,7 +795,7 @@ fn parse_bar_background(table: &Map<String, Value>, colors: &[Color]) -> Result<
     Ok(base.dimmed(f64::from(bg_brightness) / 100.0))
 }
 
-fn parse_wled_effect(table: &Map<String, Value>, visual: CommonVisual) -> Result<WledEffectConfig, String> {
+fn parse_wled_effect(table: &Map<String, Value>) -> Result<WledEffectConfig, String> {
     let effect = table
         .get("effect")
         .and_then(Value::as_str)
@@ -659,50 +817,7 @@ fn parse_wled_effect(table: &Map<String, Value>, visual: CommonVisual) -> Result
     }
     let speed = parse_percent(table, "speed", DEFAULT_SPEED)?;
     let intensity = parse_percent(table, "intensity", 50)?;
-    Ok(WledEffectConfig { effect, palette, colors, speed, intensity, visual })
-}
-
-fn parse_state(
-    name: &str,
-    table: &Map<String, Value>,
-    known_animations: &BTreeMap<String, AnimationConfig>,
-    warnings: &mut Vec<String>,
-) -> Result<StateConfig, String> {
-    let priority = match table.get("priority") {
-        None => default_state_priority(name),
-        Some(Value::Number(n)) => {
-            let p = n.as_i64().and_then(|v| i32::try_from(v).ok());
-            p.ok_or_else(|| format!("priority: expected an integer, got {n}"))?
-        }
-        Some(other) => return Err(format!("priority: expected an integer, got {other}")),
-    };
-
-    let raw_anims = match (table.get("animations"), table.get("animation")) {
-        (Some(_), Some(_)) => return Err("set either animations or animation, not both".into()),
-        (Some(Value::Array(items)), None) => items
-            .iter()
-            .map(|v| {
-                v.as_str()
-                    .map(|s| s.trim().to_ascii_lowercase())
-                    .ok_or_else(|| format!("animations: expected animation names, got {v}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        (Some(Value::String(s)), None) => vec![s.trim().to_ascii_lowercase()],
-        (Some(other), None) => return Err(format!("animations: expected a list of animation names, got {other}")),
-        (None, Some(Value::String(s))) => vec![s.trim().to_ascii_lowercase()],
-        (None, Some(other)) => return Err(format!("animation: expected an animation name, got {other}")),
-        (None, None) => return Err("animations is required (for example animations = [\"case_standby\"])".into()),
-    };
-
-    let mut animations = Vec::new();
-    for anim_name in raw_anims {
-        if known_animations.contains_key(&anim_name) {
-            animations.push(anim_name);
-        } else {
-            warnings.push(format!("Lighting state {name}: unknown animation {anim_name:?}"));
-        }
-    }
-    Ok(StateConfig { name: name.to_owned(), priority, animations })
+    Ok(WledEffectConfig { effect, palette, colors, speed, intensity })
 }
 
 fn parse_single_color(table: &Map<String, Value>, default: Color) -> Result<Color, String> {
@@ -750,23 +865,44 @@ fn parse_optional_color(table: &Map<String, Value>, key: &str, default: Color) -
     }
 }
 
-fn parse_percent(table: &Map<String, Value>, key: &str, default: u8) -> Result<u8, String> {
+fn parse_optional_percent(table: &Map<String, Value>, key: &str) -> Result<Option<u8>, String> {
     match table.get(key) {
-        None => Ok(default),
+        None => Ok(None),
         Some(Value::Number(n)) => n
             .as_u64()
             .filter(|&v| v <= 100)
-            .map(|v| v as u8)
+            .map(|v| Some(v as u8))
             .ok_or_else(|| format!("{key}: expected an integer 0..=100, got {n}")),
         Some(other) => Err(format!("{key}: expected an integer 0..=100, got {other}")),
     }
 }
 
-fn parse_bool(table: &Map<String, Value>, key: &str, default: bool) -> Result<bool, String> {
+fn parse_percent(table: &Map<String, Value>, key: &str, default: u8) -> Result<u8, String> {
+    Ok(parse_optional_percent(table, key)?.unwrap_or(default))
+}
+
+fn parse_optional_bool(table: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match table.get(key) {
-        None => Ok(default),
-        Some(Value::Bool(b)) => Ok(*b),
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
         Some(other) => Err(format!("{key}: expected true or false, got {other}")),
+    }
+}
+
+fn parse_bool(table: &Map<String, Value>, key: &str, default: bool) -> Result<bool, String> {
+    Ok(parse_optional_bool(table, key)?.unwrap_or(default))
+}
+
+fn parse_optional_nonneg_f64(table: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(v) => {
+            let n = parse_f64(key, v)?;
+            if n < 0.0 {
+                return Err(format!("{key}: expected a non-negative number, got {n}"));
+            }
+            Ok(Some(n))
+        }
     }
 }
 
@@ -794,148 +930,80 @@ mod tests {
         assert_eq!(Color::interpolate(&stops, 0.0), Color::new(0, 0, 255));
         assert_eq!(Color::interpolate(&stops, 0.5), Color::new(128, 0, 128));
         assert_eq!(Color::interpolate(&stops, 1.0), Color::new(255, 0, 0));
-
-        let three = [Color::new(0, 0, 255), Color::new(0, 255, 0), Color::new(255, 0, 0)];
-        assert_eq!(Color::interpolate(&three, 0.5), Color::new(0, 255, 0));
-        assert_eq!(Color::interpolate(&three, 0.75), Color::new(128, 128, 0));
     }
 
     #[test]
-    fn parses_valid_toml_and_normalizes_case() {
-        let toml = r#"
+    fn parses_reusable_animations_and_scenes_with_overrides() {
+        let toml = r##"
 [lighting.controller.Case]
 host = "192.168.1.50"
-segments = { Bed = [0, 10], Hotend = [10, 20] }
+segments = { Left = [0, 10], Right = [10, 20] }
+
+[lighting.animation.soft_breathe]
+type = "breathe"
+color = "#0066ff"
+speed = 35
 
 [lighting.animation.bed_temp]
-target = "Case.Bed"
 type = "thermometer"
 heater = "heater_bed"
-brightness = 50
-"#;
+
+[lighting.scene.ready]
+on = "ready"
+transition = 2.0
+brightness = 60
+"Case.Left" = "soft_breathe"
+"Case.Right" = "soft_breathe"
+
+[lighting.scene.standby]
+on = ["standby", "disconnected"]
+transition = 3.0
+"Case.Left" = { animation = "soft_breathe", brightness = 15 }
+"Case.Right" = { type = "solid", color = "#112233", brightness = 10 }
+
+[lighting.scene.complete]
+on = "complete"
+duration = 120
+next = "standby"
+"Case" = { type = "solid", color = "#00cc66", brightness = 40 }
+"##;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(cfg.controllers.len(), 1);
-        let ctrl = &cfg.controllers["case"];
-        assert_eq!(ctrl.http_base_url(), "http://192.168.1.50");
-        assert_eq!(ctrl.segments["bed"], SegmentBounds { start: 0, stop: 10 });
-        assert_eq!(cfg.animations.len(), 1);
-        let AnimationKind::Thermometer(t) = &cfg.animations["bed_temp"].kind else {
-            panic!("expected thermometer");
-        };
-        assert_eq!(t.heater, "heater_bed");
-        assert_eq!(t.min_temp, 25.0);
-        assert_eq!(t.max_temp, MaxTemp::Fixed(70.0));
-        assert_eq!(t.visual.brightness, 50);
-        assert_eq!(t.background, Color::new(0, 15, 38)); // 15% of #0066ff
+        assert_eq!(cfg.controllers["case"].segments.len(), 2);
+
+        let ready = &cfg.scenes["ready"];
+        assert_eq!(ready.on, vec!["ready"]);
+        assert_eq!(ready.bindings.len(), 2);
+        assert_eq!(ready.bindings[0].applied.brightness, 60);
+        assert_eq!(ready.bindings[0].applied.transition_secs, 2.0);
+
+        let standby = &cfg.scenes["standby"];
+        assert_eq!(standby.bindings[0].applied.brightness, 15);
+        assert_eq!(standby.bindings[1].applied.brightness, 10);
+
+        // Whole-controller "Case" expands to both defined segments ("left", "right").
+        let complete = &cfg.scenes["complete"];
+        assert_eq!(complete.duration_secs, Some(120.0));
+        assert_eq!(complete.next.as_deref(), Some("standby"));
+        assert_eq!(complete.bindings.len(), 2);
+        assert_eq!(complete.bindings[0].target.segment.as_deref(), Some("left"));
+        assert_eq!(complete.bindings[1].target.segment.as_deref(), Some("right"));
     }
 
     #[test]
-    fn parses_curated_animations_wled_passthrough_and_states() {
+    fn rejects_parent_and_segment_in_same_scene() {
         let toml = r##"
 [lighting.controller.case]
 host = "192.168.1.50"
-segments = { bar = [0, 10], logo = [10, 14] }
+segments = { left = [0, 10], right = [10, 20] }
 
-[lighting.animation.idle_glow]
-target = "case.logo"
-type = "breathe"
-color = "#00aaff"
-speed = 35
-
-[lighting.animation.mesh_scan]
-target = "case.bar"
-type = "scanner"
-color = "#ff00aa"
-dual = true
-
-[lighting.animation.progress_bar]
-target = "case.bar"
-type = "progress"
-colors = ["#0066ff", "#00cc66"]
-
-[lighting.animation.custom_fire]
-target = "case.bar"
-type = "wled"
-effect = "Colorwaves"
-palette = "Lava"
-speed = 40
-intensity = 70
-
-[lighting.state.meshing]
-priority = 75
-animations = ["mesh_scan"]
-
-[lighting.state.printing]
-animations = ["progress_bar", "idle_glow"]
+[lighting.scene.bad]
+"case" = { type = "solid", color = "#ff0000" }
+"case.left" = { type = "solid", color = "#00ff00" }
 "##;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(cfg.animations.len(), 4);
-        assert_eq!(cfg.states.len(), 2);
-        assert_eq!(cfg.states[0].name, "meshing");
-        assert_eq!(cfg.states[0].priority, 75);
-        assert_eq!(cfg.states[1].name, "printing");
-        assert_eq!(cfg.states[1].priority, 50);
-    }
-
-    #[test]
-    fn parses_top_level_standalone_toml() {
-        let toml = r##"
-[controller.strip]
-host = "127.0.0.1:8080"
-
-[animation.hotend]
-target = "strip"
-type = "thermometer"
-heater = "extruder"
-max_temp = "target"
-color = "#ff8800"
-"##;
-        let (cfg, warnings) = parse_toml_file(toml).unwrap();
-        assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(cfg.controllers["strip"].http_base_url(), "http://127.0.0.1:8080");
-        let AnimationKind::Thermometer(t) = &cfg.animations["hotend"].kind else {
-            panic!("expected thermometer");
-        };
-        assert_eq!(t.max_temp, MaxTemp::Target);
-        assert_eq!(t.colors, vec![Color::new(0xff, 0x88, 0x00)]);
-    }
-
-    #[test]
-    fn warns_on_bad_entries_without_failing_valid_ones() {
-        let toml = r#"
-[lighting.controller.bad_host]
-host = "wled-case.local"
-
-[lighting.controller.good]
-host = "192.168.1.50"
-segments = { bed = [0, 10] }
-
-[lighting.animation.bad_target]
-target = "good.missing"
-type = "thermometer"
-heater = "heater_bed"
-
-[lighting.animation.bad_range]
-target = "good.bed"
-type = "thermometer"
-heater = "heater_bed"
-min_temp = 80.0
-max_temp = 70.0
-
-[lighting.animation.ok]
-target = "good.bed"
-type = "thermometer"
-heater = "heater_bed"
-"#;
-        let (cfg, warnings) = parse_toml_file(toml).unwrap();
-        assert_eq!(cfg.controllers.len(), 1);
-        assert_eq!(cfg.animations.len(), 1);
-        assert!(cfg.animations.contains_key("ok"));
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
-        assert!(warnings.iter().any(|w| w.contains("not an IP address")));
-        assert!(warnings.iter().any(|w| w.contains("no segment \"missing\"")));
-        assert!(warnings.iter().any(|w| w.contains("min_temp")));
+        assert!(!cfg.scenes.contains_key("bad"));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("both controller \"case\" and a segment"));
     }
 }

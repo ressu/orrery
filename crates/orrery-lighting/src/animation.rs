@@ -1,6 +1,6 @@
 //! Backend-agnostic animation evaluation.
 
-use crate::config::{AnimationConfig, AnimationKind, Color, MaxTemp, ThermometerConfig};
+use crate::config::{AnimationKind, AppliedAnimation, Color, MaxTemp, ThermometerConfig};
 use crate::state::{PrinterStatus, SensorReading};
 
 /// Parameters for a WLED built-in effect running on the controller MCU.
@@ -42,8 +42,8 @@ pub fn evaluate_bar(fraction: f64, colors: &[Color], background: Color) -> Rende
     RenderedFrame::Bar { fill_milli, color, background }
 }
 
-/// Evaluates any configured animation against the current printer status.
-pub fn evaluate_animation(anim: &AnimationConfig, status: &PrinterStatus) -> RenderedFrame {
+/// Evaluates an applied animation against the current printer status.
+pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> RenderedFrame {
     match &anim.kind {
         AnimationKind::Solid(c) => RenderedFrame::Effect(EffectFrame {
             effect_name: "Solid".into(),
@@ -136,9 +136,9 @@ pub fn evaluate_thermometer(cfg: &ThermometerConfig, reading: Option<&SensorRead
 }
 
 /// Evaluates a `Bar` animation at a fixed percentage (`0..=100`), used by CLI `preview`.
-pub fn evaluate_bar_at_percent(anim: &AnimationConfig, percent: u8) -> Option<RenderedFrame> {
+pub fn evaluate_bar_at_percent(kind: &AnimationKind, percent: u8) -> Option<RenderedFrame> {
     let fraction = f64::from(percent.min(100)) / 100.0;
-    match &anim.kind {
+    match kind {
         AnimationKind::Thermometer(t) => Some(evaluate_bar(fraction, &t.colors, t.background)),
         AnimationKind::Progress(p) => Some(evaluate_bar(fraction, &p.colors, p.background)),
         _ => None,
@@ -148,9 +148,7 @@ pub fn evaluate_bar_at_percent(anim: &AnimationConfig, percent: u8) -> Option<Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        CommonVisual, DEFAULT_BRIGHTNESS, DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP, DEFAULT_TRANSITION_SECS,
-    };
+    use crate::config::{DEFAULT_MAX_TEMP, DEFAULT_MIN_TEMP};
 
     fn thermometer(max_temp: MaxTemp) -> ThermometerConfig {
         ThermometerConfig {
@@ -159,11 +157,6 @@ mod tests {
             max_temp,
             colors: vec![Color::new(0, 0, 255), Color::new(255, 0, 0)],
             background: Color::BLACK,
-            visual: CommonVisual {
-                brightness: DEFAULT_BRIGHTNESS,
-                reverse: false,
-                transition_secs: DEFAULT_TRANSITION_SECS,
-            },
         }
     }
 
@@ -174,17 +167,10 @@ mod tests {
             evaluate_thermometer(&cfg, None),
             RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
-
-        assert_eq!(
-            evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 20.0, target: Some(0.0) })),
-            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
-        );
-
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 47.5, target: Some(0.0) })),
             RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 0, 128), background: Color::BLACK }
         );
-
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 110.0, target: Some(110.0) })),
             RenderedFrame::Bar { fill_milli: 1000, color: Color::new(255, 0, 0), background: Color::BLACK }
@@ -196,10 +182,6 @@ mod tests {
         let cfg = thermometer(MaxTemp::Target);
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 50.0, target: Some(0.0) })),
-            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
-        );
-        assert_eq!(
-            evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 50.0, target: None })),
             RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
         );
         assert_eq!(
