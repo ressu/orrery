@@ -160,7 +160,8 @@ Fills the segment proportionally to a Klipper heater or temperature sensor, smoo
 | `min_temp` | `25.0` | Temperature in °C corresponding to `0%` fill |
 | `max_temp` | `70.0` | Temperature in °C corresponding to `100%` fill, or `"target"` to track the heater's active setpoint |
 | `colors` | `["#0066ff", "#ff2200"]` | Cool → hot color stops (or `color = "#rrggbb"` for a single color) |
-| `background` | dimmed `colors[0]` (`8%`) | Color for the unfilled portion of the strip (set `"#000000"` for off) |
+| `background` | `colors[0]` | Color for the unfilled portion of the strip (set `"#000000"` for off) |
+| `background_brightness` | `15` | Intensity of the unfilled background (`0`–`100%` of segment `brightness`) |
 
 Each new LED along the bar fades in smoothly as temperature rises. When Klipper is disconnected or
 shut down (or when `max_temp = "target"` and the heater's target is `0`), the thermometer displays
@@ -174,7 +175,8 @@ Fills the segment proportionally to Klipper's active print progress (`virtual_sd
 | Option | Default | What it does |
 |---|---|---|
 | `colors` | `["#0066ff", "#00cc66"]` | Start → complete color stops (or `color = "#rrggbb"`) |
-| `background` | dimmed `colors[0]` (`8%`) | Color for the unfilled portion of the strip (set `"#000000"` for off) |
+| `background` | `colors[0]` | Color for the unfilled portion of the strip (set `"#000000"` for off) |
+| `background_brightness` | `15` | Intensity of the unfilled background (`0`–`100%` of segment `brightness`) |
 
 ### `wled` (advanced pass-through)
 

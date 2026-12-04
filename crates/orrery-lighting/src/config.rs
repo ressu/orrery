@@ -15,6 +15,8 @@ pub const DEFAULT_MAX_TEMP: f64 = 70.0;
 pub const DEFAULT_TRANSITION_SECS: f64 = 0.5;
 /// Default brightness percentage (0–100%).
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
+/// Default unfilled background intensity percentage (0–100%) for bar animations.
+pub const DEFAULT_BACKGROUND_BRIGHTNESS: u8 = 15;
 /// Default speed percentage (0–100%) for animated effects.
 pub const DEFAULT_SPEED: u8 = 50;
 
@@ -557,12 +559,8 @@ fn parse_animation(name: &str, table: &Map<String, Value>) -> Result<AnimationCo
         "thermometer" => AnimationKind::Thermometer(parse_thermometer(table, visual)?),
         "progress" => {
             let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?;
-            let default_bg = colors.first().copied().unwrap_or(Color::DEFAULT_COOL).dimmed(0.08);
-            AnimationKind::Progress(ProgressConfig {
-                colors,
-                background: parse_optional_color(table, "background", default_bg)?,
-                visual,
-            })
+            let background = parse_bar_background(table, &colors)?;
+            AnimationKind::Progress(ProgressConfig { colors, background, visual })
         }
         "wled" => AnimationKind::Wled(parse_wled_effect(table, visual)?),
         other => {
@@ -624,10 +622,19 @@ fn parse_thermometer(table: &Map<String, Value>, visual: CommonVisual) -> Result
     }
 
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
-    let default_bg = colors.first().copied().unwrap_or(Color::DEFAULT_COOL).dimmed(0.08);
-    let background = parse_optional_color(table, "background", default_bg)?;
+    let background = parse_bar_background(table, &colors)?;
 
     Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, visual })
+}
+
+fn parse_bar_background(table: &Map<String, Value>, colors: &[Color]) -> Result<Color, String> {
+    let base = match table.get("background") {
+        None => colors.first().copied().unwrap_or(Color::DEFAULT_COOL),
+        Some(Value::String(s)) => Color::parse(s)?,
+        Some(other) => return Err(format!("background: expected a hex color string, got {other}")),
+    };
+    let bg_brightness = parse_percent(table, "background_brightness", DEFAULT_BACKGROUND_BRIGHTNESS)?;
+    Ok(base.dimmed(f64::from(bg_brightness) / 100.0))
 }
 
 fn parse_wled_effect(table: &Map<String, Value>, visual: CommonVisual) -> Result<WledEffectConfig, String> {
@@ -820,6 +827,7 @@ brightness = 50
         assert_eq!(t.min_temp, 25.0);
         assert_eq!(t.max_temp, MaxTemp::Fixed(70.0));
         assert_eq!(t.visual.brightness, 50);
+        assert_eq!(t.background, Color::new(0, 15, 38)); // 15% of #0066ff
     }
 
     #[test]

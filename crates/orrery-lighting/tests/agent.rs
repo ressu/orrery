@@ -209,7 +209,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
     assert_eq!(initial["seg"][0]["fx"], 0);
     assert_eq!(initial["seg"][0]["pal"], 0);
     assert_eq!(initial["seg"][0]["bri"], 128);
-    assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 20]]));
+    assert_eq!(initial["seg"][0]["i"], json!([0, 10, [0, 0, 38]]));
 
     // Ensure Klipper heater subscription happened.
     let sub = tokio::time::timeout(Duration::from_secs(5), subscribed_rx.recv())
@@ -228,7 +228,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let heated = wled.next_state().await;
     assert_eq!(heated["seg"][0]["id"], 0);
-    assert_eq!(heated["seg"][0]["i"], json!([0, 5, [128, 0, 128], 5, 10, [0, 0, 20]]));
+    assert_eq!(heated["seg"][0]["i"], json!([0, 5, [128, 0, 128], 5, 10, [0, 0, 38]]));
 
     // 3. Klippy disconnects -> resets thermometer to 0%.
     notify_tx
@@ -240,7 +240,7 @@ async fn deploys_thermometer_updates_on_status_and_resets_on_disconnect() {
         .unwrap();
     let reset = wled.next_state().await;
     assert_eq!(reset["seg"][0]["id"], 0);
-    assert_eq!(reset["seg"][0]["i"], json!([0, 10, [0, 0, 20]]));
+    assert_eq!(reset["seg"][0]["i"], json!([0, 10, [0, 0, 38]]));
 
     assert!(child.try_wait().unwrap().is_none());
 }
