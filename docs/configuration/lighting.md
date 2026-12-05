@@ -252,6 +252,7 @@ Override precedence: **per-target override → scene setting → animation defau
 | `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
 | `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
 | `transition` | none | Scene-wide fade-in duration (for example `"0s"` for `error`, `"2s"` for `ready`, or numeric seconds) |
+| `through_blank` | `false` | Split `transition` in half to fade existing WLED segments to black, deploy the new layout/pixels dark, and fade back in (minimum `400ms` total) |
 | `duration` | none | Auto-transition timer after entering this scene (for example `"30s"`, `"2m"`, or `120`) |
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
@@ -260,10 +261,9 @@ Override precedence: **per-target override → scene setting → animation defau
 > brightness, colors, and built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`,
 > `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. Changes to
 > segment geometry (`start`/`stop`/`startY`/`stopY`) or pixel-buffer frames (`seg[].i` used by
-> `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`) snap directly in WLED. If
-> you want a softer visual switch between two incompatible layouts or pixel scenes, route through
-> a brief dim/blank intermediate scene (`duration` + `next`) so WLED fades brightness down and back
-> up cleanly.
+> `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`) snap directly in WLED; set
+> `through_blank = true` on a scene when you want a softer fade-out / fade-in across layout or
+> pixel swaps.
 
 ### Explicit printer-state triggers (`on`)
 
