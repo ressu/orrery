@@ -252,17 +252,26 @@ Override precedence: **per-target override → scene setting → animation defau
 | `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
 | `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
 | `transition` | none | Scene-wide fade-in duration (for example `"0s"` for `error`, `"2s"` for `ready`, or numeric seconds) |
-| `through_blank` | `"auto"` | Fade to black and back in when switching scenes (`"auto"` does this automatically when WLED doesn't support smooth direct transitions and `transition` is at least `500ms`; `true` always fades through black with a `500ms` minimum; `false` switches directly) |
+| `through_blank` | `"auto"` | Fade to black and back in when switching scenes (`"auto"`, `true`, or `false`; see [Scene transitions on WLED](#scene-transitions-on-wled)) |
 | `duration` | none | Auto-transition timer after entering this scene (for example `"30s"`, `"2m"`, or `120`) |
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
 
-> **WLED transition note:** `transition` maps directly to WLED's `"tt"` parameter in RAM. Changes to
-> brightness, colors, and built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`,
-> `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. When WLED
-> doesn't support smooth direct transitions (for example when changing segment layouts or updating
-> pixel-rendered animations like `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`),
-> `through_blank = "auto"` automatically fades out and back in over `transition`.
+### Scene transitions on WLED
+
+`transition` maps directly to WLED's `"tt"` parameter in RAM. Changes to brightness, colors, and
+built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`, `rainbow`, `wled`, scrolling
+`text`) crossfade smoothly on unchanged segment bounds.
+
+When WLED doesn't support smooth direct transitions—such as changing segment layouts or updating
+pixel-rendered animations (`thermometer`, `progress`, `icon`, static `text`, `bar_graph`)—`through_blank`
+controls how the switch behaves:
+
+- `"auto"` (default): Fades out to black and back in over `transition` when WLED doesn't support a
+  smooth direct transition and `transition` is at least `500ms`. Shorter `transition` durations
+  keep their exact timing without fading through black.
+- `true`: Always fades out to black and back in, enforcing a minimum `transition` of `500ms`.
+- `false`: Always switches directly without fading through black.
 
 ### Explicit printer-state triggers (`on`)
 
