@@ -16,6 +16,9 @@ pub struct SensorReading {
 pub struct PrinterStatus {
     pub klippy_connected: bool,
     pub klippy_shutdown: bool,
+    pub homing: bool,
+    pub display_activity: Option<f64>,
+    pub display_activity_seq: u64,
     pub print_state: Option<String>,
     pub is_paused: bool,
     pub idle_state: Option<String>,
@@ -33,6 +36,8 @@ impl PrinterStatus {
             Trigger::Disconnected => false,
             Trigger::Error => self.klippy_shutdown || self.print_state.as_deref() == Some("error"),
             Trigger::Paused => self.is_paused || self.print_state.as_deref() == Some("paused"),
+            Trigger::Homing => self.homing,
+            Trigger::DisplayActivity => false,
             Trigger::Printing => self.print_state.as_deref() == Some("printing"),
             Trigger::Complete => self.print_state.as_deref() == Some("complete"),
             Trigger::Cancelled => self.print_state.as_deref() == Some("cancelled"),
@@ -58,6 +63,7 @@ impl PrinterStatus {
         for (label, t) in [
             ("error", Trigger::Error),
             ("paused", Trigger::Paused),
+            ("homing", Trigger::Homing),
             ("printing", Trigger::Printing),
             ("complete", Trigger::Complete),
             ("cancelled", Trigger::Cancelled),
@@ -80,6 +86,8 @@ impl PrinterStatus {
     pub fn clear_klippy(&mut self) {
         self.klippy_connected = false;
         self.klippy_shutdown = false;
+        self.homing = false;
+        self.display_activity = None;
         self.print_state = None;
         self.is_paused = false;
         self.idle_state = None;

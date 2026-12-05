@@ -691,3 +691,113 @@ on = "ready"
     assert_eq!(live2["seg"][0]["n"], "ready:case");
     assert!(wled.cfgs_rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn klipper_backend_homing_and_display_activity_scenes() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("leds.toml");
+    std::fs::write(
+        &config_path,
+        r##"
+[lighting.controller.lcd]
+backend = "klipper"
+led = "neopixel LCD"
+segments = { screen = [0, 2], dial = [2, 3] }
+
+[lighting.scene.display_sleep]
+on = "standby"
+"lcd.screen" = { type = "solid", color = "#ffffff", brightness = 0 }
+"lcd.dial" = { type = "solid", color = "#002244", brightness = 20 }
+
+[lighting.scene.display_on]
+on = "display_activity"
+duration = 0.6
+next = "display_sleep"
+"lcd.screen" = { type = "solid", color = "#ffffff", brightness = 80 }
+"lcd.dial" = { type = "solid", color = "#0088ff", brightness = 80 }
+
+[lighting.scene.homing]
+on = "homing"
+"lcd.dial" = { type = "solid", color = "#ffaa00", brightness = 100 }
+"##,
+    )
+    .unwrap();
+
+    let socket = dir.path().join("orrery.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (led_tx, mut led_rx) = mpsc::unbounded_channel::<Value>();
+    let (notify_tx, mut notify_rx) = mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else { return };
+        let (reader, writer) = stream.into_split();
+        let writer = Arc::new(tokio::sync::Mutex::new(writer));
+        let w_notify = writer.clone();
+        tokio::spawn(async move {
+            while let Some(note) = notify_rx.recv().await {
+                let mut bytes = note.to_string().into_bytes();
+                bytes.push(0x03);
+                if w_notify.lock().await.write_all(&bytes).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut reader = BufReader::new(reader);
+        let mut buf = Vec::new();
+        while reader.read_until(0x03, &mut buf).await.unwrap_or(0) > 0 {
+            buf.pop();
+            let msg: Value = serde_json::from_slice(&buf).unwrap();
+            buf.clear();
+            let id = msg["id"].clone();
+            let result = match msg["method"].as_str().unwrap_or("") {
+                "server.info" => json!({"klippy_state": "ready"}),
+                "printer.objects.subscribe" => {
+                    json!({"status": {"idle_timeout": {"state": "Idle"}, "orrery": {"homing": false, "display_activity": 5.0}}})
+                }
+                "printer.orrery.led_info" => json!({"led": "neopixel LCD", "count": 3}),
+                "printer.orrery.set_led" => {
+                    let _ = led_tx.send(msg["params"].clone());
+                    json!({"ok": true})
+                }
+                _ => json!({}),
+            };
+            let mut resp = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string().into_bytes();
+            resp.push(0x03);
+            if writer.lock().await.write_all(&resp).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let _child = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&socket)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    // 1. Initial standby -> display_sleep (dial dim at index 0, screen off at index 1).
+    let init = tokio::time::timeout(Duration::from_secs(5), led_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(init["updates"][1]["color"], json!([0.0, 0.0, 0.0, 0.0]));
+
+    // 2. display_activity edge -> display_on (screen 80% at index 1).
+    notify_tx
+        .send(json!({"jsonrpc": "2.0", "method": "notify_status_update", "params": [{"orrery": {"display_activity": 10.0}}, 1.0]}))
+        .unwrap();
+    let awake = tokio::time::timeout(Duration::from_secs(5), led_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(awake["updates"][1]["color"], json!([0.8, 0.8, 0.8, 0.0]));
+
+    // 3. Timer expires (0.6s) -> back to display_sleep.
+    let asleep = tokio::time::timeout(Duration::from_secs(5), led_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(asleep["updates"][1]["color"], json!([0.0, 0.0, 0.0, 0.0]));
+
+    // 4. Homing -> updates dial to amber while screen stays off.
+    notify_tx
+        .send(
+            json!({"jsonrpc": "2.0", "method": "notify_status_update", "params": [{"orrery": {"homing": true}}, 2.0]}),
+        )
+        .unwrap();
+    let homing = tokio::time::timeout(Duration::from_secs(5), led_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(homing["updates"][0]["start"], 2);
+    assert_eq!(homing["updates"][0]["color"][0], 1.0);
+}

@@ -31,9 +31,11 @@ pub const DEFAULT_SPEED: u8 = 50;
 pub enum Trigger {
     Error,
     Paused,
+    Homing,
     /// Fires when any of the named Klipper heaters is actively heating (`target > 0` and
     /// `temperature < target - 2.0`).
     Heating(Vec<String>),
+    DisplayActivity,
     Printing,
     Complete,
     Cancelled,
@@ -48,7 +50,9 @@ impl Trigger {
         match self {
             Self::Error => 100,
             Self::Paused => 80,
+            Self::Homing => 70,
             Self::Heating(_) => 60,
+            Self::DisplayActivity => 55,
             Self::Printing => 50,
             Self::Complete | Self::Cancelled => 40,
             Self::Busy => 30,
@@ -143,9 +147,10 @@ impl Color {
 }
 
 /// Which controller driver handles a configured controller.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendKind {
-    Wled,
+    Wled { endpoint: ControllerEndpoint, preset: Option<ControllerPreset> },
+    Klipper { led: String },
 }
 
 /// Half-open LED index range `[start, stop)` on a 1D strip.
@@ -175,9 +180,7 @@ pub struct ControllerPreset {
 pub struct ControllerConfig {
     pub name: String,
     pub backend: BackendKind,
-    pub endpoint: ControllerEndpoint,
     pub segments: BTreeMap<String, SegmentBounds>,
-    pub preset: Option<ControllerPreset>,
 }
 
 /// Formats `http://<ip>[:<port>]` (omitting `:80` and bracketing IPv6).
@@ -429,21 +432,22 @@ pub fn parse_sections(
     }
 
     for controller in cfg.controllers.values_mut() {
-        let Some(preset) = &controller.preset else { continue };
-        match cfg.scenes.get(&preset.scene) {
+        let BackendKind::Wled { preset, .. } = &mut controller.backend else { continue };
+        let Some(p) = preset else { continue };
+        match cfg.scenes.get(&p.scene) {
             None => {
                 warnings.push(format!(
                     "Lighting controller {}: preset_scene {:?} does not exist; ignoring preset_slot",
-                    controller.name, preset.scene
+                    controller.name, p.scene
                 ));
-                controller.preset = None;
+                *preset = None;
             }
             Some(scene) if !scene.bindings.iter().any(|b| b.target.controller == controller.name) => {
                 warnings.push(format!(
                     "Lighting controller {}: preset_scene {:?} does not target this controller; ignoring preset_slot",
-                    controller.name, preset.scene
+                    controller.name, p.scene
                 ));
-                controller.preset = None;
+                *preset = None;
             }
             Some(_) => {}
         }
@@ -477,30 +481,13 @@ pub fn parse_toml_file(text: &str) -> Result<(LightingConfig, Vec<String>), Stri
 }
 
 fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<ControllerConfig, String> {
-    let backend = match table.get("backend") {
-        None => BackendKind::Wled,
-        Some(Value::String(s)) if s.eq_ignore_ascii_case("wled") => BackendKind::Wled,
-        Some(Value::String(s)) => return Err(format!("unsupported backend {s:?}; expected \"wled\"")),
+    let backend_type = match table.get("backend") {
+        None => "wled",
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("wled") => "wled",
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("klipper") => "klipper",
+        Some(Value::String(s)) => return Err(format!("unsupported backend {s:?}; expected \"wled\" or \"klipper\"")),
         Some(other) => return Err(format!("backend: expected a string, got {other}")),
     };
-
-    let host_raw = table
-        .get("host")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "host is required (IP address, for example \"192.168.1.50\")".to_owned())?;
-
-    let port_override = match table.get("port") {
-        None => None,
-        Some(Value::Number(n)) => {
-            let p = n.as_u64().and_then(|v| u16::try_from(v).ok()).filter(|&p| p > 0);
-            Some(p.ok_or_else(|| format!("port: expected 1..=65535, got {n}"))?)
-        }
-        Some(other) => return Err(format!("port: expected a number, got {other}")),
-    };
-
-    let endpoint = parse_controller_endpoint(host_raw, port_override)?;
 
     let mut segments = BTreeMap::new();
     if let Some(segs_val) = table.get("segments") {
@@ -514,31 +501,69 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         }
     }
 
-    let preset_slot = match table.get("preset_slot") {
-        None => None,
-        Some(Value::Number(n)) => {
-            let slot = n.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| (1..=250).contains(&v));
-            Some(slot.ok_or_else(|| format!("preset_slot: expected an integer 1..=250, got {n}"))?)
+    let backend = if backend_type == "klipper" {
+        for forbidden in ["host", "port", "preset_slot", "preset_scene", "preset_autoboot"] {
+            if table.contains_key(forbidden) {
+                return Err(format!("{forbidden} is only valid for backend = \"wled\""));
+            }
         }
-        Some(other) => return Err(format!("preset_slot: expected an integer 1..=250, got {other}")),
-    };
-    let preset_scene = match table.get("preset_scene") {
-        None => None,
-        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_ascii_lowercase()),
-        Some(other) => return Err(format!("preset_scene: expected a scene name, got {other}")),
-    };
-    let preset_autoboot_opt = parse_optional_bool(table, "preset_autoboot")?;
-    let preset = match (preset_slot, preset_scene, preset_autoboot_opt) {
-        (Some(slot), Some(scene), autoboot) => {
-            Some(ControllerPreset { slot, scene, autoboot: autoboot.unwrap_or(true) })
+        let led = table
+            .get("led")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "led is required for backend = \"klipper\" (for example \"neopixel LCD\")".to_owned())?
+            .to_owned();
+        BackendKind::Klipper { led }
+    } else {
+        if table.contains_key("led") {
+            return Err("led is only valid for backend = \"klipper\"".into());
         }
-        (Some(_), None, _) => return Err("preset_slot requires preset_scene".into()),
-        (None, Some(_), _) => return Err("preset_scene requires preset_slot".into()),
-        (None, None, Some(_)) => return Err("preset_autoboot requires preset_slot".into()),
-        (None, None, None) => None,
+        let host_raw = table
+            .get("host")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "host is required (IP address, for example \"192.168.1.50\")".to_owned())?;
+
+        let port_override = match table.get("port") {
+            None => None,
+            Some(Value::Number(n)) => {
+                let p = n.as_u64().and_then(|v| u16::try_from(v).ok()).filter(|&p| p > 0);
+                Some(p.ok_or_else(|| format!("port: expected 1..=65535, got {n}"))?)
+            }
+            Some(other) => return Err(format!("port: expected a number, got {other}")),
+        };
+
+        let endpoint = parse_controller_endpoint(host_raw, port_override)?;
+
+        let preset_slot = match table.get("preset_slot") {
+            None => None,
+            Some(Value::Number(n)) => {
+                let slot = n.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| (1..=250).contains(&v));
+                Some(slot.ok_or_else(|| format!("preset_slot: expected an integer 1..=250, got {n}"))?)
+            }
+            Some(other) => return Err(format!("preset_slot: expected an integer 1..=250, got {other}")),
+        };
+        let preset_scene = match table.get("preset_scene") {
+            None => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_ascii_lowercase()),
+            Some(other) => return Err(format!("preset_scene: expected a scene name, got {other}")),
+        };
+        let preset_autoboot_opt = parse_optional_bool(table, "preset_autoboot")?;
+        let preset = match (preset_slot, preset_scene, preset_autoboot_opt) {
+            (Some(slot), Some(scene), autoboot) => {
+                Some(ControllerPreset { slot, scene, autoboot: autoboot.unwrap_or(true) })
+            }
+            (Some(_), None, _) => return Err("preset_slot requires preset_scene".into()),
+            (None, Some(_), _) => return Err("preset_scene requires preset_slot".into()),
+            (None, None, Some(_)) => return Err("preset_autoboot requires preset_slot".into()),
+            (None, None, None) => None,
+        };
+        BackendKind::Wled { endpoint, preset }
     };
 
-    Ok(ControllerConfig { name: name.to_owned(), backend, endpoint, segments, preset })
+    Ok(ControllerConfig { name: name.to_owned(), backend, segments })
 }
 
 fn parse_controller_endpoint(host_raw: &str, port_override: Option<u16>) -> Result<ControllerEndpoint, String> {
@@ -853,6 +878,8 @@ fn parse_trigger_entry(entry: &str) -> Result<Trigger, String> {
     match name.as_str() {
         "error" => Ok(Trigger::Error),
         "paused" => Ok(Trigger::Paused),
+        "homing" => Ok(Trigger::Homing),
+        "display_activity" => Ok(Trigger::DisplayActivity),
         "printing" => Ok(Trigger::Printing),
         "complete" | "done" => Ok(Trigger::Complete),
         "cancelled" => Ok(Trigger::Cancelled),
@@ -861,7 +888,7 @@ fn parse_trigger_entry(entry: &str) -> Result<Trigger, String> {
         "standby" => Ok(Trigger::Standby),
         "disconnected" => Ok(Trigger::Disconnected),
         _ => Err(format!(
-            "on: unknown printer trigger {entry:?}; expected one of: error, paused, heating, heating[<heater>], printing, complete, cancelled, busy, ready, standby, disconnected"
+            "on: unknown printer trigger {entry:?}; expected one of: error, paused, homing, heating, heating[<heater>], display_activity, printing, complete, cancelled, busy, ready, standby, disconnected"
         )),
     }
 }
@@ -1199,19 +1226,35 @@ host = "wled-case.local:8080"
 [lighting.controller.dns]
 host = "wled-case.home.lan"
 
+[lighting.controller.lcd]
+backend = "klipper"
+led = "neopixel LCD"
+segments = { screen = [0, 2], dial = [2, 3] }
+
 [lighting.controller.bad]
 host = "http://192.168.1.50"
 "##;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
-        assert_eq!(cfg.controllers["ip"].endpoint, ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()));
         assert_eq!(
-            cfg.controllers["mdns"].endpoint,
-            ControllerEndpoint::Hostname { host: "wled-case.local".into(), port: 8080 }
+            cfg.controllers["ip"].backend,
+            BackendKind::Wled { endpoint: ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()), preset: None }
         );
         assert_eq!(
-            cfg.controllers["dns"].endpoint,
-            ControllerEndpoint::Hostname { host: "wled-case.home.lan".into(), port: 80 }
+            cfg.controllers["mdns"].backend,
+            BackendKind::Wled {
+                endpoint: ControllerEndpoint::Hostname { host: "wled-case.local".into(), port: 8080 },
+                preset: None,
+            }
         );
+        assert_eq!(
+            cfg.controllers["dns"].backend,
+            BackendKind::Wled {
+                endpoint: ControllerEndpoint::Hostname { host: "wled-case.home.lan".into(), port: 80 },
+                preset: None,
+            }
+        );
+        assert_eq!(cfg.controllers["lcd"].backend, BackendKind::Klipper { led: "neopixel LCD".into() });
+        assert_eq!(cfg.controllers["lcd"].segments.len(), 2);
         assert!(!cfg.controllers.contains_key("bad"));
         assert_eq!(warnings.len(), 1);
     }
@@ -1230,8 +1273,11 @@ preset_scene = "boot_glow"
         let (cfg, warnings) = parse_toml_file(ok).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(
-            cfg.controllers["case"].preset,
-            Some(ControllerPreset { slot: 1, scene: "boot_glow".into(), autoboot: true })
+            cfg.controllers["case"].backend,
+            BackendKind::Wled {
+                endpoint: ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()),
+                preset: Some(ControllerPreset { slot: 1, scene: "boot_glow".into(), autoboot: true }),
+            }
         );
 
         let missing_scene = r##"

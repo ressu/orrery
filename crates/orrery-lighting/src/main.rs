@@ -24,13 +24,14 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
 use animation::{RenderedFrame, evaluate_applied, evaluate_bar_at_percent};
+use backend::klipper::{bind_klipper_segments, fetch_led_count, render_klipper_updates, send_led_updates};
 use backend::wled::{
     BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state,
     preset_matches_tag, preset_tag, quantize_frames,
 };
 use config::{
-    AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS,
-    LightingConfig, MaxTemp, Target, Trigger, parse_toml_file,
+    AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, ControllerEndpoint, ControllerPreset,
+    DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS, LightingConfig, MaxTemp, Target, Trigger, parse_toml_file,
 };
 use state::{PrinterStatus, SensorReading, apply_scene_to_targets, matching_auto_scene};
 
@@ -379,6 +380,7 @@ impl Lighting {
             objects.insert("display_status".into(), json!(["progress"]));
             objects.insert("pause_resume".into(), json!(["is_paused"]));
             objects.insert("webhooks".into(), json!(["state"]));
+            objects.insert("orrery".into(), json!(["homing", "display_activity"]));
         }
 
         for w in &warnings {
@@ -417,7 +419,7 @@ impl Lighting {
                     }
                     continue;
                 }
-                apply_printer_object(st, name, val);
+                apply_printer_object(st, name, val, false);
             }
             *st != before
         });
@@ -427,6 +429,7 @@ impl Lighting {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
+        let mut display_activity_fired = false;
         let modified = self.status.send_if_modified(|st| {
             let before = st.clone();
             for (name, val) in map {
@@ -451,12 +454,22 @@ impl Lighting {
                     }
                     continue;
                 }
-                apply_printer_object(st, name, val);
+                apply_printer_object(st, name, val, true);
             }
+            display_activity_fired = st.display_activity_seq != before.display_activity_seq;
             *st != before
         });
         if modified {
             self.maybe_apply_auto_scene();
+        }
+        if display_activity_fired
+            && let Some(scene) = cfg
+                .scenes
+                .values()
+                .filter(|s| s.on.iter().any(|t| matches!(t, Trigger::DisplayActivity)))
+                .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.name.cmp(&a.name)))
+        {
+            let _ = self.enter_scene(&scene.name);
         }
     }
 
@@ -599,15 +612,29 @@ impl Lighting {
     /// layouts when scenes update targets, rate-limits live updates to at most 2 Hz, and retries
     /// with backoff when unreachable.
     async fn run_controller(self: Arc<Self>, controller: ControllerConfig) {
-        let BackendKind::Wled = controller.backend;
+        match controller.backend.clone() {
+            BackendKind::Wled { endpoint, preset } => {
+                self.run_wled_controller(controller, endpoint, preset).await;
+            }
+            BackendKind::Klipper { led } => {
+                self.run_klipper_controller(controller, led).await;
+            }
+        }
+    }
 
+    async fn run_wled_controller(
+        self: &Arc<Self>,
+        controller: ControllerConfig,
+        endpoint: ControllerEndpoint,
+        preset: Option<ControllerPreset>,
+    ) {
         let mut status_rx = self.status.subscribe();
         let mut targets_rx = self.targets.subscribe();
         let mut retry_delay = INITIAL_RETRY_DELAY;
         let mut last_error: Option<String> = None;
 
         loop {
-            let client = match mdns::resolve_base_url(&controller.endpoint).await.and_then(WledClient::from_base_url) {
+            let client = match mdns::resolve_base_url(&endpoint).await.and_then(WledClient::from_base_url) {
                 Ok(c) => c,
                 Err(e) => {
                     let msg = format!("Lighting controller {}: {e}", controller.name);
@@ -623,7 +650,7 @@ impl Lighting {
             };
             let initial_status = status_rx.borrow_and_update().clone();
             let initial_targets = targets_rx.borrow_and_update().clone();
-            match self.deploy_wled(&client, &controller, &initial_targets, &initial_status).await {
+            match self.deploy_wled(&client, &controller, preset.as_ref(), &initial_targets, &initial_status).await {
                 Ok(deployed) => {
                     if last_error.is_some() {
                         tracing::info!(
@@ -664,16 +691,112 @@ impl Lighting {
         }
     }
 
+    async fn run_klipper_controller(self: &Arc<Self>, controller: ControllerConfig, led: String) {
+        let mut status_rx = self.status.subscribe();
+        let mut targets_rx = self.targets.subscribe();
+        let mut retry_delay = INITIAL_RETRY_DELAY;
+        let mut last_error: Option<String> = None;
+
+        loop {
+            if !status_rx.borrow().klippy_connected {
+                if status_rx.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let Some(agent) = self.agent() else {
+                tokio::time::sleep(INITIAL_RETRY_DELAY).await;
+                continue;
+            };
+
+            let led_count = match fetch_led_count(&agent, &led).await {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!("Lighting controller {}: {e}", controller.name);
+                    if last_error.as_deref() != Some(msg.as_str()) {
+                        tracing::warn!("{msg}");
+                        last_error = Some(msg.clone());
+                        self.set_controller_warnings(&controller.name, vec![msg]).await;
+                    }
+                    tokio::time::sleep(retry_delay).await;
+                    retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+                    continue;
+                }
+            };
+
+            if last_error.is_some() {
+                tracing::info!("Lighting controller {} ({led}, {led_count} LEDs) connected", controller.name);
+            }
+            last_error = None;
+            retry_delay = INITIAL_RETRY_DELAY;
+
+            let mut last_updates: Option<Vec<Value>> = None;
+            let mut blink_phase_on = true;
+            let mut blink_interval = tokio::time::interval(MIN_UPDATE_INTERVAL);
+            blink_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                let current_status = status_rx.borrow_and_update().clone();
+                if !current_status.klippy_connected {
+                    break;
+                }
+                let current_targets = targets_rx.borrow_and_update().clone();
+                let ctrl_bindings: Vec<(&Target, &AppliedAnimation)> =
+                    current_targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
+                let (bound, mut warnings) = bind_klipper_segments(&controller, &ctrl_bindings, led_count);
+                let applied: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
+                let has_blink = applied.iter().any(|a| matches!(a.kind, AnimationKind::Blink(_)));
+
+                let (updates, render_warnings) =
+                    render_klipper_updates(&bound, &applied, &current_status, blink_phase_on);
+                warnings.extend(render_warnings);
+                self.set_controller_warnings(&controller.name, warnings).await;
+
+                if last_updates.as_ref() != Some(&updates) {
+                    if let Err(e) = send_led_updates(&agent, &led, &updates).await {
+                        let msg = format!("Lighting controller {}: {e}", controller.name);
+                        tracing::warn!("{msg}");
+                        last_error = Some(msg.clone());
+                        self.set_controller_warnings(&controller.name, vec![msg]).await;
+                        break;
+                    }
+                    last_updates = Some(updates);
+                }
+
+                tokio::select! {
+                    res = targets_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    res = status_rx.changed() => {
+                        if res.is_err() {
+                            return;
+                        }
+                    }
+                    _ = blink_interval.tick(), if has_blink => {
+                        blink_phase_on = !blink_phase_on;
+                    }
+                }
+            }
+            tokio::time::sleep(retry_delay).await;
+            retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+        }
+    }
+
     async fn deploy_wled(
         &self,
         client: &WledClient,
         controller: &ControllerConfig,
+        preset: Option<&ControllerPreset>,
         targets: &BTreeMap<Target, AppliedAnimation>,
         status: &PrinterStatus,
     ) -> Result<Deployed, String> {
         let caps = client.fetch_capabilities().await?;
         let mut warnings = Vec::new();
-        self.sync_controller_preset(client, controller, &caps, &mut warnings).await?;
+        if let Some(preset) = preset {
+            self.sync_controller_preset(client, controller, preset, &caps, &mut warnings).await?;
+        }
         let ctrl_bindings: Vec<(&Target, &AppliedAnimation)> =
             targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
         let (bound, bind_warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
@@ -703,10 +826,10 @@ impl Lighting {
         &self,
         client: &WledClient,
         controller: &ControllerConfig,
+        preset: &ControllerPreset,
         caps: &WledCapabilities,
         warnings: &mut Vec<String>,
     ) -> Result<(), String> {
-        let Some(preset) = &controller.preset else { return Ok(()) };
         let Some(scene) = self.config().and_then(|cfg| cfg.scenes.get(&preset.scene)) else { return Ok(()) };
         let preset_bindings: Vec<(&Target, &AppliedAnimation)> = scene
             .bindings
@@ -841,7 +964,7 @@ fn evaluate_for_bound(
     quantize_frames(bound, &raw)
 }
 
-fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value) {
+fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value, is_live: bool) {
     let Some(obj) = val.as_object() else { return };
     match name {
         "print_stats" => {
@@ -867,6 +990,20 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value) {
         "webhooks" => {
             if let Some(state) = obj.get("state").and_then(Value::as_str) {
                 st.klippy_shutdown = matches!(state, "shutdown" | "error");
+            }
+        }
+        "orrery" => {
+            if let Some(homing) = obj.get("homing").and_then(Value::as_bool) {
+                st.homing = homing;
+            }
+            if let Some(ts) = obj.get("display_activity").and_then(Value::as_f64)
+                && ts > 0.0
+                && st.display_activity != Some(ts)
+            {
+                st.display_activity = Some(ts);
+                if is_live {
+                    st.display_activity_seq += 1;
+                }
             }
         }
         _ => {}
@@ -1054,7 +1191,11 @@ async fn run_preview(
     let mut targets = Vec::new();
     for (ctrl_name, ctrl_bindings) in by_controller {
         let controller = &cfg.controllers[ctrl_name];
-        let base_url = mdns::resolve_base_url(&controller.endpoint).await?;
+        let BackendKind::Wled { endpoint, .. } = &controller.backend else {
+            eprintln!("skipping Klipper controller {ctrl_name} (preview only targets WLED controllers)");
+            continue;
+        };
+        let base_url = mdns::resolve_base_url(endpoint).await?;
         let client = WledClient::from_base_url(base_url)?;
         let caps = client.fetch_capabilities().await?;
         let (bound, bind_warnings) = bind_segments(controller, &ctrl_bindings, &caps.info);
