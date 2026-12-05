@@ -175,6 +175,19 @@ shut down (or when `max_temp = "target"` and the heater's target is `0`), the th
 | `background_brightness` | `15` | Intensity of the unfilled background (`0`–`100%` of segment `brightness`) |
 | `orientation` | auto | Fill direction on 2D matrix segments: `"horizontal"` or `"vertical"` (defaults to horizontal when `width >= height`) |
 
+### `icon` (2D matrix)
+
+Displays a crisp pixel sprite centered in a 2D WLED segment. Set either `icon` or `sprite`.
+
+| Option | Default | What it does |
+|---|---|---|
+| `icon` | none | Built-in `8×8` icon: `"flame"`, `"snowflake"`, `"check"`, `"pause"`, `"play"`, `"home"`, `"alert"` |
+| `sprite` | none | Custom inline grid (`["..##..", ".####.", ...]`; `#` = `color`, `.` = `background`) |
+| `color` | `"#ffffff"` | Foreground pixel color |
+| `background` | `"#000000"` | Background pixel color |
+| `background_brightness` | `15` | Intensity of the background (`0`–`100%` of segment `brightness`) |
+| `period` | none | Optional blink cycle duration (for example `"1s"` on `alert`) |
+
 ### `wled` (advanced pass-through)
 
 Run `orrery-lighting list-effects --host <ip>` to see the exact effect and palette names supported
