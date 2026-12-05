@@ -1505,10 +1505,12 @@ dependencies = [
 name = "orrery-agent"
 version = "0.3.0"
 dependencies = [
+ "futures-util",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1547,6 +1549,7 @@ dependencies = [
  "clap",
  "orrery-agent",
  "orrery-build",
+ "orrery-dbus",
  "reqwest",
  "rustls",
  "rustls-rustcrypto",
