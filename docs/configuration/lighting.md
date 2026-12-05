@@ -16,7 +16,7 @@ segments = { left = [0, 10], right = [10, 20] }
 [lighting.animation.soft_breathe]
 type = "breathe"
 color = "#0066ff"
-period = 3.0
+period = "3s"
 
 [lighting.animation.bed_thermometer]
 type = "thermometer"
@@ -82,7 +82,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `type` | required | Animation type (see below) |
 | `brightness` | `100` | Default segment brightness in percent (`0`–`100`) |
 | `reverse` | `false` | Flip animation / bar fill direction |
-| `transition` | `0.5` | Default transition time in seconds |
+| `transition` | `"500ms"` | Default transition duration (accepts `"500ms"`, `"2s"`, `"1m30s"`, or numeric seconds like `0.5`) |
 
 ### Visual guide to animation types
 
@@ -209,8 +209,8 @@ Override precedence: **per-target override → scene setting → animation defau
 | `on` | none | Explicit printer-state trigger name or list (see below) |
 | `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
 | `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
-| `transition` | none | Scene-wide fade-in duration in seconds (for example `0.0` for `error`, `2.0` for `ready`) |
-| `duration` | none | Auto-transition timer in seconds after entering this scene |
+| `transition` | none | Scene-wide fade-in duration (for example `"0s"` for `error`, `"2s"` for `ready`, or numeric seconds) |
+| `duration` | none | Auto-transition timer after entering this scene (for example `"30s"`, `"2m"`, or `120`) |
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
 
