@@ -6,6 +6,11 @@
 /spikes/*/target
 /dist
 
+# Python caches
+__pycache__/
+*.pyc
+.mypy_cache/
+
 # MemPalace per-project files
 mempalace.yaml
 entities.json
