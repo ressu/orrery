@@ -1,6 +1,6 @@
 //! Backend-agnostic animation evaluation.
 
-use crate::config::{AnimationKind, AppliedAnimation, Color, MaxTemp, ThermometerConfig};
+use crate::config::{AnimationKind, AppliedAnimation, BarOrientation, Color, MaxTemp, ThermometerConfig};
 use crate::state::{PrinterStatus, SensorReading};
 
 /// Speed specification for a rendered effect.
@@ -29,7 +29,7 @@ pub struct EffectFrame {
 /// Output of evaluating an animation against the current printer status.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RenderedFrame {
-    /// A 1D progress/thermometer bar rendered directly via `seg[].i` range triples.
+    /// A 1D or 2D progress/thermometer bar rendered directly via `seg[].i` range triples.
     Bar {
         /// Fill level in per-mille (`0..=1000`) for smooth leading-edge LED fade-in.
         fill_milli: u16,
@@ -37,6 +37,8 @@ pub enum RenderedFrame {
         color: Color,
         /// Unfilled background color.
         background: Color,
+        /// Optional explicit fill direction for 2D regions.
+        orientation: Option<BarOrientation>,
     },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
@@ -44,11 +46,16 @@ pub enum RenderedFrame {
 
 /// Evaluates a bar animation (`thermometer` or `progress`) from a normalized `0.0..=1.0` fill
 /// fraction.
-pub fn evaluate_bar(fraction: f64, colors: &[Color], background: Color) -> RenderedFrame {
+pub fn evaluate_bar(
+    fraction: f64,
+    colors: &[Color],
+    background: Color,
+    orientation: Option<BarOrientation>,
+) -> RenderedFrame {
     let t = fraction.clamp(0.0, 1.0);
     let fill_milli = (t * 1000.0).round().clamp(0.0, 1000.0) as u16;
     let color = Color::interpolate(colors, t);
-    RenderedFrame::Bar { fill_milli, color, background }
+    RenderedFrame::Bar { fill_milli, color, background, orientation }
 }
 
 /// Evaluates an applied animation against the current printer status.
@@ -105,7 +112,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
         AnimationKind::Thermometer(t) => evaluate_thermometer(t, status.readings.get(&t.heater)),
         AnimationKind::Progress(p) => {
             let fraction = if status.klippy_connected { status.progress.clamp(0.0, 1.0) } else { 0.0 };
-            evaluate_bar(fraction, &p.colors, p.background)
+            evaluate_bar(fraction, &p.colors, p.background, p.orientation)
         }
         AnimationKind::Wled(w) => RenderedFrame::Effect(EffectFrame {
             effect_name: w.effect.clone(),
@@ -141,15 +148,15 @@ pub fn evaluate_thermometer(cfg: &ThermometerConfig, reading: Option<&SensorRead
             },
         },
     };
-    evaluate_bar(fraction, &cfg.colors, cfg.background)
+    evaluate_bar(fraction, &cfg.colors, cfg.background, cfg.orientation)
 }
 
 /// Evaluates a `Bar` animation at a fixed percentage (`0..=100`), used by CLI `preview`.
 pub fn evaluate_bar_at_percent(kind: &AnimationKind, percent: u8) -> Option<RenderedFrame> {
     let fraction = f64::from(percent.min(100)) / 100.0;
     match kind {
-        AnimationKind::Thermometer(t) => Some(evaluate_bar(fraction, &t.colors, t.background)),
-        AnimationKind::Progress(p) => Some(evaluate_bar(fraction, &p.colors, p.background)),
+        AnimationKind::Thermometer(t) => Some(evaluate_bar(fraction, &t.colors, t.background, t.orientation)),
+        AnimationKind::Progress(p) => Some(evaluate_bar(fraction, &p.colors, p.background, p.orientation)),
         _ => None,
     }
 }
@@ -166,6 +173,7 @@ mod tests {
             max_temp,
             colors: vec![Color::new(0, 0, 255), Color::new(255, 0, 0)],
             background: Color::BLACK,
+            orientation: None,
         }
     }
 
@@ -174,15 +182,30 @@ mod tests {
         let cfg = thermometer(MaxTemp::Fixed(DEFAULT_MAX_TEMP)); // 25..70
         assert_eq!(
             evaluate_thermometer(&cfg, None),
-            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar {
+                fill_milli: 0,
+                color: Color::new(0, 0, 255),
+                background: Color::BLACK,
+                orientation: None,
+            }
         );
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 47.5, target: Some(0.0) })),
-            RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 0, 128), background: Color::BLACK }
+            RenderedFrame::Bar {
+                fill_milli: 500,
+                color: Color::new(128, 0, 128),
+                background: Color::BLACK,
+                orientation: None,
+            }
         );
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 110.0, target: Some(110.0) })),
-            RenderedFrame::Bar { fill_milli: 1000, color: Color::new(255, 0, 0), background: Color::BLACK }
+            RenderedFrame::Bar {
+                fill_milli: 1000,
+                color: Color::new(255, 0, 0),
+                background: Color::BLACK,
+                orientation: None,
+            }
         );
     }
 
@@ -191,11 +214,21 @@ mod tests {
         let cfg = thermometer(MaxTemp::Target);
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 50.0, target: Some(0.0) })),
-            RenderedFrame::Bar { fill_milli: 0, color: Color::new(0, 0, 255), background: Color::BLACK }
+            RenderedFrame::Bar {
+                fill_milli: 0,
+                color: Color::new(0, 0, 255),
+                background: Color::BLACK,
+                orientation: None,
+            }
         );
         assert_eq!(
             evaluate_thermometer(&cfg, Some(&SensorReading { temperature: 65.0, target: Some(105.0) })),
-            RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 0, 128), background: Color::BLACK }
+            RenderedFrame::Bar {
+                fill_milli: 500,
+                color: Color::new(128, 0, 128),
+                background: Color::BLACK,
+                orientation: None,
+            }
         );
     }
 }

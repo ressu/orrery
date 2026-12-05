@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::config::{AppliedAnimation, LightingConfig, SceneConfig, Target, Trigger};
+use crate::config::{
+    AppliedAnimation, BackendKind, ControllerConfig, LightingConfig, SceneConfig, SegmentBounds, Target, Trigger,
+};
 
 /// Live temperature reading for a Klipper heater or passive temperature sensor.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,10 +113,37 @@ pub fn matching_auto_scene<'a>(cfg: &'a LightingConfig, status: &PrinterStatus) 
         .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.name.cmp(&a.name)))
 }
 
-/// Applies `scene` sparsely onto `active_targets`, updating only the targets listed in `scene`.
-pub fn apply_scene_to_targets(active_targets: &mut BTreeMap<Target, AppliedAnimation>, scene: &SceneConfig) {
+/// Applies `scene` sparsely onto `active_targets`, updating only the targets listed in `scene`
+/// and evicting any previously active target on the same controller whose bounds intersect.
+pub fn apply_scene_to_targets(
+    active_targets: &mut BTreeMap<Target, AppliedAnimation>,
+    scene: &SceneConfig,
+    controllers: &BTreeMap<String, ControllerConfig>,
+) {
     for binding in &scene.bindings {
+        if let Some(new_bounds) = target_bounds(controllers, &binding.target) {
+            active_targets.retain(|existing_target, _| {
+                if existing_target.controller != binding.target.controller {
+                    return true;
+                }
+                match target_bounds(controllers, existing_target) {
+                    Some(existing_bounds) => !existing_bounds.intersects(&new_bounds),
+                    None => true,
+                }
+            });
+        }
         active_targets.insert(binding.target.clone(), binding.applied.clone());
+    }
+}
+
+fn target_bounds(controllers: &BTreeMap<String, ControllerConfig>, target: &Target) -> Option<SegmentBounds> {
+    let ctrl = controllers.get(&target.controller)?;
+    if let Some(seg) = &target.segment {
+        return ctrl.segments.get(seg).copied();
+    }
+    match &ctrl.backend {
+        BackendKind::Wled { matrix: Some(m), .. } => Some(SegmentBounds::rect(0, 0, m.width, m.height)),
+        _ => None,
     }
 }
 
@@ -151,18 +180,49 @@ on = "error"
 
         let ready = matching_auto_scene(&cfg, &st).unwrap();
         assert_eq!(ready.name, "ready");
-        apply_scene_to_targets(&mut targets, ready);
+        apply_scene_to_targets(&mut targets, ready, &cfg.controllers);
         assert_eq!(targets.len(), 2);
 
         // Heating only mentions case.bar -> case.nozzle stays at ready's white setting!
         st.readings.insert("heater_bed".into(), SensorReading { temperature: 35.0, target: Some(60.0) });
         let heating = matching_auto_scene(&cfg, &st).unwrap();
         assert_eq!(heating.name, "heating");
-        apply_scene_to_targets(&mut targets, heating);
+        apply_scene_to_targets(&mut targets, heating, &cfg.controllers);
         assert_eq!(targets[&Target::parse("case.nozzle").unwrap()].brightness, 50);
 
         // Error outranks heating.
         st.klippy_shutdown = true;
         assert_eq!(matching_auto_scene(&cfg, &st).unwrap().name, "error");
+    }
+
+    #[test]
+    fn activating_merged_2d_region_evicts_intersecting_targets() {
+        let toml = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { q1 = [0, 0, 8, 8], q2 = [8, 0, 16, 8], q3 = [16, 0, 24, 8], left_half = [0, 0, 16, 8] }
+
+[lighting.scene.split]
+"panel.q1" = { type = "solid", color = "#ff0000" }
+"panel.q2" = { type = "solid", color = "#00ff00" }
+"panel.q3" = { type = "solid", color = "#0000ff" }
+
+[lighting.scene.merged]
+"panel.left_half" = { type = "solid", color = "#ffffff" }
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let mut targets = BTreeMap::new();
+        apply_scene_to_targets(&mut targets, &cfg.scenes["split"], &cfg.controllers);
+        assert_eq!(targets.len(), 3);
+
+        apply_scene_to_targets(&mut targets, &cfg.scenes["merged"], &cfg.controllers);
+        assert_eq!(targets.len(), 2);
+        assert!(targets.contains_key(&Target::parse("panel.left_half").unwrap()));
+        assert!(targets.contains_key(&Target::parse("panel.q3").unwrap()));
+        assert!(!targets.contains_key(&Target::parse("panel.q1").unwrap()));
+        assert!(!targets.contains_key(&Target::parse("panel.q2").unwrap()));
     }
 }

@@ -148,18 +148,52 @@ impl Color {
     }
 }
 
+/// 2D matrix dimensions (`[width, height]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatrixSize {
+    pub width: u16,
+    pub height: u16,
+}
+
 /// Which controller driver handles a configured controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendKind {
-    Wled { endpoint: ControllerEndpoint, preset: Option<ControllerPreset> },
+    Wled { endpoint: ControllerEndpoint, preset: Option<ControllerPreset>, matrix: Option<MatrixSize> },
     Klipper { device: String },
 }
 
-/// Half-open LED index range `[start, stop)` on a 1D strip.
+/// Half-open LED coordinate bounds: 1D `[start, stop)` or 2D `[x0, y0, x1, y1)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SegmentBounds {
-    pub start: u16,
-    pub stop: u16,
+pub enum SegmentBounds {
+    Linear { start: u16, stop: u16 },
+    Rect { x0: u16, y0: u16, x1: u16, y1: u16 },
+}
+
+impl SegmentBounds {
+    pub fn linear(start: u16, stop: u16) -> Self {
+        Self::Linear { start, stop }
+    }
+
+    pub fn rect(x0: u16, y0: u16, x1: u16, y1: u16) -> Self {
+        Self::Rect { x0, y0, x1, y1 }
+    }
+
+    pub fn intersects(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (Self::Linear { start: a0, stop: a1 }, Self::Linear { start: b0, stop: b1 }) => a0 < b1 && b0 < a1,
+            (Self::Rect { x0: ax0, y0: ay0, x1: ax1, y1: ay1 }, Self::Rect { x0: bx0, y0: by0, x1: bx1, y1: by1 }) => {
+                ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Fill direction for 2D `thermometer` and `progress` bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BarOrientation {
+    Horizontal,
+    Vertical,
 }
 
 /// How to reach a configured controller over IP, `.local` mDNS, or DNS hostname.
@@ -253,12 +287,14 @@ pub struct ThermometerConfig {
     pub max_temp: MaxTemp,
     pub colors: Vec<Color>,
     pub background: Color,
+    pub orientation: Option<BarOrientation>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProgressConfig {
     pub colors: Vec<Color>,
     pub background: Color,
+    pub orientation: Option<BarOrientation>,
 }
 
 /// Explicit WLED effect pass-through for advanced users who want any WLED effect by name.
@@ -491,20 +527,29 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
         Some(other) => return Err(format!("backend: expected a string, got {other}")),
     };
 
+    let matrix = match table.get("matrix") {
+        None => None,
+        Some(v) => Some(parse_matrix_size(v)?),
+    };
+
     let mut segments = BTreeMap::new();
     if let Some(segs_val) = table.get("segments") {
         let Some(segs_map) = segs_val.as_object() else {
-            return Err(format!("segments: expected a table of {{ name = [start, stop] }}, got {segs_val}"));
+            return Err(format!("segments: expected a table, got {segs_val}"));
         };
         for (seg_name, range_val) in segs_map {
             let key = seg_name.to_ascii_lowercase();
-            let bounds = parse_segment_bounds(&key, range_val)?;
+            let bounds = if let Some(m) = matrix {
+                parse_rect_bounds(&key, range_val, m)?
+            } else {
+                parse_segment_bounds(&key, range_val)?
+            };
             segments.insert(key, bounds);
         }
     }
 
     let backend = if backend_type == "klipper" {
-        for forbidden in ["host", "port", "preset_slot", "preset_scene", "preset_autoboot"] {
+        for forbidden in ["host", "port", "matrix", "preset_slot", "preset_scene", "preset_autoboot"] {
             if table.contains_key(forbidden) {
                 return Err(format!("{forbidden} is only valid for backend = \"wled\""));
             }
@@ -562,7 +607,7 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
             (None, None, Some(_)) => return Err("preset_autoboot requires preset_slot".into()),
             (None, None, None) => None,
         };
-        BackendKind::Wled { endpoint, preset }
+        BackendKind::Wled { endpoint, preset, matrix }
     };
 
     Ok(ControllerConfig { name: name.to_owned(), backend, segments })
@@ -598,6 +643,52 @@ fn parse_controller_endpoint(host_raw: &str, port_override: Option<u16>) -> Resu
     Ok(ControllerEndpoint::Hostname { host: trimmed.to_owned(), port: port_override.or(embedded_port).unwrap_or(80) })
 }
 
+fn parse_matrix_size(value: &Value) -> Result<MatrixSize, String> {
+    let Some(arr) = value.as_array() else {
+        return Err(format!("matrix: expected [width, height], got {value}"));
+    };
+    if arr.len() != 2 {
+        return Err(format!("matrix: expected [width, height] with 2 integers, got {value}"));
+    }
+    let width = arr[0]
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .ok_or_else(|| "matrix: width must be an integer 1..=65535".to_owned())?;
+    let height = arr[1]
+        .as_u64()
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&v| v > 0)
+        .ok_or_else(|| "matrix: height must be an integer 1..=65535".to_owned())?;
+    Ok(MatrixSize { width, height })
+}
+
+fn parse_rect_bounds(name: &str, value: &Value, matrix: MatrixSize) -> Result<SegmentBounds, String> {
+    let Some(arr) = value.as_array() else {
+        return Err(format!("segment {name:?}: expected [x0, y0, x1, y1], got {value}"));
+    };
+    if arr.len() != 4 {
+        return Err(format!("segment {name:?}: expected [x0, y0, x1, y1] with 4 integers, got {value}"));
+    }
+    let coord = |idx: usize, label: &str| -> Result<u16, String> {
+        arr[idx]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok())
+            .ok_or_else(|| format!("segment {name:?}: {label} must be an integer 0..=65535"))
+    };
+    let (x0, y0, x1, y1) = (coord(0, "x0")?, coord(1, "y0")?, coord(2, "x1")?, coord(3, "y1")?);
+    if x0 >= x1 || y0 >= y1 {
+        return Err(format!("segment {name:?}: expected x0 < x1 and y0 < y1, got [{x0}, {y0}, {x1}, {y1}]"));
+    }
+    if x1 > matrix.width || y1 > matrix.height {
+        return Err(format!(
+            "segment {name:?}: [{x0}, {y0}, {x1}, {y1}] exceeds matrix {}x{}",
+            matrix.width, matrix.height
+        ));
+    }
+    Ok(SegmentBounds::rect(x0, y0, x1, y1))
+}
+
 fn parse_segment_bounds(name: &str, value: &Value) -> Result<SegmentBounds, String> {
     let Some(arr) = value.as_array() else {
         return Err(format!("segment {name:?}: expected [start, stop], got {value}"));
@@ -616,7 +707,7 @@ fn parse_segment_bounds(name: &str, value: &Value) -> Result<SegmentBounds, Stri
     if start >= stop {
         return Err(format!("segment {name:?}: start ({start}) must be less than stop ({stop})"));
     }
-    Ok(SegmentBounds { start, stop })
+    Ok(SegmentBounds::linear(start, stop))
 }
 
 fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<AnimationDef, String> {
@@ -658,7 +749,8 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         "progress" => {
             let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::new_const(0x00, 0xcc, 0x66)])?;
             let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
-            AnimationKind::Progress(ProgressConfig { colors, background })
+            let orientation = parse_optional_orientation(table)?;
+            AnimationKind::Progress(ProgressConfig { colors, background, orientation })
         }
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
         other => {
@@ -737,13 +829,33 @@ fn parse_scene(
         ));
     }
 
-    // Expand whole-controller targets into defined segments so WLED never receives overlapping
-    // segments when another scene later updates a single segment.
+    // Reject overlapping segments within the same scene.
+    for i in 0..raw_bindings.len() {
+        let (t1, _) = &raw_bindings[i];
+        let Some(s1) = &t1.segment else { continue };
+        let b1 = controllers[&t1.controller].segments[s1];
+        for (t2, _) in &raw_bindings[i + 1..] {
+            if t1.controller == t2.controller
+                && let Some(s2) = &t2.segment
+                && b1.intersects(&controllers[&t2.controller].segments[s2])
+            {
+                return Err(format!(
+                    "targets overlapping segments {s1:?} and {s2:?} on controller {:?}",
+                    t1.controller
+                ));
+            }
+        }
+    }
+
+    // Expand whole-controller targets into defined segments when non-overlapping so WLED never
+    // receives overlapping segments when another scene later updates a single segment.
     let mut bindings = Vec::new();
     for (target, applied) in raw_bindings {
         if target.segment.is_none() {
             let ctrl = &controllers[&target.controller];
-            if !ctrl.segments.is_empty() {
+            let segs: Vec<(&String, &SegmentBounds)> = ctrl.segments.iter().collect();
+            let has_overlap = (0..segs.len()).any(|i| (i + 1..segs.len()).any(|j| segs[i].1.intersects(segs[j].1)));
+            if !ctrl.segments.is_empty() && !has_overlap {
                 for seg_name in ctrl.segments.keys() {
                     bindings.push(SceneBinding {
                         target: Target { controller: target.controller.clone(), segment: Some(seg_name.clone()) },
@@ -923,8 +1035,18 @@ fn parse_thermometer(table: &Map<String, Value>) -> Result<ThermometerConfig, St
 
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
     let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
+    let orientation = parse_optional_orientation(table)?;
 
-    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background })
+    Ok(ThermometerConfig { heater, min_temp, max_temp, colors, background, orientation })
+}
+
+fn parse_optional_orientation(table: &Map<String, Value>) -> Result<Option<BarOrientation>, String> {
+    match table.get("orientation") {
+        None => Ok(None),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("horizontal") => Ok(Some(BarOrientation::Horizontal)),
+        Some(Value::String(s)) if s.trim().eq_ignore_ascii_case("vertical") => Ok(Some(BarOrientation::Vertical)),
+        Some(other) => Err(format!("orientation: expected \"horizontal\" or \"vertical\", got {other}")),
+    }
 }
 
 fn parse_background(table: &Map<String, Value>, default: Color) -> Result<Color, String> {
@@ -1241,13 +1363,18 @@ host = "http://192.168.1.50"
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert_eq!(
             cfg.controllers["ip"].backend,
-            BackendKind::Wled { endpoint: ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()), preset: None }
+            BackendKind::Wled {
+                endpoint: ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()),
+                preset: None,
+                matrix: None,
+            }
         );
         assert_eq!(
             cfg.controllers["mdns"].backend,
             BackendKind::Wled {
                 endpoint: ControllerEndpoint::Hostname { host: "wled-case.local".into(), port: 8080 },
                 preset: None,
+                matrix: None,
             }
         );
         assert_eq!(
@@ -1255,6 +1382,7 @@ host = "http://192.168.1.50"
             BackendKind::Wled {
                 endpoint: ControllerEndpoint::Hostname { host: "wled-case.home.lan".into(), port: 80 },
                 preset: None,
+                matrix: None,
             }
         );
         assert_eq!(cfg.controllers["lcd"].backend, BackendKind::Klipper { device: "neopixel LCD".into() });
@@ -1306,6 +1434,7 @@ preset_scene = "boot_glow"
             BackendKind::Wled {
                 endpoint: ControllerEndpoint::Ip("192.168.1.50:80".parse().unwrap()),
                 preset: Some(ControllerPreset { slot: 1, scene: "boot_glow".into(), autoboot: true }),
+                matrix: None,
             }
         );
 

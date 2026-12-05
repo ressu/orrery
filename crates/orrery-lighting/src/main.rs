@@ -512,7 +512,7 @@ impl Lighting {
         };
 
         self.targets.send_modify(|targets| {
-            apply_scene_to_targets(targets, scene);
+            apply_scene_to_targets(targets, scene, &cfg.controllers);
         });
 
         {
@@ -613,7 +613,7 @@ impl Lighting {
     /// with backoff when unreachable.
     async fn run_controller(self: Arc<Self>, controller: ControllerConfig) {
         match controller.backend.clone() {
-            BackendKind::Wled { endpoint, preset } => {
+            BackendKind::Wled { endpoint, preset, .. } => {
                 self.run_wled_controller(controller, endpoint, preset).await;
             }
             BackendKind::Klipper { device } => {

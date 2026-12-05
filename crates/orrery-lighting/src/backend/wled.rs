@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::animation::{EffectFrame, EffectSpeed, RenderedFrame};
-use crate::config::{AppliedAnimation, Color, ControllerConfig, SegmentBounds, Target};
+use crate::config::{AppliedAnimation, BackendKind, BarOrientation, Color, ControllerConfig, SegmentBounds, Target};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -24,6 +24,12 @@ pub struct WledInfo {
     pub name: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct WledMatrixInfo {
+    pub w: u16,
+    pub h: u16,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct WledLedsInfo {
     pub count: u16,
@@ -31,6 +37,8 @@ pub struct WledLedsInfo {
     pub maxseg: Option<u16>,
     #[serde(default)]
     pub bootps: Option<u16>,
+    #[serde(default)]
+    pub matrix: Option<WledMatrixInfo>,
 }
 
 /// Cached WLED capability tables fetched from a controller on connect.
@@ -203,6 +211,23 @@ pub fn bind_segments(
     let mut bound = Vec::new();
     let mut warnings = Vec::new();
     let max_segments = info.leds.maxseg.map(usize::from);
+    let configured_matrix = match &controller.backend {
+        BackendKind::Wled { matrix, .. } => *matrix,
+        BackendKind::Klipper { .. } => None,
+    };
+    if let Some(m) = configured_matrix {
+        match info.leds.matrix {
+            None => warnings.push(format!(
+                "Lighting controller {}: matrix [{}x{}] is configured, but WLED 2D Matrix mode is not enabled in /json/info",
+                controller.name, m.width, m.height
+            )),
+            Some(wm) if wm.w < m.width || wm.h < m.height => warnings.push(format!(
+                "Lighting controller {}: configured matrix {}x{} exceeds WLED's {}x{} matrix",
+                controller.name, m.width, m.height, wm.w, wm.h
+            )),
+            Some(_) => {}
+        }
+    }
 
     for (target, applied) in bindings {
         if let Some(limit) = max_segments
@@ -220,31 +245,64 @@ pub fn bind_segments(
                 None => continue,
             },
             None => {
-                if info.leds.count == 0 {
+                if let Some(m) = configured_matrix {
+                    let w = info.leds.matrix.map_or(m.width, |wm| wm.w.min(m.width));
+                    let h = info.leds.matrix.map_or(m.height, |wm| wm.h.min(m.height));
+                    SegmentBounds::rect(0, 0, w, h)
+                } else {
+                    if info.leds.count == 0 {
+                        warnings.push(format!(
+                            "Lighting controller {}: reports 0 LEDs, skipping animation {:?}",
+                            controller.name, applied.label
+                        ));
+                        continue;
+                    }
+                    SegmentBounds::linear(0, info.leds.count)
+                }
+            }
+        };
+        let bounds = match raw_bounds {
+            SegmentBounds::Linear { start, stop } => {
+                if start >= info.leds.count {
                     warnings.push(format!(
-                        "Lighting controller {}: reports 0 LEDs, skipping animation {:?}",
-                        controller.name, applied.label
+                        "Lighting controller {}: animation {:?} starts at LED {}, beyond controller's {} LEDs",
+                        controller.name, applied.label, start, info.leds.count
                     ));
                     continue;
                 }
-                SegmentBounds { start: 0, stop: info.leds.count }
+                if stop > info.leds.count {
+                    warnings.push(format!(
+                        "Lighting controller {}: animation {:?} stops at LED {}, limiting to controller's {} LEDs",
+                        controller.name, applied.label, stop, info.leds.count
+                    ));
+                    SegmentBounds::linear(start, info.leds.count)
+                } else {
+                    raw_bounds
+                }
             }
-        };
-        if raw_bounds.start >= info.leds.count {
-            warnings.push(format!(
-                "Lighting controller {}: animation {:?} starts at LED {}, beyond controller's {} LEDs",
-                controller.name, applied.label, raw_bounds.start, info.leds.count
-            ));
-            continue;
-        }
-        let bounds = if raw_bounds.stop > info.leds.count {
-            warnings.push(format!(
-                "Lighting controller {}: animation {:?} stops at LED {}, clamping to controller's {} LEDs",
-                controller.name, applied.label, raw_bounds.stop, info.leds.count
-            ));
-            SegmentBounds { start: raw_bounds.start, stop: info.leds.count }
-        } else {
-            raw_bounds
+            SegmentBounds::Rect { x0, y0, x1, y1 } => {
+                let (max_w, max_h) = match (configured_matrix, info.leds.matrix) {
+                    (_, Some(wm)) => (wm.w, wm.h),
+                    (Some(m), None) => (m.width, m.height),
+                    (None, None) => (x1, y1),
+                };
+                if x0 >= max_w || y0 >= max_h {
+                    warnings.push(format!(
+                        "Lighting controller {}: 2D segment {:?} starts at ({x0}, {y0}), outside {}x{} matrix",
+                        controller.name, applied.label, max_w, max_h
+                    ));
+                    continue;
+                }
+                let cx1 = x1.min(max_w);
+                let cy1 = y1.min(max_h);
+                if cx1 != x1 || cy1 != y1 {
+                    warnings.push(format!(
+                        "Lighting controller {}: 2D segment {:?} [{x0}, {y0}, {x1}, {y1}] exceeds {}x{} matrix; limiting to [{x0}, {y0}, {cx1}, {cy1}]",
+                        controller.name, applied.label, max_w, max_h
+                    ));
+                }
+                SegmentBounds::rect(x0, y0, cx1, cy1)
+            }
         };
 
         bound.push(BoundSegment {
@@ -261,8 +319,66 @@ pub fn bind_segments(
 
 /// Builds WLED `seg[].i` range triples (`[start, stop, [r, g, b], ...]`) for a 1D bar of `len`
 /// LEDs filled to `fill_milli` (`0..=1000`), with a smooth leading-edge fade-in on the partial LED.
-fn bar_ranges(seg: &BoundSegment, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
-    let len = seg.bounds.stop.saturating_sub(seg.bounds.start);
+fn bar_ranges(
+    seg: &BoundSegment,
+    fill_milli: u16,
+    color: Color,
+    background: Color,
+    orientation: Option<BarOrientation>,
+) -> Vec<Value> {
+    match seg.bounds {
+        SegmentBounds::Linear { start, stop } => {
+            bar_ranges_1d(stop.saturating_sub(start), seg.reverse, fill_milli, color, background)
+        }
+        SegmentBounds::Rect { x0, y0, x1, y1 } => {
+            let w = x1.saturating_sub(x0);
+            let h = y1.saturating_sub(y0);
+            if w == 0 || h == 0 {
+                return Vec::new();
+            }
+            let horizontal = match orientation {
+                Some(BarOrientation::Horizontal) => true,
+                Some(BarOrientation::Vertical) => false,
+                None => w >= h,
+            };
+            if horizontal {
+                let row_runs = bar_ranges_1d_runs(w, seg.reverse, fill_milli, color, background);
+                let mut out = Vec::with_capacity(row_runs.len() * usize::from(h) * 3);
+                for row in 0..h {
+                    let offset = row * w;
+                    for (c0, c1, col) in &row_runs {
+                        out.extend([json!(offset + c0), json!(offset + c1), json!(col.as_array())]);
+                    }
+                }
+                out
+            } else {
+                // Vertical 2D bars fill from bottom to top by default (`!seg.reverse`).
+                let col_runs = bar_ranges_1d_runs(h, !seg.reverse, fill_milli, color, background);
+                let mut out = Vec::with_capacity(col_runs.len() * 3);
+                for (r0, r1, col) in col_runs {
+                    out.extend([json!(r0 * w), json!(r1 * w), json!(col.as_array())]);
+                }
+                out
+            }
+        }
+    }
+}
+
+fn bar_ranges_1d(len: u16, reverse: bool, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
+    let mut out = Vec::with_capacity(9);
+    for (s, e, col) in bar_ranges_1d_runs(len, reverse, fill_milli, color, background) {
+        out.extend([json!(s), json!(e), json!(col.as_array())]);
+    }
+    out
+}
+
+fn bar_ranges_1d_runs(
+    len: u16,
+    reverse: bool,
+    fill_milli: u16,
+    color: Color,
+    background: Color,
+) -> Vec<(u16, u16, Color)> {
     if len == 0 {
         return Vec::new();
     }
@@ -277,33 +393,30 @@ fn bar_ranges(seg: &BoundSegment, fill_milli: u16, color: Color, background: Col
         None
     };
 
-    let fg = json!(color.as_array());
-    let bg = json!(background.as_array());
-    let mut out = Vec::with_capacity(9);
-
-    if !seg.reverse {
+    let mut out = Vec::with_capacity(3);
+    if !reverse {
         if full > 0 {
-            out.extend([json!(0), json!(full), fg]);
+            out.push((0, full, color));
         }
         let mut cursor = full;
         if let Some(edge_color) = edge {
-            out.extend([json!(cursor), json!(cursor + 1), json!(edge_color.as_array())]);
+            out.push((cursor, cursor + 1, edge_color));
             cursor += 1;
         }
         if cursor < len {
-            out.extend([json!(cursor), json!(len), bg]);
+            out.push((cursor, len, background));
         }
     } else {
         let fg_start = len - full;
         let bg_end = if edge.is_some() { fg_start - 1 } else { fg_start };
         if bg_end > 0 {
-            out.extend([json!(0), json!(bg_end), bg]);
+            out.push((0, bg_end, background));
         }
         if let Some(edge_color) = edge {
-            out.extend([json!(bg_end), json!(fg_start), json!(edge_color.as_array())]);
+            out.push((bg_end, fg_start, edge_color));
         }
         if full > 0 {
-            out.extend([json!(fg_start), json!(len), fg]);
+            out.push((fg_start, len, color));
         }
     }
     out
@@ -377,8 +490,18 @@ pub fn build_deploy_state(
             let mut obj = Map::new();
             obj.insert("id".into(), json!(s.seg_id));
             obj.insert("n".into(), json!(s.animation_name));
-            obj.insert("start".into(), json!(s.bounds.start));
-            obj.insert("stop".into(), json!(s.bounds.stop));
+            match s.bounds {
+                SegmentBounds::Linear { start, stop } => {
+                    obj.insert("start".into(), json!(start));
+                    obj.insert("stop".into(), json!(stop));
+                }
+                SegmentBounds::Rect { x0, y0, x1, y1 } => {
+                    obj.insert("start".into(), json!(x0));
+                    obj.insert("stop".into(), json!(x1));
+                    obj.insert("startY".into(), json!(y0));
+                    obj.insert("stopY".into(), json!(y1));
+                }
+            }
             obj.insert("grp".into(), json!(1));
             obj.insert("spc".into(), json!(0));
             obj.insert("of".into(), json!(0));
@@ -386,11 +509,11 @@ pub fn build_deploy_state(
             obj.insert("on".into(), json!(true));
             obj.insert("bri".into(), json!(s.brightness));
             match f {
-                RenderedFrame::Bar { fill_milli, color, background } => {
+                RenderedFrame::Bar { fill_milli, color, background, orientation } => {
                     // Do not send `"frz": false` or `"fx"` alongside `"i"`, otherwise WLED can
                     // unfreeze the segment and overwrite the `"i"` pixel buffer with `col[0]`.
                     obj.insert("rev".into(), json!(false));
-                    obj.insert("i".into(), Value::Array(bar_ranges(s, *fill_milli, *color, *background)));
+                    obj.insert("i".into(), Value::Array(bar_ranges(s, *fill_milli, *color, *background, *orientation)));
                 }
                 RenderedFrame::Effect(eff) => {
                     obj.insert("frz".into(), json!(false));
@@ -437,8 +560,8 @@ pub fn build_delta_state(
         let mut obj = Map::new();
         obj.insert("id".into(), json!(seg.seg_id));
         match cur {
-            RenderedFrame::Bar { fill_milli, color, background } => {
-                obj.insert("i".into(), Value::Array(bar_ranges(seg, *fill_milli, *color, *background)));
+            RenderedFrame::Bar { fill_milli, color, background, orientation } => {
+                obj.insert("i".into(), Value::Array(bar_ranges(seg, *fill_milli, *color, *background, *orientation)));
             }
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
@@ -466,7 +589,7 @@ mod tests {
     fn test_caps(count: u16) -> WledCapabilities {
         WledCapabilities {
             info: WledInfo {
-                leds: WledLedsInfo { count, maxseg: Some(16), bootps: None },
+                leds: WledLedsInfo { count, maxseg: Some(16), bootps: None, matrix: None },
                 ver: Some("0.15.1".into()),
                 name: None,
             },
@@ -487,13 +610,13 @@ mod tests {
         let seg = BoundSegment {
             seg_id: 0,
             animation_name: "bar".into(),
-            bounds: SegmentBounds { start: 0, stop: 7 },
+            bounds: SegmentBounds::linear(0, 7),
             brightness: 255,
             reverse: false,
             transition_ds: 5,
         };
         // 50% on 7 LEDs = 3.5 LEDs -> 3 full + 1 at 50% + 3 background.
-        let ranges = bar_ranges(&seg, 500, Color::new(200, 0, 0), Color::new(0, 0, 20));
+        let ranges = bar_ranges(&seg, 500, Color::new(200, 0, 0), Color::new(0, 0, 20), None);
         assert_eq!(Value::Array(ranges), json!([0, 3, [200, 0, 0], 3, 4, [100, 0, 10], 4, 7, [0, 0, 20]]));
     }
 
@@ -516,12 +639,22 @@ segments = { bed = [0, 10], hotend = [10, 25] }
         let caps = test_caps(20);
         let (bound, bind_warnings) = bind_segments(ctrl, &bindings, &caps.info);
         assert_eq!(bound.len(), 2);
-        assert_eq!(bound[1].bounds, SegmentBounds { start: 10, stop: 20 });
+        assert_eq!(bound[1].bounds, SegmentBounds::linear(10, 20));
         assert_eq!(bind_warnings.len(), 1);
-        assert!(bind_warnings[0].contains("clamping to controller's 20 LEDs"));
+        assert!(bind_warnings[0].contains("limiting to controller's 20 LEDs"));
 
-        let f0 = RenderedFrame::Bar { fill_milli: 0, color: Color::DEFAULT_COOL, background: Color::BLACK };
-        let f1 = RenderedFrame::Bar { fill_milli: 500, color: Color::new(128, 68, 128), background: Color::BLACK };
+        let f0 = RenderedFrame::Bar {
+            fill_milli: 0,
+            color: Color::DEFAULT_COOL,
+            background: Color::BLACK,
+            orientation: None,
+        };
+        let f1 = RenderedFrame::Bar {
+            fill_milli: 500,
+            color: Color::new(128, 68, 128),
+            background: Color::BLACK,
+            orientation: None,
+        };
 
         let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, &[f0.clone(), f0.clone()], 0);
         assert!(deploy_warnings.is_empty());
@@ -575,5 +708,56 @@ segments = { bar = [0, 10] }
         let mut slow_warnings = Vec::new();
         assert_eq!(period_to_wled_byte(15.0, "slow_blink", &mut slow_warnings), 0);
         assert!(slow_warnings[0].contains("15s exceeds WLED's 10s maximum"));
+    }
+
+    #[test]
+    fn binds_and_renders_2d_matrix_segments() {
+        let toml = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { left = [0, 0, 8, 8], bottom_bar = [8, 7, 32, 8] }
+
+[lighting.scene.print]
+"panel.left" = { type = "progress", orientation = "vertical", color = "#00ff00", background = "#000000" }
+"panel.bottom_bar" = { type = "progress", color = "#0000ff", background = "#000000" }
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ctrl = &cfg.controllers["panel"];
+        let bindings: Vec<(&Target, &AppliedAnimation)> =
+            cfg.scenes["print"].bindings.iter().map(|b| (&b.target, &b.applied)).collect();
+        let mut caps = test_caps(256);
+        caps.info.leds.matrix = Some(WledMatrixInfo { w: 32, h: 8 });
+
+        let (bound, bind_warnings) = bind_segments(ctrl, &bindings, &caps.info);
+        assert!(bind_warnings.is_empty(), "{bind_warnings:?}");
+        assert_eq!(bound[0].bounds, SegmentBounds::rect(0, 0, 8, 8));
+        assert_eq!(bound[1].bounds, SegmentBounds::rect(8, 7, 32, 8));
+
+        let f_horiz = RenderedFrame::Bar {
+            fill_milli: 500,
+            color: Color::new(0, 0, 255),
+            background: Color::BLACK,
+            orientation: None,
+        };
+        let f_vert = RenderedFrame::Bar {
+            fill_milli: 500,
+            color: Color::new(0, 255, 0),
+            background: Color::BLACK,
+            orientation: Some(BarOrientation::Vertical),
+        };
+        let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, &[f_vert, f_horiz], 0);
+        assert!(deploy_warnings.is_empty(), "{deploy_warnings:?}");
+        // left (8x8 vertical 50%, bottom 4 rows filled)
+        assert_eq!(deploy["seg"][0]["startY"], 0);
+        assert_eq!(deploy["seg"][0]["stopY"], 8);
+        assert_eq!(deploy["seg"][0]["i"], json!([0, 32, [0, 0, 0], 32, 64, [0, 255, 0]]));
+        // bottom_bar (24x1 horizontal 50%)
+        assert_eq!(deploy["seg"][1]["start"], 8);
+        assert_eq!(deploy["seg"][1]["stop"], 32);
+        assert_eq!(deploy["seg"][1]["startY"], 7);
+        assert_eq!(deploy["seg"][1]["stopY"], 8);
+        assert_eq!(deploy["seg"][1]["i"], json!([0, 12, [0, 0, 255], 12, 24, [0, 0, 0]]));
     }
 }

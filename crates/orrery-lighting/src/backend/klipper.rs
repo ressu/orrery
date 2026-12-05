@@ -54,25 +54,36 @@ pub fn bind_klipper_segments(
     let mut out = Vec::with_capacity(bindings.len());
 
     for (target, applied) in bindings {
-        let bounds = match &target.segment {
+        let (start, stop) = match &target.segment {
             Some(seg_name) => match controller.segments.get(seg_name) {
-                Some(&b) => b,
+                Some(&SegmentBounds::Linear { start, stop }) => (start, stop),
+                Some(&SegmentBounds::Rect { .. }) => {
+                    warnings.push(format!(
+                        "Lighting controller {}: Klipper backend does not support 2D rect segment {seg_name:?}",
+                        controller.name
+                    ));
+                    continue;
+                }
                 None => {
                     warnings
                         .push(format!("Lighting controller {}: segment {seg_name:?} is not defined", controller.name));
                     continue;
                 }
             },
-            None => SegmentBounds { start: 0, stop: led_count },
+            None => (0, led_count),
         };
-        if bounds.stop > led_count {
+        if stop > led_count {
             warnings.push(format!(
                 "Lighting controller {}: target {:?} ends at {} but {led_count} LEDs are present",
-                controller.name, target.segment, bounds.stop
+                controller.name, target.segment, stop
             ));
             continue;
         }
-        out.push(KlipperBoundSegment { bounds, brightness: applied.brightness, reverse: applied.reverse });
+        out.push(KlipperBoundSegment {
+            bounds: SegmentBounds::linear(start, stop),
+            brightness: applied.brightness,
+            reverse: applied.reverse,
+        });
     }
 
     (out, warnings)
@@ -89,17 +100,18 @@ pub fn render_klipper_updates(
     let mut warnings = Vec::new();
 
     for (seg, anim) in bound.iter().zip(applied.iter()) {
+        let SegmentBounds::Linear { start, stop } = seg.bounds else { continue };
         match &anim.kind {
             AnimationKind::Solid(c) => {
-                updates.push(range_update(seg.bounds.start, seg.bounds.stop, c.color, seg.brightness));
+                updates.push(range_update(start, stop, c.color, seg.brightness));
             }
             AnimationKind::Blink(c) => {
                 let color = if blink_phase_on { c.color } else { c.background };
-                updates.push(range_update(seg.bounds.start, seg.bounds.stop, color, seg.brightness));
+                updates.push(range_update(start, stop, color, seg.brightness));
             }
             AnimationKind::Thermometer(_) | AnimationKind::Progress(_) => {
-                if let RenderedFrame::Bar { fill_milli, color, background } = evaluate_applied(anim, status) {
-                    push_bar_updates(&mut updates, seg, fill_milli, color, background);
+                if let RenderedFrame::Bar { fill_milli, color, background, .. } = evaluate_applied(anim, status) {
+                    push_bar_updates(&mut updates, (start, stop), seg, fill_milli, color, background);
                 }
             }
             other => {
@@ -124,12 +136,15 @@ pub fn render_klipper_updates(
 
 fn push_bar_updates(
     updates: &mut Vec<Value>,
+    (start, stop): (u16, u16),
     seg: &KlipperBoundSegment,
     fill_milli: u16,
     color: Color,
     background: Color,
 ) {
-    let len = seg.bounds.stop.saturating_sub(seg.bounds.start);
+    let reverse = seg.reverse;
+    let brightness = seg.brightness;
+    let len = stop.saturating_sub(start);
     if len == 0 {
         return;
     }
@@ -138,32 +153,32 @@ fn push_bar_updates(
     let rem = scaled - f64::from(full);
     let partial = (full < len && rem > 0.01).then(|| Color::interpolate(&[background, color], rem));
 
-    if !seg.reverse {
-        let s = seg.bounds.start;
+    if !reverse {
+        let s = start;
         if full > 0 {
-            updates.push(range_update(s, s + full, color, seg.brightness));
+            updates.push(range_update(s, s + full, color, brightness));
         }
         let mut bg_start = s + full;
         if let Some(mixed) = partial {
-            updates.push(range_update(bg_start, bg_start + 1, mixed, seg.brightness));
+            updates.push(range_update(bg_start, bg_start + 1, mixed, brightness));
             bg_start += 1;
         }
-        if bg_start < seg.bounds.stop {
-            updates.push(range_update(bg_start, seg.bounds.stop, background, seg.brightness));
+        if bg_start < stop {
+            updates.push(range_update(bg_start, stop, background, brightness));
         }
     } else {
-        let e = seg.bounds.stop;
+        let e = stop;
         let full_start = e - full;
         let mut bg_stop = full_start;
         if let Some(mixed) = partial {
-            updates.push(range_update(full_start - 1, full_start, mixed, seg.brightness));
+            updates.push(range_update(full_start - 1, full_start, mixed, brightness));
             bg_stop = full_start - 1;
         }
-        if seg.bounds.start < bg_stop {
-            updates.push(range_update(seg.bounds.start, bg_stop, background, seg.brightness));
+        if start < bg_stop {
+            updates.push(range_update(start, bg_stop, background, brightness));
         }
         if full > 0 {
-            updates.push(range_update(full_start, e, color, seg.brightness));
+            updates.push(range_update(full_start, e, color, brightness));
         }
     }
 }
