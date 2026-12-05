@@ -259,9 +259,9 @@ Override precedence: **per-target override → scene setting → animation defau
 
 ### Scene transitions on WLED
 
-`transition` maps directly to WLED's `"tt"` parameter in RAM. Changes to brightness, colors, and
-built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`, `rainbow`, `wled`, scrolling
-`text`) crossfade smoothly on unchanged segment bounds.
+`transition` sets the WLED crossfade duration. Changes to brightness, colors, and built-in effects
+(`solid`, `breathe`, `blink`, `chase`, `scanner`, `rainbow`, `wled`, scrolling `text`) crossfade
+smoothly on unchanged segment bounds.
 
 When WLED doesn't support smooth direct transitions—such as changing segment layouts or updating
 pixel-rendered animations (`thermometer`, `progress`, `icon`, static `text`, `bar_graph`)—`through_blank`
