@@ -23,7 +23,9 @@ pub const DEFAULT_TRANSITION_SECS: f64 = 0.5;
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
 /// Default unfilled background intensity percentage (0–100%) for bar animations.
 pub const DEFAULT_BACKGROUND_BRIGHTNESS: u8 = 15;
-/// Default speed percentage (0–100%) for animated effects.
+/// Default animation cycle period in seconds (`breathe`, `blink`, `chase`, `scanner`, `rainbow`).
+pub const DEFAULT_PERIOD_SECS: f64 = 2.0;
+/// Default speed percentage (0–100%) for raw `type = "wled"` effects.
 pub const DEFAULT_SPEED: u8 = 50;
 
 /// Automatic printer-state trigger for a `[lighting.scene.*]`.
@@ -150,7 +152,7 @@ impl Color {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendKind {
     Wled { endpoint: ControllerEndpoint, preset: Option<ControllerPreset> },
-    Klipper { led: String },
+    Klipper { device: String },
 }
 
 /// Half-open LED index range `[start, stop)` on a 1D strip.
@@ -210,14 +212,14 @@ pub struct SolidConfig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BreatheConfig {
     pub colors: Vec<Color>,
-    pub speed: u8,
+    pub period_secs: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlinkConfig {
     pub color: Color,
     pub background: Color,
-    pub speed: u8,
+    pub period_secs: f64,
     pub duty_cycle: u8,
 }
 
@@ -225,7 +227,7 @@ pub struct BlinkConfig {
 pub struct ChaseConfig {
     pub color: Color,
     pub background: Color,
-    pub speed: u8,
+    pub period_secs: f64,
     pub width: u8,
 }
 
@@ -233,14 +235,14 @@ pub struct ChaseConfig {
 pub struct ScannerConfig {
     pub color: Color,
     pub background: Color,
-    pub speed: u8,
+    pub period_secs: f64,
     pub trail: u8,
     pub dual: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RainbowConfig {
-    pub speed: u8,
+    pub period_secs: f64,
     pub size: u8,
 }
 
@@ -507,17 +509,17 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
                 return Err(format!("{forbidden} is only valid for backend = \"wled\""));
             }
         }
-        let led = table
-            .get("led")
+        let device = table
+            .get("device")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "led is required for backend = \"klipper\" (for example \"neopixel LCD\")".to_owned())?
+            .ok_or_else(|| "device is required for backend = \"klipper\" (for example \"neopixel LCD\")".to_owned())?
             .to_owned();
-        BackendKind::Klipper { led }
+        BackendKind::Klipper { device }
     } else {
-        if table.contains_key("led") {
-            return Err("led is only valid for backend = \"klipper\"".into());
+        if table.contains_key("device") {
+            return Err("device is only valid for backend = \"klipper\"".into());
         }
         let host_raw = table
             .get("host")
@@ -627,29 +629,29 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         "solid" => AnimationKind::Solid(SolidConfig { color: parse_single_color(table, Color::WHITE)? }),
         "breathe" => AnimationKind::Breathe(BreatheConfig {
             colors: parse_colors(table, vec![Color::WHITE])?,
-            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            period_secs: parse_period(table)?,
         }),
         "blink" => AnimationKind::Blink(BlinkConfig {
             color: parse_single_color(table, Color::DEFAULT_HOT)?,
             background: parse_background(table, Color::BLACK)?,
-            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            period_secs: parse_period(table)?,
             duty_cycle: parse_percent(table, "duty_cycle", 50)?,
         }),
         "chase" => AnimationKind::Chase(ChaseConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
             background: parse_background(table, Color::BLACK)?,
-            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            period_secs: parse_period(table)?,
             width: parse_percent(table, "width", 30)?,
         }),
         "scanner" => AnimationKind::Scanner(ScannerConfig {
             color: parse_single_color(table, Color::DEFAULT_COOL)?,
             background: parse_background(table, Color::BLACK)?,
-            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            period_secs: parse_period(table)?,
             trail: parse_percent(table, "trail", 50)?,
             dual: parse_bool(table, "dual", false)?,
         }),
         "rainbow" => AnimationKind::Rainbow(RainbowConfig {
-            speed: parse_percent(table, "speed", DEFAULT_SPEED)?,
+            period_secs: parse_period(table)?,
             size: parse_percent(table, "size", 50)?,
         }),
         "thermometer" => AnimationKind::Thermometer(parse_thermometer(table)?),
@@ -1025,6 +1027,14 @@ fn parse_bool(table: &Map<String, Value>, key: &str, default: bool) -> Result<bo
     Ok(parse_optional_bool(table, key)?.unwrap_or(default))
 }
 
+fn parse_period(table: &Map<String, Value>) -> Result<f64, String> {
+    match parse_optional_nonneg_f64(table, "period")? {
+        None => Ok(DEFAULT_PERIOD_SECS),
+        Some(p) if p > 0.0 => Ok(p),
+        Some(_) => Err("period must be greater than 0 seconds".into()),
+    }
+}
+
 fn parse_optional_nonneg_f64(table: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
     match table.get(key) {
         None => Ok(None),
@@ -1074,7 +1084,7 @@ segments = { Left = [0, 10], Right = [10, 20] }
 [lighting.animation.soft_breathe]
 type = "breathe"
 color = "#0066ff"
-speed = 35
+period = 3.0
 
 [lighting.animation.bed_temp]
 type = "thermometer"
@@ -1228,7 +1238,7 @@ host = "wled-case.home.lan"
 
 [lighting.controller.lcd]
 backend = "klipper"
-led = "neopixel LCD"
+device = "neopixel LCD"
 segments = { screen = [0, 2], dial = [2, 3] }
 
 [lighting.controller.bad]
@@ -1253,7 +1263,7 @@ host = "http://192.168.1.50"
                 preset: None,
             }
         );
-        assert_eq!(cfg.controllers["lcd"].backend, BackendKind::Klipper { led: "neopixel LCD".into() });
+        assert_eq!(cfg.controllers["lcd"].backend, BackendKind::Klipper { device: "neopixel LCD".into() });
         assert_eq!(cfg.controllers["lcd"].segments.len(), 2);
         assert!(!cfg.controllers.contains_key("bad"));
         assert_eq!(warnings.len(), 1);

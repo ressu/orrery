@@ -3,14 +3,23 @@
 use crate::config::{AnimationKind, AppliedAnimation, Color, MaxTemp, ThermometerConfig};
 use crate::state::{PrinterStatus, SensorReading};
 
+/// Speed specification for a rendered effect.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EffectSpeed {
+    /// Cycle period in seconds (for `breathe`, `blink`, `chase`, `scanner`, `rainbow`).
+    PeriodSecs(f64),
+    /// Raw WLED speed percentage `0..=100%` (for `type = "wled"` pass-through).
+    Percent(u8),
+}
+
 /// Parameters for a WLED built-in effect running on the controller MCU.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EffectFrame {
     pub effect_name: String,
     pub palette_name: Option<String>,
     pub colors: Vec<Color>,
-    /// Speed in `0..=100%`.
-    pub speed: Option<u8>,
+    /// Cycle period or raw WLED speed percentage.
+    pub speed: Option<EffectSpeed>,
     /// Intensity / secondary parameter in `0..=100%`.
     pub intensity: Option<u8>,
     /// Optional boolean option (`o1` in WLED, e.g. `dual` on Scanner).
@@ -18,7 +27,7 @@ pub struct EffectFrame {
 }
 
 /// Output of evaluating an animation against the current printer status.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RenderedFrame {
     /// A 1D progress/thermometer bar rendered directly via `seg[].i` range triples.
     Bar {
@@ -57,7 +66,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: "Breathe".into(),
             palette_name: None,
             colors: c.colors.clone(),
-            speed: Some(c.speed),
+            speed: Some(EffectSpeed::PeriodSecs(c.period_secs)),
             intensity: None,
             option_1: None,
         }),
@@ -65,7 +74,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: "Blink".into(),
             palette_name: None,
             colors: vec![c.color, c.background],
-            speed: Some(c.speed),
+            speed: Some(EffectSpeed::PeriodSecs(c.period_secs)),
             intensity: Some(c.duty_cycle),
             option_1: None,
         }),
@@ -73,7 +82,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: "Chase".into(),
             palette_name: None,
             colors: vec![c.color, c.background],
-            speed: Some(c.speed),
+            speed: Some(EffectSpeed::PeriodSecs(c.period_secs)),
             intensity: Some(c.width),
             option_1: None,
         }),
@@ -81,7 +90,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: "Scanner".into(),
             palette_name: None,
             colors: vec![c.color, c.background],
-            speed: Some(c.speed),
+            speed: Some(EffectSpeed::PeriodSecs(c.period_secs)),
             intensity: Some(c.trail),
             option_1: Some(c.dual),
         }),
@@ -89,7 +98,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: "Rainbow".into(),
             palette_name: None,
             colors: Vec::new(),
-            speed: Some(c.speed),
+            speed: Some(EffectSpeed::PeriodSecs(c.period_secs)),
             intensity: Some(c.size),
             option_1: None,
         }),
@@ -102,7 +111,7 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
             effect_name: w.effect.clone(),
             palette_name: w.palette.clone(),
             colors: w.colors.clone(),
-            speed: Some(w.speed),
+            speed: Some(EffectSpeed::Percent(w.speed)),
             intensity: Some(w.intensity),
             option_1: None,
         }),

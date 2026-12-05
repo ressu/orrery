@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use crate::animation::{EffectFrame, RenderedFrame};
+use crate::animation::{EffectFrame, EffectSpeed, RenderedFrame};
 use crate::config::{AppliedAnimation, Color, ControllerConfig, SegmentBounds, Target};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
@@ -161,6 +161,24 @@ pub fn find_by_name(list: &[String], name: &str) -> Option<u16> {
 pub fn percent_to_wled_byte(percent: u8) -> u8 {
     let clamped = u16::from(percent.min(100));
     ((clamped * 255 + 50) / 100) as u8
+}
+
+/// Maximum animation cycle period WLED's `sx` byte can approximate.
+pub const MAX_WLED_PERIOD_SECS: f64 = 10.0;
+const MIN_WLED_PERIOD_SECS: f64 = 0.2;
+
+/// Maps a cycle `period_secs` to WLED's `0..=255` `sx` byte, warning and clamping if `period_secs`
+/// exceeds [`MAX_WLED_PERIOD_SECS`].
+pub fn period_to_wled_byte(period_secs: f64, anim_name: &str, warnings: &mut Vec<String>) -> u8 {
+    if period_secs > MAX_WLED_PERIOD_SECS {
+        warnings.push(format!(
+            "Lighting animation {anim_name:?}: period {period_secs:.1}s exceeds WLED's {MAX_WLED_PERIOD_SECS:.1}s maximum; clamping to {MAX_WLED_PERIOD_CS:.1}s",
+            MAX_WLED_PERIOD_CS = MAX_WLED_PERIOD_SECS
+        ));
+    }
+    let clamped = period_secs.clamp(MIN_WLED_PERIOD_SECS, MAX_WLED_PERIOD_SECS);
+    let t = (MAX_WLED_PERIOD_SECS - clamped) / (MAX_WLED_PERIOD_SECS - MIN_WLED_PERIOD_SECS);
+    (t * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
 /// Converts transition duration in seconds to WLED deciseconds (`tt`).
@@ -323,7 +341,12 @@ fn build_effect_fields(
     seg_obj.insert("rev".into(), json!(seg.reverse));
     seg_obj.insert("fx".into(), json!(fx));
     seg_obj.insert("pal".into(), json!(pal));
-    seg_obj.insert("sx".into(), json!(percent_to_wled_byte(eff.speed.unwrap_or(50))));
+    let sx = match &eff.speed {
+        Some(EffectSpeed::PeriodSecs(p)) => period_to_wled_byte(*p, &seg.animation_name, warnings),
+        Some(EffectSpeed::Percent(pct)) => percent_to_wled_byte(*pct),
+        None => percent_to_wled_byte(50),
+    };
+    seg_obj.insert("sx".into(), json!(sx));
     seg_obj.insert("ix".into(), json!(percent_to_wled_byte(eff.intensity.unwrap_or(50))));
     seg_obj.insert("o1".into(), json!(eff.option_1.unwrap_or(false)));
     if !eff.colors.is_empty() {
@@ -523,7 +546,7 @@ host = "192.168.1.50"
 segments = { bar = [0, 10] }
 
 [lighting.scene.scan]
-"case.bar" = { type = "scanner", color = "#ff00aa", dual = true, speed = 80, trail = 40 }
+"case.bar" = { type = "scanner", color = "#ff00aa", dual = true, period = 2.0, trail = 40 }
 "##;
         let (cfg, _) = parse_toml_file(toml).unwrap();
         let ctrl = &cfg.controllers["case"];
@@ -535,7 +558,7 @@ segments = { bar = [0, 10] }
             effect_name: "Scanner".into(),
             palette_name: None,
             colors: vec![Color::new(255, 0, 170), Color::BLACK],
-            speed: Some(80),
+            speed: Some(EffectSpeed::PeriodSecs(2.0)),
             intensity: Some(40),
             option_1: Some(true),
         });
@@ -544,8 +567,12 @@ segments = { bar = [0, 10] }
         assert_eq!(deploy["seg"].as_array().unwrap().len(), 2);
         assert_eq!(deploy["seg"][0]["fx"], 4);
         assert_eq!(deploy["seg"][0]["o1"], true);
-        assert_eq!(deploy["seg"][0]["sx"], 204);
+        assert_eq!(deploy["seg"][0]["sx"], 208);
         assert_eq!(deploy["seg"][0]["ix"], 102);
         assert_eq!(deploy["seg"][1], json!({"id": 1, "on": false, "stop": 0}));
+
+        let mut slow_warnings = Vec::new();
+        assert_eq!(period_to_wled_byte(15.0, "slow_blink", &mut slow_warnings), 0);
+        assert!(slow_warnings[0].contains("exceeds WLED's 10.0s maximum"));
     }
 }

@@ -616,8 +616,8 @@ impl Lighting {
             BackendKind::Wled { endpoint, preset } => {
                 self.run_wled_controller(controller, endpoint, preset).await;
             }
-            BackendKind::Klipper { led } => {
-                self.run_klipper_controller(controller, led).await;
+            BackendKind::Klipper { device } => {
+                self.run_klipper_controller(controller, device).await;
             }
         }
     }
@@ -691,7 +691,7 @@ impl Lighting {
         }
     }
 
-    async fn run_klipper_controller(self: &Arc<Self>, controller: ControllerConfig, led: String) {
+    async fn run_klipper_controller(self: &Arc<Self>, controller: ControllerConfig, device: String) {
         let mut status_rx = self.status.subscribe();
         let mut targets_rx = self.targets.subscribe();
         let mut retry_delay = INITIAL_RETRY_DELAY;
@@ -709,7 +709,7 @@ impl Lighting {
                 continue;
             };
 
-            let led_count = match fetch_led_count(&agent, &led).await {
+            let led_count = match fetch_led_count(&agent, &device).await {
                 Ok(c) => c,
                 Err(e) => {
                     let msg = format!("Lighting controller {}: {e}", controller.name);
@@ -725,15 +725,13 @@ impl Lighting {
             };
 
             if last_error.is_some() {
-                tracing::info!("Lighting controller {} ({led}, {led_count} LEDs) connected", controller.name);
+                tracing::info!("Lighting controller {} ({device}, {led_count} LEDs) connected", controller.name);
             }
             last_error = None;
             retry_delay = INITIAL_RETRY_DELAY;
 
             let mut last_updates: Option<Vec<Value>> = None;
-            let mut blink_phase_on = true;
-            let mut blink_interval = tokio::time::interval(MIN_UPDATE_INTERVAL);
-            blink_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let started_at = Instant::now();
 
             loop {
                 let current_status = status_rx.borrow_and_update().clone();
@@ -745,7 +743,15 @@ impl Lighting {
                     current_targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
                 let (bound, mut warnings) = bind_klipper_segments(&controller, &ctrl_bindings, led_count);
                 let applied: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
-                let has_blink = applied.iter().any(|a| matches!(a.kind, AnimationKind::Blink(_)));
+                let elapsed = started_at.elapsed().as_secs_f64();
+                let blink_anim = applied.iter().find_map(|a| match &a.kind {
+                    AnimationKind::Blink(b) => Some(b),
+                    _ => None,
+                });
+                let (blink_phase_on, next_blink_delay) = match blink_anim {
+                    Some(b) => blink_phase_and_delay(elapsed, b.period_secs, b.duty_cycle),
+                    None => (true, Duration::from_secs(3600)),
+                };
 
                 let (updates, render_warnings) =
                     render_klipper_updates(&bound, &applied, &current_status, blink_phase_on);
@@ -753,7 +759,7 @@ impl Lighting {
                 self.set_controller_warnings(&controller.name, warnings).await;
 
                 if last_updates.as_ref() != Some(&updates) {
-                    if let Err(e) = send_led_updates(&agent, &led, &updates).await {
+                    if let Err(e) = send_led_updates(&agent, &device, &updates).await {
                         let msg = format!("Lighting controller {}: {e}", controller.name);
                         tracing::warn!("{msg}");
                         last_error = Some(msg.clone());
@@ -774,9 +780,7 @@ impl Lighting {
                             return;
                         }
                     }
-                    _ = blink_interval.tick(), if has_blink => {
-                        blink_phase_on = !blink_phase_on;
-                    }
+                    _ = tokio::time::sleep(next_blink_delay), if blink_anim.is_some() => {}
                 }
             }
             tokio::time::sleep(retry_delay).await;
@@ -962,6 +966,23 @@ fn evaluate_for_bound(
 ) -> Vec<RenderedFrame> {
     let raw: Vec<RenderedFrame> = applied.iter().map(|a| evaluate_applied(a, status)).collect();
     quantize_frames(bound, &raw)
+}
+
+fn blink_phase_and_delay(elapsed_secs: f64, period_secs: f64, duty_cycle: u8) -> (bool, Duration) {
+    if duty_cycle == 0 {
+        return (false, Duration::from_secs(3600));
+    }
+    if duty_cycle >= 100 {
+        return (true, Duration::from_secs(3600));
+    }
+    let period = period_secs.max(0.2);
+    let on_dur = (period * (f64::from(duty_cycle) / 100.0)).clamp(0.05, period - 0.05);
+    let pos = elapsed_secs % period;
+    if pos < on_dur {
+        (true, Duration::from_secs_f64((on_dur - pos).max(0.05)))
+    } else {
+        (false, Duration::from_secs_f64((period - pos).max(0.05)))
+    }
 }
 
 fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value, is_live: bool) {

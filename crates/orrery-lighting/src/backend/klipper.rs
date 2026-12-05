@@ -188,7 +188,7 @@ mod tests {
         let toml = r##"
 [lighting.controller.lcd]
 backend = "klipper"
-led = "neopixel LCD"
+device = "neopixel LCD"
 segments = { screen = [0, 2], dial = [2, 3] }
 
 [lighting.scene.ready]

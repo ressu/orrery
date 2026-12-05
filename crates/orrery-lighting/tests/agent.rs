@@ -701,7 +701,7 @@ async fn klipper_backend_homing_and_display_activity_scenes() {
         r##"
 [lighting.controller.lcd]
 backend = "klipper"
-led = "neopixel LCD"
+device = "neopixel LCD"
 segments = { screen = [0, 2], dial = [2, 3] }
 
 [lighting.scene.display_sleep]
