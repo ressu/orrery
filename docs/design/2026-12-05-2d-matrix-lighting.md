@@ -44,6 +44,12 @@ segments = { icon = [0, 0, 8, 8], info = [8, 0, 32, 8] }
   clamps/skips out-of-bounds segments just like 1D strips.
 - **No mixing 1D and 2D segments**: All `segments` on a `matrix` controller use 4-element
   `[x0, y0, x1, y1]` bounds; 1D controllers keep 2-element `[start, stop]` bounds.
+- **1D strips inside a 2D panel**: A rectangle with `height == 1` or `width == 1` (such as
+  `bar = [0, 7, 32, 8]`) naturally acts as a 1D strip for `progress` or `thermometer`.
+- **Overlapping named regions across scenes**: A controller may define overlapping named
+  regions (for example `q1 = [0, 0, 8, 8]`, `q2 = [8, 0, 16, 8]`, and `left_half = [0, 0, 16, 8]`).
+  A single scene cannot target two overlapping regions, and activating a region evicts any
+  previously active targets on that controller whose rectangle intersects it.
 - **Whole-controller targets**: Targeting `"panel"` expands to all defined 2D `segments` (or
   `[0, 0, width, height]` if none are defined).
 - **WLED payload**: Each 2D segment deploys with `"start": x0, "stop": x1, "startY": y0, "stopY": y1`.
