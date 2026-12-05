@@ -345,6 +345,21 @@ An install script, for `curl | sh`, comes later.
 
 ## Backlog
 
+### Conflicting development-build and restart warnings in Update Manager (user, 2026-12-05)
+
+When a development build (for example `v0.3.0` from `just copy-to-printer` or `orrery-test`) runs
+on a printer whose install directory still has an older release's `.release-info.json` (for example
+`v0.2.0`), `orrery-updater` (`crates/orrery-updater/src/release.rs`, `adjust_status`) emits two
+conflicting warnings in Fluidd's Update Manager:
+
+- `"This is a development build, so orrery doesn't update itself."` (`problem()`)
+- `"orrery put v0.2.0 in place, but runs v0.3.0. It takes effect when orrery restarts: sudo systemctl restart orrery"` (`not_restarted(installed)`)
+
+`orrery` did not put `v0.2.0` in place and restarting `orrery` will not switch to `v0.2.0`. For a
+development build (`!orrery_build::RELEASE`), `adjust_status` / `not_restarted` should suppress the
+`"orrery put ... in place"` restart warning (or replace it with a notice that doesn't contradict the
+development-build state).
+
 ### The `orrery` entry's list of programs (user, 2026-11-23, done 2026-11-24)
 
 The `orrery` entry's programs were compiled into the running `orrery-updater`, which is the
