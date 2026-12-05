@@ -227,6 +227,16 @@ by your controller.
 | `speed` | `50` | Effect speed (`0`–`100%`) |
 | `intensity` | `50` | Effect intensity (`0`–`100%`) |
 
+### `wled_preset`
+
+Activates a saved preset slot (`1`–`250`) on a WLED controller. Because WLED presets replace the
+entire controller state, `wled_preset` must target the whole controller (for example `"panel"`,
+not `"panel.icon"`).
+
+| Option | Default | What it does |
+|---|---|---|
+| `preset` | required | WLED preset slot (`1`–`250`) to activate |
+
 ---
 
 ## Scenes: `[lighting.scene.<name>]`
