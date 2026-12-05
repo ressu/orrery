@@ -53,9 +53,6 @@ pub struct MoonrakerCompat {
     pub api_key: Option<Role>,
     /// Moonraker's replies call local users' source `moonraker`, which Fluidd needs.
     pub override_user_source: bool,
-    /// `orrery setup` makes `moonraker.service` a name for `orrery.service`, so units that start
-    /// or wait for Moonraker get orrery.
-    pub install_service_alias: bool,
     /// Moonraker's remote methods, such as `shutdown_machine`, registered with Klipper, each
     /// running an action (docs/design/2026-11-23-buttons-and-actions.md).
     pub register_remote_methods: bool,
@@ -85,7 +82,6 @@ impl MoonrakerCompat {
                 enabled,
                 api_key: None,
                 override_user_source: false,
-                install_service_alias: false,
                 register_remote_methods: false,
                 power_operations_as_admin: false,
                 override_version: ReportedVersion::Orrery,
@@ -125,7 +121,6 @@ impl MoonrakerCompat {
             enabled,
             api_key,
             override_user_source: flag("override_user_source")?,
-            install_service_alias: flag("install_service_alias")?,
             register_remote_methods: flag("register_remote_methods")?,
             power_operations_as_admin: flag("power_operations_as_admin")?,
         })
@@ -217,11 +212,6 @@ mod tests {
         assert_eq!(c.parse_source("moonraker"), "moonraker");
         let c = compat(Some(""), "[moonraker_compat]\nenabled = false\n").unwrap();
         assert_eq!((c.enabled, c.api_key, c.source_name(LOCAL_SOURCE)), (false, None, "local"));
-        assert!(!c.install_service_alias);
-        assert!(compat(Some(""), "").unwrap().install_service_alias);
-        assert!(
-            !compat(Some(""), "[moonraker_compat]\ninstall_service_alias = false\n").unwrap().install_service_alias
-        );
         assert!(compat(Some(""), "").unwrap().register_remote_methods);
         assert!(
             !compat(Some(""), "[moonraker_compat]\nregister_remote_methods = false\n").unwrap().register_remote_methods
@@ -258,7 +248,6 @@ mod tests {
             "[moonraker_compat]\nlegacy_key_role = \"owner\"\n",
             "[moonraker_compat]\nlegacy_key_role = true\n",
             "[moonraker_compat]\noverride_user_source = \"moonraker\"\n",
-            "[moonraker_compat]\ninstall_service_alias = \"yes\"\n",
             "[moonraker_compat]\nregister_remote_methods = \"yes\"\n",
             "[moonraker_compat]\npower_operations_as_admin = \"yes\"\n",
             "[moonraker_compat]\noverride_version = \"\"\n",

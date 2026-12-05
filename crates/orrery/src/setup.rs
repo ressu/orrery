@@ -81,6 +81,9 @@ pub trait Host {
     /// Removes a file as `account`.
     fn remove_as(&mut self, account: &Account, path: &Path) -> Result<()>;
 
+    /// Creates or replaces a symlink `link -> target` as `account`.
+    fn symlink_as(&mut self, account: &Account, link: &Path, target: &Path) -> Result<()>;
+
     /// Calls a method on the running orrery, over its unix socket.
     fn ask_orrery(&mut self, socket: &Path, method: &str) -> Result<serde_json::Value> {
         let _ = (socket, method);
@@ -128,6 +131,19 @@ impl Host for System {
         Ok(())
     }
 
+    fn symlink_as(&mut self, account: &Account, link: &Path, target: &Path) -> Result<()> {
+        let status = std::process::Command::new("runuser")
+            .args(["-u", &account.name, "--", "ln", "-sfn", "--"])
+            .arg(target)
+            .arg(link)
+            .status()
+            .context("can't run runuser")?;
+        if !status.success() {
+            bail!("can't symlink {} -> {} as {}", link.display(), target.display(), account.name);
+        }
+        Ok(())
+    }
+
     fn ask_orrery(&mut self, socket: &Path, method: &str) -> Result<serde_json::Value> {
         crate::unix_socket::call(socket, method, serde_json::json!({}))
     }
@@ -150,6 +166,8 @@ pub struct Options {
     pub alias: Option<bool>,
     /// `--log-cleanup` or `--no-log-cleanup`. `None`: the config or the last choice decides.
     pub log_cleanup: Option<bool>,
+    /// `--klipper-plugin` or `--no-klipper-plugin`. `None`: `[setup] klipper_plugin` or `[lighting.*]` decides.
+    pub klipper_plugin: Option<bool>,
     /// Move Moonraker's own unit file aside, so `moonraker.service` can be orrery's name.
     pub force: bool,
     /// The server's path options, as given. They go into `ExecStart`.
@@ -273,9 +291,12 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
             None
         }
     });
-    let from_toml =
-        config.toml_has("moonraker_compat", "install_service_alias").then_some(compat.install_service_alias);
-    let want_alias = options.alias.or(from_toml).or(recorded).unwrap_or(compat.install_service_alias);
+    let from_toml = if config.toml_has("setup", "install_service_alias") {
+        Some(config.section("setup").get_bool("install_service_alias", compat.enabled)?)
+    } else {
+        None
+    };
+    let want_alias = options.alias.or(from_toml).or(recorded).unwrap_or(compat.enabled);
     // Off by a flag, now or before: the unit records it. orrery.toml records its own.
     let declined = !want_alias && from_toml.is_none() && options.alias.or(recorded) == Some(false);
     // The command that repeats this run's choice, for the messages.
@@ -315,6 +336,20 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
     let cleanup_installed = cleanup.path.exists();
     let want_cleanup = options.log_cleanup.or(cleanup_from_toml).unwrap_or(cleanup_installed);
 
+    let klipper_from_toml = if config.toml_has("setup", "klipper_plugin") {
+        Some(config.section("setup").get_bool("klipper_plugin", false)?)
+    } else {
+        None
+    };
+    let has_lighting = !config.section_names("lighting").is_empty();
+    let home_rel = account.home.strip_prefix("/").unwrap_or(&account.home);
+    let klipper_extras = sys(&format!("{}/klipper/klippy/extras", home_rel.display()));
+    let klipper_link = klipper_extras.join("orrery.py");
+    let klipper_source = options.exe.parent().map(|d| d.join("klipper/orrery.py"));
+    let klipper_link_exists = std::fs::symlink_metadata(&klipper_link).is_ok();
+    let want_klipper_plugin =
+        options.klipper_plugin.or(klipper_from_toml).unwrap_or(has_lighting || klipper_link_exists);
+
     if options.check {
         let mut report = Report { ok: true, ..Report::default() };
         report_config(&mut report, &account, &args, true)?;
@@ -348,6 +383,27 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
                     }
                 },
             );
+        }
+        if klipper_extras.is_dir() {
+            if want_klipper_plugin {
+                match klipper_source.as_deref().filter(|p| p.is_file()) {
+                    Some(src) if std::fs::read_link(&klipper_link).ok().as_deref() == Some(src) => {
+                        report.found(Status::Ok, format!("{} links to {}.", klipper_link.display(), src.display()));
+                    }
+                    Some(src) => {
+                        report.found(
+                            Status::Update,
+                            format!("{} needs to link to {}.", klipper_link.display(), src.display()),
+                        );
+                    }
+                    None => {
+                        report.found(Status::Note, "Klipper plugin klipper/orrery.py is not beside the orrery binary.");
+                    }
+                }
+            } else if klipper_link_exists {
+                report
+                    .found(Status::Update, format!("{} is there, but klipper_plugin is off.", klipper_link.display()));
+            }
         }
         let running = is_active(host, "orrery")?;
         let state = format!("{SERVICE} is {}.", unit_state(host, "orrery")?);
@@ -410,6 +466,23 @@ pub fn run(options: &Options, root: &Path, host: &mut dyn Host) -> Result<Report
     } else if cleanup_installed {
         host.remove_as(&account, &cleanup.path)?;
         report.line(format!("  Removed {}, since log cleanup is off.", cleanup.name));
+    }
+    if klipper_extras.is_dir() {
+        if want_klipper_plugin {
+            if let Some(src) = klipper_source.as_deref().filter(|p| p.is_file()) {
+                if std::fs::read_link(&klipper_link).ok().as_deref() != Some(src) {
+                    host.symlink_as(&account, &klipper_link, src)?;
+                    report.line(format!("  Linked {} -> {}.", klipper_link.display(), src.display()));
+                }
+            } else {
+                report.line("  Skipped Klipper plugin: klipper/orrery.py is not beside the orrery binary.");
+            }
+        } else if klipper_link_exists
+            && std::fs::symlink_metadata(&klipper_link).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            host.remove_as(&account, &klipper_link)?;
+            report.line(format!("  Removed {}, since klipper_plugin is off.", klipper_link.display()));
+        }
     }
     let stopped_for_name = name_changes && is_active(host, "orrery")?;
     if stopped_for_name {
@@ -569,6 +642,12 @@ fn remove(host: &mut dyn Host, sys: &dyn Fn(&str) -> PathBuf, account: &Account)
                 "Moonraker's unit was written again at /{MOONRAKER_PATH}, so the older copy stays at /{SAVED_PATH}."
             ));
         }
+    }
+    let home_rel = account.home.strip_prefix("/").unwrap_or(&account.home);
+    let klipper_link = sys(&format!("{}/klipper/klippy/extras/orrery.py", home_rel.display()));
+    if std::fs::symlink_metadata(&klipper_link).is_ok_and(|m| m.file_type().is_symlink()) {
+        host.remove_as(account, &klipper_link)?;
+        report.line(format!("Removed {}.", klipper_link.display()));
     }
     for path in [UNIT_PATH, RULE_PATH] {
         match std::fs::remove_file(sys(path)) {
@@ -1236,6 +1315,12 @@ mod tests {
             Ok(std::fs::remove_file(path)?)
         }
 
+        fn symlink_as(&mut self, account: &Account, link: &Path, target: &Path) -> Result<()> {
+            assert_eq!(account.name, "printer");
+            let _ = std::fs::remove_file(link);
+            Ok(std::os::unix::fs::symlink(target, link)?)
+        }
+
         fn ask_orrery(&mut self, socket: &Path, method: &str) -> Result<serde_json::Value> {
             assert!(socket.ends_with("printer_data/comms/moonraker.sock"), "{}", socket.display());
             assert_eq!(method, "orrery.machine.permissions");
@@ -1323,7 +1408,7 @@ mod tests {
     }
 
     /// orrery.toml for a printer that keeps Moonraker's unit.
-    const NO_ALIAS: &str = "[moonraker_compat]\ninstall_service_alias = false\n";
+    const NO_ALIAS: &str = "[setup]\ninstall_service_alias = false\n";
 
     /// Options whose service reads a moonraker.conf in `root`, and `toml` as orrery.toml.
     fn options_in(root: &Path, toml: &str) -> Options {
@@ -1397,7 +1482,7 @@ mod tests {
     #[test]
     fn setup_installs_checks_and_removes() {
         let root = tempfile::tempdir().unwrap();
-        let base = options_in(root.path(), &format!("{NO_ALIAS}[setup]\nlog_cleanup = true\n"));
+        let base = options_in(root.path(), &format!("{NO_ALIAS}log_cleanup = true\n"));
         let mut host = Fake { linger: false, timer: false, ..Fake::new() };
         // --check before anything is there.
         let check = Options { check: true, ..base.clone() };
@@ -1807,7 +1892,7 @@ mod tests {
     fn the_report_names_the_orrery_toml_it_read_and_one_it_didnt() {
         let root = tempfile::tempdir().unwrap();
         // The usual orrery.toml turns log cleanup on, but the service reads another.
-        let base = options_in(root.path(), &format!("{NO_ALIAS}[setup]\nlog_cleanup = true\n"));
+        let base = options_in(root.path(), &format!("{NO_ALIAS}log_cleanup = true\n"));
         let other = root.path().join("other.toml");
         std::fs::write(&other, NO_ALIAS).unwrap();
         let mut host = Fake::new();
@@ -1851,7 +1936,7 @@ mod tests {
 
         // orrery.toml turns it off, and removes the file, but not lingering or the timer.
         let toml = root.path().join("printer_data/config/orrery.toml");
-        std::fs::write(&toml, format!("{NO_ALIAS}[setup]\nlog_cleanup = false\n")).unwrap();
+        std::fs::write(&toml, format!("{NO_ALIAS}log_cleanup = false\n")).unwrap();
         let report = run(&check, root.path(), &mut host).unwrap();
         assert!(
             !report.ok && report.lines.iter().any(|l| l.contains("is there, but log cleanup")),
@@ -1881,5 +1966,38 @@ mod tests {
         assert!(install(&mut r, &target_dir, "test", "contents").is_err());
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, ["is-a-dir"], "temp file should be removed on rename error");
+    }
+
+    #[test]
+    fn klipper_plugin_links_when_lighting_configured_and_unlinks_when_disabled() {
+        let root = tempfile::tempdir().unwrap();
+        let extras = root.path().join("home/printer/klipper/klippy/extras");
+        std::fs::create_dir_all(&extras).unwrap();
+        let exe_dir = root.path().join("opt/orrery");
+        std::fs::create_dir_all(exe_dir.join("klipper")).unwrap();
+        let plugin_src = exe_dir.join("klipper/orrery.py");
+        std::fs::write(&plugin_src, "# orrery\n").unwrap();
+
+        let base = Options {
+            exe: exe_dir.join("orrery"),
+            ..options_in(root.path(), &format!("{NO_ALIAS}[lighting.controller.case]\nhost = \"192.168.1.50\"\n"))
+        };
+        let mut host = Fake::new();
+
+        // Check notices the missing symlink when lighting is configured.
+        let check = Options { check: true, is_root: false, ..base.clone() };
+        let report = run(&check, root.path(), &mut host).unwrap();
+        assert!(!report.ok && report.lines.iter().any(|l| l.contains("needs to link to")), "{:#?}", report.lines);
+
+        // Setup creates the symlink, and check passes.
+        run(&base, root.path(), &mut host).unwrap();
+        let link = extras.join("orrery.py");
+        assert_eq!(std::fs::read_link(&link).unwrap(), plugin_src);
+        let report = run(&check, root.path(), &mut host).unwrap();
+        assert!(report.ok, "{:#?}", report.lines);
+
+        // --no-klipper-plugin removes the symlink.
+        run(&Options { klipper_plugin: Some(false), ..base }, root.path(), &mut host).unwrap();
+        assert!(std::fs::symlink_metadata(&link).is_err());
     }
 }

@@ -79,10 +79,10 @@ enum Command {
 #[derive(clap::Args)]
 struct SetupArgs {
     /// Report what's in place, and change nothing. It works without sudo.
-    #[arg(long, conflicts_with_all = ["remove", "disable_moonraker", "start", "migrate", "force", "alias_moonraker", "no_alias_moonraker", "log_cleanup", "no_log_cleanup"])]
+    #[arg(long, conflicts_with_all = ["remove", "disable_moonraker", "start", "migrate", "force", "alias_moonraker", "no_alias_moonraker", "log_cleanup", "no_log_cleanup", "klipper_plugin", "no_klipper_plugin"])]
     check: bool,
     /// Stop and disable orrery.service, then remove the unit, the polkit rule, and the group.
-    #[arg(long, conflicts_with_all = ["strict", "disable_moonraker", "start", "migrate", "force", "alias_moonraker", "no_alias_moonraker", "log_cleanup", "no_log_cleanup"])]
+    #[arg(long, conflicts_with_all = ["strict", "disable_moonraker", "start", "migrate", "force", "alias_moonraker", "no_alias_moonraker", "log_cleanup", "no_log_cleanup", "klipper_plugin", "no_klipper_plugin"])]
     remove: bool,
     /// Let orrery manage only its allowed services: moonraker.asvc, Klipper's and orrery's own,
     /// and agents' units. Run setup again after adding one.
@@ -113,6 +113,12 @@ struct SetupArgs {
     /// Leave the logs folder as it is. Later runs keep the choice.
     #[arg(long)]
     no_log_cleanup: bool,
+    /// Symlink klipper/orrery.py into Klipper's klippy/extras folder. Defaults to on when [lighting.*] is configured.
+    #[arg(long, conflicts_with = "no_klipper_plugin")]
+    klipper_plugin: bool,
+    /// Do not link klipper/orrery.py into Klipper, and remove an existing link.
+    #[arg(long)]
+    no_klipper_plugin: bool,
     /// Stop and disable Moonraker, and move its own unit file aside to
     /// moonraker.service.orrery-saved, so moonraker.service can be a name for orrery.service.
     /// --remove puts it back.
@@ -297,6 +303,11 @@ fn setup_command(cli: &Cli, args: &SetupArgs) -> ExitCode {
             _ => None,
         },
         log_cleanup: match (args.log_cleanup, args.no_log_cleanup) {
+            (true, _) => Some(true),
+            (_, true) => Some(false),
+            _ => None,
+        },
+        klipper_plugin: match (args.klipper_plugin, args.no_klipper_plugin) {
             (true, _) => Some(true),
             (_, true) => Some(false),
             _ => None,
