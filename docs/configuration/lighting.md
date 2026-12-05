@@ -252,18 +252,18 @@ Override precedence: **per-target override → scene setting → animation defau
 | `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
 | `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
 | `transition` | none | Scene-wide fade-in duration (for example `"0s"` for `error`, `"2s"` for `ready`, or numeric seconds) |
-| `through_blank` | `false` | Split `transition` in half to fade existing WLED segments to black, deploy the new layout/pixels dark, and fade back in (minimum `400ms` total) |
+| `through_blank` | `"auto"` | Fade existing WLED segments to black, deploy the new scene dark, and fade back in (`"auto"` enables this automatically when WLED doesn't support smooth direct transitions and `transition > 0s`; `true` always fades through blank; `false` snaps directly; minimum `400ms` total) |
 | `duration` | none | Auto-transition timer after entering this scene (for example `"30s"`, `"2m"`, or `120`) |
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
 
 > **WLED transition note:** `transition` maps directly to WLED's `"tt"` parameter in RAM. Changes to
 > brightness, colors, and built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`,
-> `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. Changes to
-> segment geometry (`start`/`stop`/`startY`/`stopY`) or pixel-buffer frames (`seg[].i` used by
-> `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`) snap directly in WLED; set
-> `through_blank = true` on a scene when you want a softer fade-out / fade-in across layout or
-> pixel swaps.
+> `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. When WLED
+> doesn't support smooth direct transitions (for example when changing segment layouts or updating
+> pixel-rendered animations like `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`),
+> `through_blank = "auto"` automatically fades out and back in over `transition` (clamped to at
+> least `400ms`, unless `transition = "0s"` is set for an immediate snap).
 
 ### Explicit printer-state triggers (`on`)
 
