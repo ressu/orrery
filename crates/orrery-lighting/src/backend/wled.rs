@@ -172,7 +172,7 @@ const MIN_WLED_PERIOD_SECS: f64 = 0.2;
 pub fn period_to_wled_byte(period_secs: f64, anim_name: &str, warnings: &mut Vec<String>) -> u8 {
     if period_secs > MAX_WLED_PERIOD_SECS {
         warnings.push(format!(
-            "Lighting animation {anim_name:?}: period {period_secs:.1}s exceeds WLED's {MAX_WLED_PERIOD_SECS:.1}s maximum; clamping to {MAX_WLED_PERIOD_CS:.1}s",
+            "Lighting animation {anim_name:?}: period {period_secs:.1}s exceeds WLED's {MAX_WLED_PERIOD_SECS:.1}s maximum; limiting to {MAX_WLED_PERIOD_CS:.1}s",
             MAX_WLED_PERIOD_CS = MAX_WLED_PERIOD_SECS
         ));
     }
