@@ -53,6 +53,13 @@ pub enum RenderedFrame {
     Effect(EffectFrame),
 }
 
+fn bar_fill_and_color(fraction: f64, colors: &[Color]) -> (u16, Color) {
+    let t = fraction.clamp(0.0, 1.0);
+    let fill_milli = (t * 1000.0).round().clamp(0.0, 1000.0) as u16;
+    let color = Color::interpolate(colors, t);
+    (fill_milli, color)
+}
+
 /// Evaluates a bar animation (`thermometer` or `progress`) from a normalized `0.0..=1.0` fill
 /// fraction.
 pub fn evaluate_bar(
@@ -61,9 +68,7 @@ pub fn evaluate_bar(
     background: Color,
     orientation: Option<BarOrientation>,
 ) -> RenderedFrame {
-    let t = fraction.clamp(0.0, 1.0);
-    let fill_milli = (t * 1000.0).round().clamp(0.0, 1000.0) as u16;
-    let color = Color::interpolate(colors, t);
+    let (fill_milli, color) = bar_fill_and_color(fraction, colors);
     RenderedFrame::Bar { fill_milli, color, background, orientation }
 }
 
@@ -182,12 +187,15 @@ pub fn evaluate_bar_graph(cfg: &BarGraphConfig, status: &PrinterStatus) -> Rende
                     },
                 }
             };
-            let fill_milli = (fraction * 1000.0).round().clamp(0.0, 1000.0) as u16;
-            let color = Color::interpolate(&cfg.colors, fraction);
-            (fill_milli, color)
+            bar_fill_and_color(fraction, &cfg.colors)
         })
         .collect();
     RenderedFrame::BarGraph { bars, background: cfg.background }
+}
+
+fn evaluate_bar_graph_at_fraction(cfg: &BarGraphConfig, fraction: f64) -> RenderedFrame {
+    let entry = bar_fill_and_color(fraction, &cfg.colors);
+    RenderedFrame::BarGraph { bars: vec![entry; cfg.bars.len()], background: cfg.background }
 }
 
 /// Replaces `{progress}`, `{print_state}`, `{<heater>.temp}`, and `{<heater>.target}`
@@ -270,12 +278,13 @@ pub fn evaluate_thermometer(cfg: &ThermometerConfig, reading: Option<&SensorRead
     evaluate_bar(fraction, &cfg.colors, cfg.background, cfg.orientation)
 }
 
-/// Evaluates a `Bar` animation at a fixed percentage (`0..=100`), used by CLI `preview`.
+/// Evaluates a `Bar` or `BarGraph` animation at a fixed percentage (`0..=100`), used by CLI `preview`.
 pub fn evaluate_bar_at_percent(kind: &AnimationKind, percent: u8) -> Option<RenderedFrame> {
     let fraction = f64::from(percent.min(100)) / 100.0;
     match kind {
         AnimationKind::Thermometer(t) => Some(evaluate_bar(fraction, &t.colors, t.background, t.orientation)),
         AnimationKind::Progress(p) => Some(evaluate_bar(fraction, &p.colors, p.background, p.orientation)),
+        AnimationKind::BarGraph(bg) => Some(evaluate_bar_graph_at_fraction(bg, fraction)),
         _ => None,
     }
 }
@@ -377,5 +386,13 @@ mod tests {
         assert_eq!(background, Color::BLACK);
         assert_eq!(bars[0].0, 1000);
         assert_eq!(bars[1].0, 420);
+
+        let Some(RenderedFrame::BarGraph { bars: pinned, .. }) =
+            evaluate_bar_at_percent(&AnimationKind::BarGraph(bg), 50)
+        else {
+            panic!()
+        };
+        assert_eq!(pinned[0].0, 500);
+        assert_eq!(pinned[1].0, 500);
     }
 }

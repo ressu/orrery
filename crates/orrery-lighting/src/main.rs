@@ -1234,8 +1234,10 @@ async fn run_preview(
         by_controller.entry(t.controller.as_str()).or_default().push((t, a));
     }
 
-    let has_bar =
-        bindings.iter().any(|(_, a)| matches!(a.kind, AnimationKind::Thermometer(_) | AnimationKind::Progress(_)));
+    let has_sweep = bindings.iter().any(|(_, a)| {
+        evaluate_bar_at_percent(&a.kind, 0).is_some()
+            || matches!(&a.kind, AnimationKind::Text(t) if t.text.contains('{'))
+    });
 
     let mut targets = Vec::new();
     for (ctrl_name, ctrl_bindings) in by_controller {
@@ -1270,7 +1272,7 @@ async fn run_preview(
         return Err("no valid segments to preview".into());
     }
 
-    if has_bar && percent.is_none() {
+    if has_sweep && percent.is_none() {
         let steps = ((duration_secs.max(0.5) * 5.0).round() as usize).max(5);
         let step_delay = Duration::from_secs_f64(duration_secs.max(0.5) / steps as f64);
         for i in 1..=steps {
@@ -1289,7 +1291,19 @@ async fn run_preview(
 }
 
 fn preview_frames(bound: &[BoundSegment], applied: &[AppliedAnimation], percent: u8) -> Vec<RenderedFrame> {
-    let status = PrinterStatus { klippy_connected: true, ..Default::default() };
+    let fraction = f64::from(percent.min(100)) / 100.0;
+    let mut status = PrinterStatus {
+        klippy_connected: true,
+        print_state: Some("printing".into()),
+        progress: fraction,
+        ..Default::default()
+    };
+    status
+        .readings
+        .insert("heater_bed".into(), state::SensorReading { temperature: 25.0 + 35.0 * fraction, target: Some(60.0) });
+    status
+        .readings
+        .insert("extruder".into(), state::SensorReading { temperature: 25.0 + 185.0 * fraction, target: Some(210.0) });
     let raw: Vec<RenderedFrame> = applied
         .iter()
         .map(|a| evaluate_bar_at_percent(&a.kind, percent).unwrap_or_else(|| evaluate_applied(a, &status)))
