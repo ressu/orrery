@@ -1,6 +1,9 @@
 //! Backend-agnostic animation evaluation.
 
-use crate::config::{AnimationKind, AppliedAnimation, BarOrientation, Color, IconBitmap, MaxTemp, ThermometerConfig};
+use crate::config::{
+    AnimationKind, AppliedAnimation, BarGraphConfig, BarGraphSource, BarOrientation, Color, IconBitmap, MaxTemp,
+    TextAlign, TextScroll, ThermometerConfig,
+};
 use crate::state::{PrinterStatus, SensorReading};
 
 /// Speed specification for a rendered effect.
@@ -42,6 +45,10 @@ pub enum RenderedFrame {
     },
     /// A 2D monochrome sprite rendered centered in a rectangular matrix segment via `seg[].i`.
     Icon { bitmap: IconBitmap, color: Color, background: Color },
+    /// A 2D text readout (static `seg[].i` bitmap or WLED `"Scrolling Text"` effect).
+    Text { text: String, color: Color, background: Color, scroll: TextScroll, align: TextAlign, period_secs: f64 },
+    /// Multi-column 2D bar graph rendered via `seg[].i`.
+    BarGraph { bars: Vec<(u16, Color)>, background: Color },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
 }
@@ -132,6 +139,15 @@ pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elap
                 background: ic.background,
             }
         }
+        AnimationKind::Text(t) => RenderedFrame::Text {
+            text: format_text_template(&t.text, status),
+            color: t.color,
+            background: t.background,
+            scroll: t.scroll,
+            align: t.align,
+            period_secs: t.period_secs,
+        },
+        AnimationKind::BarGraph(bg) => evaluate_bar_graph(bg, status),
         AnimationKind::Wled(w) => RenderedFrame::Effect(EffectFrame {
             effect_name: w.effect.clone(),
             palette_name: w.palette.clone(),
@@ -141,6 +157,91 @@ pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elap
             option_1: None,
         }),
     }
+}
+
+/// Evaluates a multi-column `bar_graph` animation against the current printer status.
+pub fn evaluate_bar_graph(cfg: &BarGraphConfig, status: &PrinterStatus) -> RenderedFrame {
+    const MIN_TEMP: f64 = 25.0;
+    let bars = cfg
+        .bars
+        .iter()
+        .map(|src| {
+            let fraction = if !status.klippy_connected {
+                0.0
+            } else {
+                match src {
+                    BarGraphSource::Progress => status.progress.clamp(0.0, 1.0),
+                    BarGraphSource::Heater(name) => match status.readings.get(name) {
+                        Some(r) => match r.target {
+                            Some(target) if target > MIN_TEMP => {
+                                ((r.temperature - MIN_TEMP) / (target - MIN_TEMP)).clamp(0.0, 1.0)
+                            }
+                            _ => 0.0,
+                        },
+                        None => 0.0,
+                    },
+                }
+            };
+            let fill_milli = (fraction * 1000.0).round().clamp(0.0, 1000.0) as u16;
+            let color = Color::interpolate(&cfg.colors, fraction);
+            (fill_milli, color)
+        })
+        .collect();
+    RenderedFrame::BarGraph { bars, background: cfg.background }
+}
+
+/// Replaces `{progress}`, `{print_state}`, `{<heater>.temp}`, and `{<heater>.target}`
+/// placeholders in a `text` animation template.
+pub fn format_text_template(template: &str, status: &PrinterStatus) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('}') else {
+            out.push_str(&rest[open..]);
+            return out;
+        };
+        let key = &after_open[..close];
+        if let Some(val) = resolve_placeholder(key, status) {
+            out.push_str(&val);
+        } else {
+            out.push('{');
+            out.push_str(key);
+            out.push('}');
+        }
+        rest = &after_open[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn resolve_placeholder(key: &str, status: &PrinterStatus) -> Option<String> {
+    if key == "progress" {
+        let pct = if status.klippy_connected { (status.progress.clamp(0.0, 1.0) * 100.0).round() as u16 } else { 0 };
+        return Some(pct.to_string());
+    }
+    if key == "print_state" {
+        let s = if !status.klippy_connected { "offline" } else { status.print_state.as_deref().unwrap_or("standby") };
+        return Some(s.to_owned());
+    }
+    if let Some(heater) = key.strip_suffix(".temp") {
+        let val = if status.klippy_connected {
+            status.readings.get(heater).map(|r| format!("{}", r.temperature.round() as i64))
+        } else {
+            None
+        };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    if let Some(heater) = key.strip_suffix(".target") {
+        let val = if status.klippy_connected {
+            status.readings.get(heater).map(|r| format!("{}", r.target.unwrap_or(0.0).round() as i64))
+        } else {
+            None
+        };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    None
 }
 
 /// Evaluates a thermometer animation against the current sensor reading.
@@ -248,5 +349,33 @@ mod tests {
                 orientation: None,
             }
         );
+    }
+
+    #[test]
+    fn formats_text_templates_and_evaluates_bar_graph() {
+        let mut status = PrinterStatus {
+            klippy_connected: true,
+            print_state: Some("printing".into()),
+            progress: 0.42,
+            ..Default::default()
+        };
+        status.readings.insert("heater_bed".into(), SensorReading { temperature: 60.4, target: Some(60.0) });
+        status.readings.insert("extruder".into(), SensorReading { temperature: 117.5, target: Some(210.0) });
+
+        assert_eq!(
+            format_text_template("{heater_bed.temp}/{heater_bed.target} {progress}% {print_state}", &status),
+            "60/60 42% printing"
+        );
+        assert_eq!(format_text_template("{progress}%", &PrinterStatus::default()), "0%");
+
+        let bg = BarGraphConfig {
+            bars: vec![BarGraphSource::Heater("heater_bed".into()), BarGraphSource::Progress],
+            colors: vec![Color::new(0, 0, 255), Color::new(255, 0, 0)],
+            background: Color::BLACK,
+        };
+        let RenderedFrame::BarGraph { bars, background } = evaluate_bar_graph(&bg, &status) else { panic!() };
+        assert_eq!(background, Color::BLACK);
+        assert_eq!(bars[0].0, 1000);
+        assert_eq!(bars[1].0, 420);
     }
 }

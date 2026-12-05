@@ -14,7 +14,9 @@ use serde_json::{Map, Value, json};
 use crate::animation::{EffectFrame, EffectSpeed, RenderedFrame};
 use crate::config::{
     AppliedAnimation, BackendKind, BarOrientation, Color, ControllerConfig, IconBitmap, SegmentBounds, Target,
+    TextAlign, TextScroll,
 };
+use crate::font::{rasterize_text, text_pixel_width};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -435,6 +437,97 @@ fn icon_ranges(
     }
 }
 
+struct TextRender<'a> {
+    text: &'a str,
+    color: Color,
+    background: Color,
+    scroll: TextScroll,
+    align: TextAlign,
+    period_secs: f64,
+}
+
+fn apply_text_fields(
+    obj: &mut Map<String, Value>,
+    seg: &BoundSegment,
+    t: TextRender<'_>,
+    caps: &WledCapabilities,
+    warnings: &mut Vec<String>,
+    is_deploy: bool,
+) {
+    let SegmentBounds::Rect { x0, y0, x1, y1 } = seg.bounds else {
+        warnings
+            .push(format!("Lighting animation {:?}: text animation requires a 2D matrix segment", seg.animation_name));
+        return;
+    };
+    let w = x1.saturating_sub(x0);
+    let h = y1.saturating_sub(y0);
+    let should_scroll = match t.scroll {
+        TextScroll::Always => true,
+        TextScroll::Never => false,
+        TextScroll::Auto => text_pixel_width(t.text) > w,
+    };
+
+    if should_scroll {
+        obj.insert("frz".into(), json!(false));
+        obj.insert("n".into(), json!(t.text));
+        let eff = EffectFrame {
+            effect_name: "Scrolling Text".into(),
+            palette_name: None,
+            colors: vec![t.color, t.background],
+            speed: Some(EffectSpeed::PeriodSecs(t.period_secs)),
+            intensity: Some(50),
+            option_1: None,
+        };
+        build_effect_fields(obj, seg, &eff, caps, warnings);
+    } else {
+        if is_deploy {
+            obj.insert("rev".into(), json!(false));
+        }
+        let pixels = rasterize_text(w, h, t.text, t.color, t.background, t.align);
+        obj.insert("i".into(), Value::Array(encode_pixel_runs(&pixels)));
+    }
+}
+
+fn bar_graph_ranges(
+    seg: &BoundSegment,
+    bars: &[(u16, Color)],
+    background: Color,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let SegmentBounds::Rect { x0, y0, x1, y1 } = seg.bounds else {
+        warnings.push(format!(
+            "Lighting animation {:?}: bar_graph animation requires a 2D matrix segment",
+            seg.animation_name
+        ));
+        return Vec::new();
+    };
+    let w = usize::from(x1.saturating_sub(x0));
+    let h_u16 = y1.saturating_sub(y0);
+    let h = usize::from(h_u16);
+    if w == 0 || h == 0 || bars.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pixels = vec![background; w * h];
+    let n = bars.len();
+    for (i, &(fill_milli, color)) in bars.iter().enumerate() {
+        let cx0 = (i * w) / n;
+        let cx1 = ((i + 1) * w) / n;
+        if cx0 >= cx1 {
+            continue;
+        }
+        let col_runs = bar_ranges_1d_runs(h_u16, !seg.reverse, fill_milli, color, background);
+        for (r0, r1, col) in col_runs {
+            for r in usize::from(r0)..usize::from(r1) {
+                for x in cx0..cx1 {
+                    pixels[r * w + x] = col;
+                }
+            }
+        }
+    }
+    encode_pixel_runs(&pixels)
+}
+
 fn bar_ranges_1d(len: u16, reverse: bool, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
     let mut out = Vec::with_capacity(9);
     for (s, e, col) in bar_ranges_1d_runs(len, reverse, fill_milli, color, background) {
@@ -590,6 +683,27 @@ pub fn build_deploy_state(
                     obj.insert("rev".into(), json!(false));
                     obj.insert("i".into(), Value::Array(icon_ranges(s, bitmap, *color, *background, &mut warnings)));
                 }
+                RenderedFrame::Text { text, color, background, scroll, align, period_secs } => {
+                    apply_text_fields(
+                        &mut obj,
+                        s,
+                        TextRender {
+                            text,
+                            color: *color,
+                            background: *background,
+                            scroll: *scroll,
+                            align: *align,
+                            period_secs: *period_secs,
+                        },
+                        caps,
+                        &mut warnings,
+                        true,
+                    );
+                }
+                RenderedFrame::BarGraph { bars, background } => {
+                    obj.insert("rev".into(), json!(false));
+                    obj.insert("i".into(), Value::Array(bar_graph_ranges(s, bars, *background, &mut warnings)));
+                }
                 RenderedFrame::Effect(eff) => {
                     obj.insert("frz".into(), json!(false));
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
@@ -641,6 +755,26 @@ pub fn build_delta_state(
             RenderedFrame::Icon { bitmap, color, background } => {
                 obj.insert("i".into(), Value::Array(icon_ranges(seg, bitmap, *color, *background, &mut warnings)));
             }
+            RenderedFrame::Text { text, color, background, scroll, align, period_secs } => {
+                apply_text_fields(
+                    &mut obj,
+                    seg,
+                    TextRender {
+                        text,
+                        color: *color,
+                        background: *background,
+                        scroll: *scroll,
+                        align: *align,
+                        period_secs: *period_secs,
+                    },
+                    caps,
+                    &mut warnings,
+                    false,
+                );
+            }
+            RenderedFrame::BarGraph { bars, background } => {
+                obj.insert("i".into(), Value::Array(bar_graph_ranges(seg, bars, *background, &mut warnings)));
+            }
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
             }
@@ -671,7 +805,14 @@ mod tests {
                 ver: Some("0.15.1".into()),
                 name: None,
             },
-            effects: vec!["Solid".into(), "Blink".into(), "Breathe".into(), "Chase".into(), "Scanner".into()],
+            effects: vec![
+                "Solid".into(),
+                "Blink".into(),
+                "Breathe".into(),
+                "Chase".into(),
+                "Scanner".into(),
+                "Scrolling Text".into(),
+            ],
             palettes: vec!["Default".into(), "Lava".into()],
         }
     }
@@ -876,5 +1017,57 @@ segments = { box = [0, 0, 4, 4] }
         let (delta, delta_warnings) = build_delta_state(&caps, &bound, &[on_frame], &[off_frame]).unwrap();
         assert!(delta_warnings.is_empty(), "{delta_warnings:?}");
         assert_eq!(delta["seg"][0]["i"], json!([0, 16, [0, 0, 0]]));
+    }
+
+    #[test]
+    fn renders_hybrid_2d_text_and_multi_column_bar_graph() {
+        let toml = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { meters = [0, 0, 4, 4], info = [8, 0, 32, 8] }
+
+[lighting.scene.print]
+"panel.meters" = { type = "bar_graph", bars = ["heater_bed", "progress"], colors = ["#0000ff", "#ff0000"], background = "#000000" }
+"panel.info" = { type = "text", text = "{progress}%", color = "#ffffff", background = "#000000" }
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ctrl = &cfg.controllers["panel"];
+        let bindings: Vec<(&Target, &AppliedAnimation)> =
+            cfg.scenes["print"].bindings.iter().map(|b| (&b.target, &b.applied)).collect();
+        let mut caps = test_caps(256);
+        caps.info.leds.matrix = Some(WledMatrixInfo { w: 32, h: 8 });
+        let (bound, bind_warnings) = bind_segments(ctrl, &bindings, &caps.info);
+        assert!(bind_warnings.is_empty(), "{bind_warnings:?}");
+
+        let mut status = crate::state::PrinterStatus { klippy_connected: true, progress: 0.5, ..Default::default() };
+        status
+            .readings
+            .insert("heater_bed".into(), crate::state::SensorReading { temperature: 65.0, target: Some(65.0) });
+
+        let frames: Vec<RenderedFrame> =
+            bindings.iter().map(|(_, a)| crate::animation::evaluate_applied(a, &status)).collect();
+        let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, &frames, 0);
+        assert!(deploy_warnings.is_empty(), "{deploy_warnings:?}");
+        // "panel.meters" (4x4): left 2 cols full red (heater_bed 100%), right 2 cols bottom 2 rows 50% purple.
+        assert!(deploy["seg"][0].get("i").is_some());
+        // "panel.info" (24x8): "50%" is 11px wide -> fits in 24px -> static pixel RLE (`i`), not Scrolling Text (`fx`).
+        assert!(deploy["seg"][1].get("i").is_some());
+        assert!(deploy["seg"][1].get("fx").is_none());
+
+        // Long text (> 24px) automatically switches to WLED "Scrolling Text" (fx 5) with `"n"` set.
+        let long_frame = RenderedFrame::Text {
+            text: "HEATING BED 60/60".into(),
+            color: Color::WHITE,
+            background: Color::BLACK,
+            scroll: crate::config::TextScroll::Auto,
+            align: crate::config::TextAlign::Center,
+            period_secs: 3.0,
+        };
+        let (delta, delta_warnings) = build_delta_state(&caps, &bound[1..2], &frames[1..2], &[long_frame]).unwrap();
+        assert!(delta_warnings.is_empty(), "{delta_warnings:?}");
+        assert_eq!(delta["seg"][0]["fx"], 5);
+        assert_eq!(delta["seg"][0]["n"], "HEATING BED 60/60");
     }
 }

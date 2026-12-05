@@ -10,6 +10,7 @@
 mod animation;
 mod backend;
 mod config;
+mod font;
 mod mdns;
 mod state;
 

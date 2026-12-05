@@ -324,6 +324,51 @@ pub struct IconConfig {
     pub period_secs: Option<f64>,
 }
 
+/// Scroll mode for 2D `text` animations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextScroll {
+    /// Scroll via WLED `"Scrolling Text"` when wider than the segment; static `seg[].i` otherwise.
+    Auto,
+    /// Always scroll via WLED `"Scrolling Text"`.
+    Always,
+    /// Always render static pixels via `seg[].i`.
+    Never,
+}
+
+/// Horizontal alignment for static 2D `text` rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// 2D text / template animation rendered on a rectangular matrix segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextConfig {
+    pub text: String,
+    pub color: Color,
+    pub background: Color,
+    pub scroll: TextScroll,
+    pub align: TextAlign,
+    pub period_secs: f64,
+}
+
+/// One column data source in a 2D `bar_graph` animation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BarGraphSource {
+    Progress,
+    Heater(String),
+}
+
+/// Multi-column 2D bar graph animation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BarGraphConfig {
+    pub bars: Vec<BarGraphSource>,
+    pub colors: Vec<Color>,
+    pub background: Color,
+}
+
 /// Supported animation types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnimationKind {
@@ -336,6 +381,8 @@ pub enum AnimationKind {
     Thermometer(ThermometerConfig),
     Progress(ProgressConfig),
     Icon(IconConfig),
+    Text(TextConfig),
+    BarGraph(BarGraphConfig),
     Wled(WledEffectConfig),
 }
 
@@ -771,10 +818,12 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
             AnimationKind::Progress(ProgressConfig { colors, background, orientation })
         }
         "icon" => AnimationKind::Icon(parse_icon(table)?),
+        "text" => AnimationKind::Text(parse_text(table)?),
+        "bar_graph" => AnimationKind::BarGraph(parse_bar_graph(table)?),
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
         other => {
             return Err(format!(
-                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, wled"
+                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, text, bar_graph, wled"
             ));
         }
     };
@@ -1153,6 +1202,70 @@ fn parse_icon(table: &Map<String, Value>) -> Result<IconConfig, String> {
     };
 
     Ok(IconConfig { bitmap, color, background, period_secs })
+}
+
+fn parse_text(table: &Map<String, Value>) -> Result<TextConfig, String> {
+    let text = table
+        .get("text")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "text: text string is required".to_owned())?;
+    let color = parse_single_color(table, Color::WHITE)?;
+    let background = parse_background(table, Color::BLACK)?;
+    let scroll = match table.get("scroll") {
+        None => TextScroll::Auto,
+        Some(Value::Bool(true)) => TextScroll::Always,
+        Some(Value::Bool(false)) => TextScroll::Never,
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => TextScroll::Auto,
+            "true" => TextScroll::Always,
+            "false" => TextScroll::Never,
+            other => return Err(format!("scroll: invalid value {other:?}; expected \"auto\", true, or false")),
+        },
+        Some(other) => return Err(format!("scroll: expected \"auto\" or a boolean, got {other}")),
+    };
+    let align = match table.get("align") {
+        None => TextAlign::Center,
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "left" => TextAlign::Left,
+            "center" => TextAlign::Center,
+            "right" => TextAlign::Right,
+            other => {
+                return Err(format!("align: invalid value {other:?}; expected \"left\", \"center\", or \"right\""));
+            }
+        },
+        Some(other) => return Err(format!("align: expected \"left\", \"center\", or \"right\", got {other}")),
+    };
+    let period_secs = match parse_optional_nonneg_f64(table, "period")? {
+        None => 3.0,
+        Some(p) if p > 0.0 => p,
+        Some(_) => return Err("period must be greater than 0".into()),
+    };
+    Ok(TextConfig { text, color, background, scroll, align, period_secs })
+}
+
+fn parse_bar_graph(table: &Map<String, Value>) -> Result<BarGraphConfig, String> {
+    let arr =
+        table.get("bars").and_then(Value::as_array).ok_or_else(|| "bar_graph: bars array is required".to_owned())?;
+    if arr.is_empty() {
+        return Err("bar_graph: bars must contain at least one entry".into());
+    }
+    let mut bars = Vec::with_capacity(arr.len());
+    for item in arr {
+        let name = item
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "bar_graph: each bar source must be a non-empty string".to_owned())?;
+        if name.eq_ignore_ascii_case("progress") {
+            bars.push(BarGraphSource::Progress);
+        } else {
+            bars.push(BarGraphSource::Heater(name.to_owned()));
+        }
+    }
+    let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
+    let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
+    Ok(BarGraphConfig { bars, colors, background })
 }
 
 fn parse_wled_effect(table: &Map<String, Value>) -> Result<WledEffectConfig, String> {
@@ -1576,6 +1689,48 @@ icon = "unknown_icon"
 type = "icon"
 sprite = ["##", "#"]
 "###;
+        let (cfg, warnings) = parse_toml_file(bad).unwrap();
+        assert!(cfg.animations.is_empty());
+        assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn parses_text_and_bar_graph_configs() {
+        let toml = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { info = [8, 0, 32, 8], meters = [0, 0, 8, 8] }
+
+[lighting.scene.printing]
+"panel.info" = { type = "text", text = "{progress}%", color = "#ffffff", scroll = "auto", align = "right", period = "4s" }
+"panel.meters" = { type = "bar_graph", bars = ["heater_bed", "extruder", "progress"], colors = ["#0066ff", "#ff2200"] }
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let AnimationKind::Text(t) = &cfg.scenes["printing"].bindings[0].applied.kind else { panic!() };
+        assert_eq!(t.text, "{progress}%");
+        assert_eq!(t.scroll, TextScroll::Auto);
+        assert_eq!(t.align, TextAlign::Right);
+        assert_eq!(t.period_secs, 4.0);
+        let AnimationKind::BarGraph(bg) = &cfg.scenes["printing"].bindings[1].applied.kind else { panic!() };
+        assert_eq!(
+            bg.bars,
+            vec![
+                BarGraphSource::Heater("heater_bed".into()),
+                BarGraphSource::Heater("extruder".into()),
+                BarGraphSource::Progress,
+            ]
+        );
+
+        let bad = r##"
+[lighting.animation.bad_text]
+type = "text"
+
+[lighting.animation.bad_bars]
+type = "bar_graph"
+bars = []
+"##;
         let (cfg, warnings) = parse_toml_file(bad).unwrap();
         assert!(cfg.animations.is_empty());
         assert_eq!(warnings.len(), 2);
