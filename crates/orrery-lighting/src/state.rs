@@ -121,7 +121,9 @@ pub fn apply_scene_to_targets(
     controllers: &BTreeMap<String, ControllerConfig>,
 ) {
     for binding in &scene.bindings {
-        if let Some(new_bounds) = target_bounds(controllers, &binding.target) {
+        if binding.target.segment.is_none() {
+            active_targets.retain(|existing_target, _| existing_target.controller != binding.target.controller);
+        } else if let Some(new_bounds) = target_bounds(controllers, &binding.target) {
             active_targets.retain(|existing_target, _| {
                 if existing_target.controller != binding.target.controller {
                     return true;

@@ -372,6 +372,12 @@ pub struct BarGraphConfig {
     pub background: Color,
 }
 
+/// Explicit WLED preset activation (`POST /json/state` `{"ps": <slot>}`) for a whole controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WledPresetConfig {
+    pub preset: u8,
+}
+
 /// Supported animation types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnimationKind {
@@ -387,6 +393,7 @@ pub enum AnimationKind {
     Text(TextConfig),
     BarGraph(BarGraphConfig),
     Wled(WledEffectConfig),
+    WledPreset(WledPresetConfig),
 }
 
 /// Reusable, target-free animation definition.
@@ -654,14 +661,7 @@ fn parse_controller(name: &str, table: &Map<String, Value>) -> Result<Controller
 
         let endpoint = parse_controller_endpoint(host_raw, port_override)?;
 
-        let preset_slot = match table.get("preset_slot") {
-            None => None,
-            Some(Value::Number(n)) => {
-                let slot = n.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| (1..=250).contains(&v));
-                Some(slot.ok_or_else(|| format!("preset_slot: expected an integer 1..=250, got {n}"))?)
-            }
-            Some(other) => return Err(format!("preset_slot: expected an integer 1..=250, got {other}")),
-        };
+        let preset_slot = parse_optional_preset_id(table, "preset_slot")?;
         let preset_scene = match table.get("preset_scene") {
             None => None,
             Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_ascii_lowercase()),
@@ -826,9 +826,14 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         "text" => AnimationKind::Text(parse_text(table)?),
         "bar_graph" => AnimationKind::BarGraph(parse_bar_graph(table)?),
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
+        "wled_preset" => {
+            let preset = parse_optional_preset_id(table, "preset")?
+                .ok_or_else(|| "wled_preset: preset slot (1..=250) is required".to_owned())?;
+            AnimationKind::WledPreset(WledPresetConfig { preset })
+        }
         other => {
             return Err(format!(
-                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, text, bar_graph, wled"
+                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, text, bar_graph, wled, wled_preset"
             ));
         }
     };
@@ -901,6 +906,17 @@ fn parse_scene(
         }
         let applied =
             parse_scene_target_value(name, key, value, animations, scene_brightness, scene_transition, through_blank)?;
+        if matches!(applied.kind, AnimationKind::WledPreset(_)) {
+            if target.segment.is_some() {
+                return Err(format!(
+                    "target {key:?}: wled_preset must target the whole controller (for example {:?}), not a segment",
+                    target.controller
+                ));
+            }
+            if !matches!(ctrl.backend, BackendKind::Wled { .. }) {
+                return Err(format!("target {key:?}: wled_preset is only supported on WLED controllers"));
+            }
+        }
         raw_bindings.push((target, applied));
     }
 
@@ -932,7 +948,7 @@ fn parse_scene(
     // receives overlapping segments when another scene later updates a single segment.
     let mut bindings = Vec::new();
     for (target, applied) in raw_bindings {
-        if target.segment.is_none() {
+        if target.segment.is_none() && !matches!(applied.kind, AnimationKind::WledPreset(_)) {
             let ctrl = &controllers[&target.controller];
             let segs: Vec<(&String, &SegmentBounds)> = ctrl.segments.iter().collect();
             let has_overlap = (0..segs.len()).any(|i| (i + 1..segs.len()).any(|j| segs[i].1.intersects(segs[j].1)));
@@ -1035,6 +1051,17 @@ fn resolve_applied(
         reverse: override_reverse.or(def.reverse).unwrap_or(false),
         transition_secs,
         through_blank,
+    }
+}
+
+fn parse_optional_preset_id(table: &Map<String, Value>, key: &str) -> Result<Option<u8>, String> {
+    match table.get(key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => {
+            let slot = n.as_u64().and_then(|v| u8::try_from(v).ok()).filter(|&v| (1..=250).contains(&v));
+            Ok(Some(slot.ok_or_else(|| format!("{key}: expected an integer 1..=250, got {n}"))?))
+        }
+        Some(other) => Err(format!("{key}: expected an integer 1..=250, got {other}")),
     }
 }
 
@@ -1802,5 +1829,39 @@ transition = "2s"
         assert_eq!(cfg.scenes["auto_short"].through_blank, None);
         assert!((cfg.scenes["auto_short"].bindings[0].applied.transition_secs - 0.1).abs() < 1e-9);
         assert!((cfg.scenes["long_swap"].bindings[0].applied.transition_secs - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_wled_preset_whole_controller_only() {
+        let ok = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { icon = [0, 0, 8, 8], info = [8, 0, 32, 8] }
+
+[lighting.scene.idle]
+on = "standby"
+"panel" = { type = "wled_preset", preset = 6 }
+"##;
+        let (cfg, warnings) = parse_toml_file(ok).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(cfg.scenes["idle"].bindings.len(), 1);
+        assert_eq!(cfg.scenes["idle"].bindings[0].target, Target::parse("panel").unwrap());
+        assert_eq!(
+            cfg.scenes["idle"].bindings[0].applied.kind,
+            AnimationKind::WledPreset(WledPresetConfig { preset: 6 })
+        );
+
+        let bad_seg = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+segments = { a = [0, 8] }
+
+[lighting.scene.idle]
+"panel.a" = { type = "wled_preset", preset = 6 }
+"##;
+        let (cfg, warnings) = parse_toml_file(bad_seg).unwrap();
+        assert!(!cfg.scenes.contains_key("idle"));
+        assert!(warnings[0].contains("whole controller"));
     }
 }

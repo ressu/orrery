@@ -124,6 +124,7 @@ pub fn render_klipper_updates(
                     AnimationKind::Text(_) => "text",
                     AnimationKind::BarGraph(_) => "bar_graph",
                     AnimationKind::Wled(_) => "wled",
+                    AnimationKind::WledPreset(_) => "wled_preset",
                     _ => "unknown",
                 };
                 warnings.push(format!(

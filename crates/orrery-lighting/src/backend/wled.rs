@@ -647,6 +647,9 @@ pub fn build_deploy_state(
 ) -> (Value, Vec<String>) {
     let mut warnings = Vec::new();
     let tt = segments.iter().map(|s| s.transition_ds).max().unwrap_or(5);
+    if let Some(RenderedFrame::WledPreset { preset }) = frames.first() {
+        return (json!({ "on": true, "tt": tt, "ps": preset }), warnings);
+    }
     let mut segs: Vec<Value> = segments
         .iter()
         .zip(frames)
@@ -708,6 +711,7 @@ pub fn build_deploy_state(
                     obj.insert("frz".into(), json!(false));
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
                 }
+                RenderedFrame::WledPreset { .. } => {}
             }
             Value::Object(obj)
         })
@@ -771,7 +775,7 @@ pub fn frame_uses_pixel_buffer(seg: &BoundSegment, frame: &RenderedFrame) -> boo
                 SegmentBounds::Linear { .. } => false,
             },
         },
-        RenderedFrame::Effect(_) => false,
+        RenderedFrame::Effect(_) | RenderedFrame::WledPreset { .. } => false,
     }
 }
 
@@ -785,6 +789,13 @@ pub fn build_delta_state(
 ) -> Option<(Value, Vec<String>)> {
     let mut changed = Vec::new();
     let mut warnings = Vec::new();
+    if let Some(RenderedFrame::WledPreset { preset }) = current.first() {
+        if previous == current {
+            return None;
+        }
+        let tt = segments.iter().map(|s| s.transition_ds).max().unwrap_or(5);
+        return Some((json!({ "on": true, "tt": tt, "ps": preset }), warnings));
+    }
     let mut tt = 0u16;
     for ((seg, prev), cur) in segments.iter().zip(previous).zip(current) {
         if prev == cur {
@@ -823,6 +834,7 @@ pub fn build_delta_state(
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
             }
+            RenderedFrame::WledPreset { .. } => {}
         }
         changed.push(Value::Object(obj));
     }
@@ -1146,5 +1158,28 @@ segments = { meters = [0, 0, 4, 4], info = [8, 0, 32, 8] }
 
         let fade_in = build_segment_brightness_state(&segs, 5, false);
         assert_eq!(fade_in, json!({ "tt": 5, "seg": [{ "id": 0, "bri": 128 }] }));
+    }
+
+    #[test]
+    fn builds_wled_preset_deploy_and_delta_payloads() {
+        let caps = test_caps(256);
+        let segs = vec![BoundSegment {
+            seg_id: 0,
+            animation_name: "idle:panel".into(),
+            bounds: SegmentBounds::rect(0, 0, 32, 8),
+            brightness: 255,
+            reverse: false,
+            transition_ds: 5,
+        }];
+        let frames = vec![RenderedFrame::WledPreset { preset: 6 }];
+        let (deploy, warnings) = build_deploy_state(&caps, &segs, &frames, 2);
+        assert!(warnings.is_empty());
+        assert_eq!(deploy, json!({ "on": true, "tt": 5, "ps": 6 }));
+
+        let prev = vec![RenderedFrame::WledPreset { preset: 5 }];
+        let (delta, delta_warnings) = build_delta_state(&caps, &segs, &prev, &frames).unwrap();
+        assert!(delta_warnings.is_empty());
+        assert_eq!(delta, json!({ "on": true, "tt": 5, "ps": 6 }));
+        assert!(build_delta_state(&caps, &segs, &frames, &frames).is_none());
     }
 }

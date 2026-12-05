@@ -959,7 +959,13 @@ impl Lighting {
                     {
                         let half_secs = total_secs.max(MIN_THROUGH_BLANK_TRANSITION_SECS) / 2.0;
                         let half_ds = transition_to_deciseconds(half_secs).max(2);
-                        let fade_out = build_segment_brightness_state(&deployed.bound, half_ds, true);
+                        let prev_is_preset =
+                            deployed.last_frames.iter().any(|f| matches!(f, RenderedFrame::WledPreset { .. }));
+                        let fade_out = if prev_is_preset {
+                            json!({ "tt": half_ds, "bri": 0 })
+                        } else {
+                            build_segment_brightness_state(&deployed.bound, half_ds, true)
+                        };
                         client.post_state(&fade_out).await?;
                         let interrupted = tokio::select! {
                             () = tokio::time::sleep(Duration::from_secs_f64(half_secs)) => false,
@@ -973,7 +979,14 @@ impl Lighting {
                         if interrupted {
                             continue;
                         }
-                        if !bound.is_empty() {
+                        let next_is_preset =
+                            current_frames.iter().any(|f| matches!(f, RenderedFrame::WledPreset { .. }));
+                        if next_is_preset {
+                            if let Some(obj) = payload.as_object_mut() {
+                                obj.insert("tt".into(), json!(half_ds));
+                            }
+                            client.post_state(&payload).await?;
+                        } else if !bound.is_empty() {
                             zero_segment_brightness(&mut payload);
                             client.post_state(&payload).await?;
                             let fade_in = build_segment_brightness_state(&bound, half_ds, false);
@@ -1051,8 +1064,10 @@ fn resolve_through_blank_secs(
         || prev_bound.iter().zip(next_bound).any(|(a, b)| a.seg_id != b.seg_id || a.bounds != b.bounds);
     let has_pixel_frame = prev_bound.iter().zip(prev_frames).any(|(s, f)| frame_uses_pixel_buffer(s, f))
         || next_bound.iter().zip(next_frames).any(|(s, f)| frame_uses_pixel_buffer(s, f));
+    let has_preset_transition = prev_frames.iter().any(|f| matches!(f, RenderedFrame::WledPreset { .. }))
+        || next_frames.iter().any(|f| matches!(f, RenderedFrame::WledPreset { .. }));
 
-    if !(layout_changed || has_pixel_frame) {
+    if !(layout_changed || has_pixel_frame || has_preset_transition) {
         return None;
     }
 

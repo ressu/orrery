@@ -51,6 +51,8 @@ pub enum RenderedFrame {
     BarGraph { bars: Vec<(u16, Color)>, background: Color },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
+    /// A saved WLED preset activated on the whole controller (`POST /json/state` `{"ps": preset}`).
+    WledPreset { preset: u8 },
 }
 
 fn bar_fill_and_color(fraction: f64, colors: &[Color]) -> (u16, Color) {
@@ -161,6 +163,7 @@ pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elap
             intensity: Some(w.intensity),
             option_1: None,
         }),
+        AnimationKind::WledPreset(p) => RenderedFrame::WledPreset { preset: p.preset },
     }
 }
 
