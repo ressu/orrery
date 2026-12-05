@@ -730,6 +730,34 @@ pub fn build_deploy_state(
     (payload, warnings)
 }
 
+/// Builds a `POST /json/state` payload that fades `segments` either down to `0` (`dim_to_zero`)
+/// or up to each segment's configured brightness over `transition_ds` deciseconds.
+pub fn build_segment_brightness_state(segments: &[BoundSegment], transition_ds: u16, dim_to_zero: bool) -> Value {
+    let segs: Vec<Value> =
+        segments.iter().map(|s| json!({ "id": s.seg_id, "bri": if dim_to_zero { 0 } else { s.brightness } })).collect();
+    json!({
+        "tt": transition_ds,
+        "seg": segs,
+    })
+}
+
+/// Modifies a `build_deploy_state` payload in place so new segments deploy dark (`bri: 0`,
+/// `tt: 0`) before a subsequent `build_segment_brightness_state(..., false)` fade-in.
+pub fn zero_segment_brightness(payload: &mut Value) {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("tt".into(), json!(0));
+        if let Some(segs) = obj.get_mut("seg").and_then(Value::as_array_mut) {
+            for seg in segs {
+                if let Some(seg_obj) = seg.as_object_mut()
+                    && seg_obj.get("on").and_then(Value::as_bool) == Some(true)
+                {
+                    seg_obj.insert("bri".into(), json!(0));
+                }
+            }
+        }
+    }
+}
+
 /// Builds a minimal incremental `POST /json/state` update containing only changed segments when
 /// the bound segment layout is unchanged. Returns `None` when every segment matches `previous`.
 pub fn build_delta_state(
@@ -1069,5 +1097,37 @@ segments = { meters = [0, 0, 4, 4], info = [8, 0, 32, 8] }
         assert!(delta_warnings.is_empty(), "{delta_warnings:?}");
         assert_eq!(delta["seg"][0]["fx"], 5);
         assert_eq!(delta["seg"][0]["n"], "HEATING BED 60/60");
+    }
+
+    #[test]
+    fn builds_through_blank_fade_out_dark_deploy_and_fade_in_payloads() {
+        let segs = vec![BoundSegment {
+            seg_id: 0,
+            animation_name: "icon".into(),
+            bounds: SegmentBounds::rect(0, 0, 8, 8),
+            brightness: 128,
+            reverse: false,
+            transition_ds: 10,
+        }];
+        let fade_out = build_segment_brightness_state(&segs, 5, true);
+        assert_eq!(fade_out, json!({ "tt": 5, "seg": [{ "id": 0, "bri": 0 }] }));
+
+        let caps = test_caps(64);
+        let frames = vec![RenderedFrame::Effect(EffectFrame {
+            effect_name: "Solid".into(),
+            palette_name: None,
+            colors: vec![Color::WHITE],
+            speed: None,
+            intensity: None,
+            option_1: None,
+        })];
+        let (mut deploy, warnings) = build_deploy_state(&caps, &segs, &frames, 1);
+        assert!(warnings.is_empty());
+        zero_segment_brightness(&mut deploy);
+        assert_eq!(deploy["tt"], 0);
+        assert_eq!(deploy["seg"][0]["bri"], 0);
+
+        let fade_in = build_segment_brightness_state(&segs, 5, false);
+        assert_eq!(fade_in, json!({ "tt": 5, "seg": [{ "id": 0, "bri": 128 }] }));
     }
 }

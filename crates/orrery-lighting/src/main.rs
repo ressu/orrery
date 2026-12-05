@@ -28,11 +28,13 @@ use animation::{RenderedFrame, evaluate_applied, evaluate_applied_at, evaluate_b
 use backend::klipper::{bind_klipper_segments, fetch_led_count, render_klipper_updates, send_led_updates};
 use backend::wled::{
     BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state,
-    preset_matches_tag, preset_tag, quantize_frames,
+    build_segment_brightness_state, preset_matches_tag, preset_tag, quantize_frames, transition_to_deciseconds,
+    zero_segment_brightness,
 };
 use config::{
     AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, ControllerEndpoint, ControllerPreset,
-    DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS, LightingConfig, MaxTemp, Target, Trigger, parse_toml_file,
+    DEFAULT_BRIGHTNESS, DEFAULT_TRANSITION_SECS, LightingConfig, MIN_THROUGH_BLANK_TRANSITION_SECS, MaxTemp, Target,
+    Trigger, parse_toml_file,
 };
 use state::{PrinterStatus, SensorReading, apply_scene_to_targets, matching_auto_scene};
 
@@ -941,12 +943,43 @@ impl Lighting {
 
             if bound != deployed.bound || applied_list != deployed.applied {
                 let prev_count = deployed.bound.len();
-                let (payload, deploy_warnings) =
+                let (mut payload, deploy_warnings) =
                     build_deploy_state(&deployed.caps, &bound, &current_frames, prev_count);
                 warnings.extend(deploy_warnings);
                 if !bound.is_empty() || prev_count > 0 {
-                    tracing::debug!("Deploying scene update to WLED controller {}: {payload}", controller.name);
-                    client.post_state(&payload).await?;
+                    let through_blank_secs =
+                        applied_list.iter().filter(|a| a.through_blank).map(|a| a.transition_secs).reduce(f64::max);
+                    if !deployed.bound.is_empty()
+                        && let Some(total_secs) = through_blank_secs
+                    {
+                        let half_secs = total_secs.max(MIN_THROUGH_BLANK_TRANSITION_SECS) / 2.0;
+                        let half_ds = transition_to_deciseconds(half_secs).max(2);
+                        let fade_out = build_segment_brightness_state(&deployed.bound, half_ds, true);
+                        client.post_state(&fade_out).await?;
+                        let interrupted = tokio::select! {
+                            () = tokio::time::sleep(Duration::from_secs_f64(half_secs)) => false,
+                            res = targets_rx.changed() => {
+                                if res.is_err() {
+                                    return Ok(());
+                                }
+                                true
+                            }
+                        };
+                        if interrupted {
+                            continue;
+                        }
+                        if !bound.is_empty() {
+                            zero_segment_brightness(&mut payload);
+                            client.post_state(&payload).await?;
+                            let fade_in = build_segment_brightness_state(&bound, half_ds, false);
+                            client.post_state(&fade_in).await?;
+                        } else {
+                            client.post_state(&payload).await?;
+                        }
+                    } else {
+                        tracing::debug!("Deploying scene update to WLED controller {}: {payload}", controller.name);
+                        client.post_state(&payload).await?;
+                    }
                     last_send = Instant::now();
                 }
                 deployed.bound = bound;
@@ -1211,6 +1244,7 @@ async fn run_preview(
                 brightness: def.brightness.unwrap_or(DEFAULT_BRIGHTNESS),
                 reverse: def.reverse.unwrap_or(false),
                 transition_secs: def.transition_secs.unwrap_or(DEFAULT_TRANSITION_SECS),
+                through_blank: false,
             };
             if target.segment.is_none() && !ctrl.segments.is_empty() {
                 ctrl.segments
