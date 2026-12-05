@@ -61,9 +61,10 @@ Each table defines one LED controller on the local network.
 
 | Option | Default | What it does |
 |---|---|---|
-| `backend` | `"wled"` | Controller driver (`"wled"`, targeting stock WLED 0.15.x) |
-| `host` | required | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
-| `port` | `80` | Optional HTTP port override |
+| `backend` | `"wled"` | Controller driver (`"wled"` for WLED 0.15.x, or `"klipper"` for Klipper-attached LEDs via `[orrery]`) |
+| `host` | required (`wled`) | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
+| `port` | `80` (`wled`) | Optional HTTP port override |
+| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`; requires `klipper/orrery.py` `[orrery]`) |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 | `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |
@@ -219,7 +220,9 @@ Override precedence: **per-target override → scene setting → animation defau
 |---|---|---|
 | `error` | `100` | Klippy shutdown/error (`webhooks.state` or `print_stats.state == "error"`) |
 | `paused` | `80` | Print paused (`print_stats.state == "paused"` or `pause_resume.is_paused`) |
+| `homing` | `70` | Printer homing rails (`orrery.homing` from optional `klipper/orrery.py`) |
 | `heating` or `heating[<heater>]` | `60` | Any Klipper heater (or only `<heater>`, comma-separated for multiple) has `target > 0` and `temperature < target - 2.0` |
+| `display_activity` | `55` | Debounced `[display]` encoder/button input (`orrery.display_activity` from optional `klipper/orrery.py`) |
 | `printing` | `50` | Print in progress (`print_stats.state == "printing"`) |
 | `complete` (alias `done`) | `40` | Print finished (`print_stats.state == "complete"`) |
 | `cancelled` | `40` | Print cancelled (`print_stats.state == "cancelled"`) |

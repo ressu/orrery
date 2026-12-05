@@ -257,17 +257,15 @@ next = "standby"
 
 ## Left for later
 
+- **Conditional scene transitions / trigger guards:** allow `duration` / `next` timers or
+  triggers to check active state conditions before transitioning (for example, preventing a
+  `display_on` -> `display_sleep` timeout from dimming the display while `printing` is active).
 - **API-key auth for remote WebSocket agents:** allow `orrery-agent` (and `orrery-lighting`) to
   authenticate with an API key when connecting over `ws://`/`wss://` to a remote Orrery instance
   outside trusted local networks.
-- **Klipper-provided lights & display blanking:** future design item (user, 2026-12-04) to cover
-  Klipper-attached LEDs/neopixels (such as BlueV2's `LCD` neopixel controlling screen backlight
-  and dial LED) so idle/standby scenes can dim displays and wake on dial touch or print start
-  without spamming Klipper's G-code console.
-- **Optional Klipper plugin for explicit triggers:** open todo (user, 2026-12-04) to add an
-  optional Klipper extras module that exports explicit printer events/triggers (such as homing,
-  bed meshing, QGL, Z-tilt, or filament runout) directly back to Orrery without requiring manual
-  G-code macro wrappers.
+- **Klipper-provided lights & display blanking:** implemented via `backend = "klipper"` +
+  `klipper/orrery.py` (`[orrery]`) for silent `orrery/set_led` updates and debounced
+  `display_activity` / `homing` triggers.
 - **Display grids (2D LED matrices):** open question (user, 2026-12-03) whether to support 2D LED
   grids/matrices in the future (e.g., WLED's 2D matrix layouts, icons, text, or 2D meters) and how
   that would extend controller geometry and target definitions beyond 1D `[start, stop)` segments.
