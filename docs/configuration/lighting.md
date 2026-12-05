@@ -61,10 +61,10 @@ Each table defines one LED controller on the local network.
 
 | Option | Default | What it does |
 |---|---|---|
-| `backend` | `"wled"` | Controller driver (`"wled"` for WLED 0.15.x, or `"klipper"` for Klipper-attached LEDs via `[orrery]`) |
+| `backend` | `"wled"` | Controller driver (`"wled"` for WLED over HTTP, or `"klipper"` for Klipper-attached LEDs via the Orrery Klipper plugin) |
 | `host` | required (`wled`) | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` (`wled`) | Optional HTTP port override |
-| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`; requires `[orrery]` in `printer.cfg`, linked by `sudo ~/orrery/orrery setup` when `[lighting.*]` or `[setup] klipper_plugin = true` is set) |
+| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`); see [Klipper LEDs & plugin setup](#klipper-leds--plugin-setup) |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 | `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |
@@ -86,17 +86,17 @@ also accepts optional defaults that a scene or per-target binding can override:
 
 ### Visual guide to animation types
 
-| Type | Strip preview | Best used for |
-|---|---|---|
-| `solid` | `[██████████]` steady single color | Work lights, `ready`, `complete` |
-| `breathe` | `[░░▒▒▓▓██▓▓▒▒░░]` smooth pulse | `standby`, `paused`, `ready` |
-| `blink` | `[██████████] ⇄ [░░░░░░░░░░]` crisp flash | `error`, filament runout, alerts |
-| `chase` | `[░░███░░░░░] → [░░░░░███░░]` moving pulse | `busy`, purging, loading |
-| `scanner` | `[░▒▓██▓▒░░░] ⇄ [░░░▒▓██▓▒░]` back-and-forth sweep | `homing`, `meshing`, `leveling` |
-| `rainbow` | `[R O Y G B I V]` cycling spectrum | Showcase, `complete` celebration |
-| `thermometer` | `[██████░░░░]` bar + cool→hot color shift | `heating` bed/extruder |
-| `progress` | `[████████░░]` live print completion bar | `printing` |
-| `wled` | Any stock WLED effect by name | Advanced custom looks |
+| Type | Controllers | Strip preview | Best used for |
+|---|---|---|---|
+| `solid` | `wled`, `klipper` | `[██████████]` steady single color | Work lights, `ready`, `complete` |
+| `breathe` | `wled` | `[░░▒▒▓▓██▓▓▒▒░░]` smooth pulse | `standby`, `paused`, `ready` |
+| `blink` | `wled`, `klipper` | `[██████████] ⇄ [░░░░░░░░░░]` crisp flash | `error`, filament runout, alerts |
+| `chase` | `wled` | `[░░███░░░░░] → [░░░░░███░░]` moving pulse | `busy`, purging, loading |
+| `scanner` | `wled` | `[░▒▓██▓▒░░░] ⇄ [░░░▒▓██▓▒░]` back-and-forth sweep | `homing`, `meshing`, `leveling` |
+| `rainbow` | `wled` | `[R O Y G B I V]` cycling spectrum | Showcase, `complete` celebration |
+| `thermometer` | `wled`, `klipper` | `[██████░░░░]` bar + cool→hot color shift | `heating` bed/extruder |
+| `progress` | `wled`, `klipper` | `[████████░░]` live print completion bar | `printing` |
+| `wled` | `wled` | Any stock WLED effect by name | Advanced custom looks |
 
 ### `solid`
 
@@ -297,3 +297,11 @@ When connected over WebSocket, `--config <file>` is required if the server does 
 Klipper remote methods (`lighting_scene`, `lighting_cancel_timer`) and status subscriptions work
 normally. Remote WebSocket connections currently rely on network trust (API-key authentication for
 remote agents is planned).
+
+### Klipper LEDs & plugin setup
+
+Controllers with `backend = "klipper"` (and the `homing` / `display_activity` triggers) use the
+Orrery Klipper plugin (`klipper/orrery.py`). When any `[lighting.*]` section is configured (or
+`[setup] klipper_plugin = true`), `sudo ~/orrery/orrery setup` links `klipper/orrery.py` into
+`~/klipper/klippy/extras/orrery.py`; add `[orrery]` to `printer.cfg` (above `SAVE_CONFIG`) to
+enable it.
