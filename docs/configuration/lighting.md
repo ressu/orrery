@@ -252,7 +252,7 @@ Override precedence: **per-target override → scene setting → animation defau
 | `priority` | trigger default | Tie-breaker when multiple automatic triggers are active |
 | `brightness` | none | Scene-wide brightness override (`0`–`100%`) |
 | `transition` | none | Scene-wide fade-in duration (for example `"0s"` for `error`, `"2s"` for `ready`, or numeric seconds) |
-| `through_blank` | `"auto"` | Fade to black and back in when switching scenes (`"auto"` does this automatically when WLED doesn't support smooth direct transitions; `true` always fades through black; `false` switches immediately; minimum `400ms`) |
+| `through_blank` | `"auto"` | Fade to black and back in when switching scenes (`"auto"` does this automatically when WLED doesn't support smooth direct transitions and `transition` is at least `500ms`; `true` always fades through black with a `500ms` minimum; `false` switches directly) |
 | `duration` | none | Auto-transition timer after entering this scene (for example `"30s"`, `"2m"`, or `120`) |
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
@@ -262,8 +262,7 @@ Override precedence: **per-target override → scene setting → animation defau
 > `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. When WLED
 > doesn't support smooth direct transitions (for example when changing segment layouts or updating
 > pixel-rendered animations like `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`),
-> `through_blank = "auto"` automatically fades out and back in over `transition` (using at least
-> `400ms`).
+> `through_blank = "auto"` automatically fades out and back in over `transition`.
 
 ### Explicit printer-state triggers (`on`)
 
