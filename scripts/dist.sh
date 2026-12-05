@@ -60,8 +60,10 @@ files=(orrery orrery-gpio orrery-import orrery-lighting orrery-spoolman orrery-u
 for name in "${files[@]}"; do
   install -m 755 "target/$target/release/$name" "$stage/$name"
 done
+mkdir -p "$stage/klipper"
+install -m 644 klipper/orrery.py "$stage/klipper/orrery.py"
 install -m 644 LICENSE README.md "$stage/"
-files+=(LICENSE README.md)
+files+=(klipper/orrery.py LICENSE README.md)
 
 archive="orrery-$arch.tar.gz"
 if [ -n "${GITHUB_REPOSITORY:-}" ]; then
