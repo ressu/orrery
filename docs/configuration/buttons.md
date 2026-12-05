@@ -8,19 +8,19 @@ pressed, released, clicked, or held.
 pin = "^gpiochip0/gpio23"
 on_click = ["power.printer_toggle"]
 on_long_press = ["save_state", "shutdown"]
-long_press_time = 2.0
+long_press_time = "2s"
 ```
 
 | Option | Default | What it does |
 |---|---|---|
 | `pin` | required | GPIO line: `^` for pull-up or `~` for pull-down, `!` to invert, optional `gpiochipN/` (default `gpiochip0`), then `gpioN` |
-| `debounce_period` | `0.05` | Seconds the line must stay steady before a change counts (at least `0.01`) |
-| `minimum_event_time` | `0` | Seconds: a change sooner than this after the previous one is ignored |
+| `debounce_period` | `"50ms"` | How long the line must stay steady before a change counts (at least `"10ms"`; accepts duration strings like `"50ms"`, `"0.05s"`, or numeric seconds) |
+| `minimum_event_time` | `"0ms"` | Duration after the previous change during which another change is ignored |
 | `on_press` | none | Actions to run when the button goes down |
 | `on_release` | none | Actions to run when the button comes up |
 | `on_click` | none | Actions to run when the button comes up before `long_press_time` |
 | `on_long_press` | none | Actions to run once the button is held for `long_press_time` |
-| `long_press_time` | `1.0` | Seconds that make a press long |
+| `long_press_time` | `"1s"` | Duration that makes a press long (accepts `"1s"`, `"1500ms"`, or numeric seconds) |
 
 A press is a click or a long press, never both. `on_long_press` runs while the button is still
 held so you know when to let go.
