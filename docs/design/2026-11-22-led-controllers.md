@@ -266,9 +266,9 @@ next = "standby"
 - **Klipper-provided lights & display blanking:** implemented via `backend = "klipper"` +
   `klipper/orrery.py` (`[orrery]`) for silent `orrery/set_led` updates and debounced
   `display_activity` / `homing` triggers.
-- **Display grids (2D LED matrices):** open question (user, 2026-12-03) whether to support 2D LED
-  grids/matrices in the future (e.g., WLED's 2D matrix layouts, icons, text, or 2D meters) and how
-  that would extend controller geometry and target definitions beyond 1D `[start, stop)` segments.
+- **Display grids (2D LED matrices):** designed in
+  [2026-12-05-2d-matrix-lighting.md](2026-12-05-2d-matrix-lighting.md) (`matrix = [w, h]`,
+  rectangular `[x0, y0, x1, y1]` segments, `icon`, `text`, and `bar_graph` over `POST /json/state`).
 - **Safety on disconnect:** revisit what a thermometer or status animation should show when Klippy
   disconnects or shuts down (Stage 1 defaults to `0%`).
 - **Deliberate preset saving & flash wear:** saving compiled presets to controller flash must be an
