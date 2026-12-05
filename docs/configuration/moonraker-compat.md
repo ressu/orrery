@@ -16,7 +16,6 @@ Compatibility is on by default when `moonraker.conf` exists or `[moonraker_compa
 enabled = true
 legacy_key_role = "admin"
 override_user_source = true
-install_service_alias = true
 register_remote_methods = true
 power_operations_as_admin = true
 override_version = "v0.9.0-0-orrery"
@@ -28,7 +27,6 @@ override_version = "v0.9.0-0-orrery"
 | `moonraker_conf` | `moonraker.conf` in `orrery.toml`'s folder | Path to `moonraker.conf`. A relative path is relative to `orrery.toml`'s folder, and `~` is the printer user's home |
 | `legacy_key_role` | `"admin"` | Role of Moonraker's `moonraker` API key. Set `false` to remove that key |
 | `override_user_source` | `true` | Reports local users' source as `moonraker` so Fluidd offers password changes and user deletion |
-| `install_service_alias` | `true` | Makes `sudo orrery setup` alias `moonraker.service` to `orrery.service` |
 | `register_remote_methods` | `true` | Registers Moonraker's remote methods, such as `shutdown_machine`, for Klipper macros; see [Moonraker's remote methods](actions.md#moonrakers-remote-methods) |
 | `power_operations_as_admin` | `true` | Lets Klipper G-code macros run `shutdown_machine` and `reboot_machine` as `admin`. Klipper's connection has the `operator` role and power operations require `admin` by default, so this lets shutdown and reboot macros work while Klipper stays `operator` |
 | `override_version` | unset | Moonraker version reported in `server.info`. Unset gives Mobileraker `v0.9.0-0-orrery-<version>` and other clients `orrery-<version>`. A string sends that version to every client; `false` sends Orrery's version to every client |

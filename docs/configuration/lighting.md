@@ -64,7 +64,7 @@ Each table defines one LED controller on the local network.
 | `backend` | `"wled"` | Controller driver (`"wled"` for WLED 0.15.x, or `"klipper"` for Klipper-attached LEDs via `[orrery]`) |
 | `host` | required (`wled`) | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` (`wled`) | Optional HTTP port override |
-| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`; requires `klipper/orrery.py` `[orrery]`) |
+| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`; requires `[orrery]` in `printer.cfg`, linked by `sudo ~/orrery/orrery setup` when `[lighting.*]` or `[setup] klipper_plugin = true` is set) |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 | `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |

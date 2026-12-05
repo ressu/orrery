@@ -125,10 +125,13 @@ Options used by `sudo ~/orrery/orrery setup`:
 
 | Option | Default | What it does |
 |---|---|---|
+| `install_service_alias` | `true` with Moonraker compatibility | Makes `orrery setup` alias `moonraker.service` to `orrery.service` |
+| `klipper_plugin` | `true` when `[lighting.*]` is configured | Symlinks `klipper/orrery.py` into `~/klipper/klippy/extras/orrery.py` |
 | `log_cleanup` | `false` | Enables daily cleanup of files in `~/printer_data/logs` untouched for 14 days |
 
-Command-line flags (`--log-cleanup` or `--no-log-cleanup`) override `orrery.toml`; see [Removing
-old logs](../install.md#removing-old-logs).
+Command-line flags (`--alias-moonraker` / `--no-alias-moonraker`, `--klipper-plugin` /
+`--no-klipper-plugin`, `--log-cleanup` / `--no-log-cleanup`) override `orrery.toml`; see
+[Installing](../install.md).
 
 ## Feature sections
 

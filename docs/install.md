@@ -39,8 +39,8 @@ setup makes `moonraker.service` another name for Orrery's service. To do that, i
 Moonraker's own service file aside, to `/etc/systemd/system/moonraker.service.orrery-saved`.
 
 To keep Moonraker's service file, add `--no-alias-moonraker`. Later runs of setup keep that
-choice. You can also set `install_service_alias` in `orrery.toml`; see [Moonraker
-compatibility](configuration/moonraker-compat.md).
+choice. You can also set `install_service_alias` under `[setup]` in `orrery.toml`; see
+[Setup configuration](configuration/README.md#setup).
 
 ## Installing by hand
 
