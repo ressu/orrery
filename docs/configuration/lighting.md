@@ -16,7 +16,7 @@ segments = { left = [0, 10], right = [10, 20] }
 [lighting.animation.soft_breathe]
 type = "breathe"
 color = "#0066ff"
-speed = 35
+period = 3.0
 
 [lighting.animation.bed_thermometer]
 type = "thermometer"
@@ -64,7 +64,7 @@ Each table defines one LED controller on the local network.
 | `backend` | `"wled"` | Controller driver (`"wled"` for WLED over HTTP, or `"klipper"` for Klipper-attached LEDs via the Orrery Klipper plugin) |
 | `host` | required (`wled`) | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` (`wled`) | Optional HTTP port override |
-| `led` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`); see [Klipper LEDs & plugin setup](#klipper-leds--plugin-setup) |
+| `device` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`); see [Klipper LEDs & plugin setup](#klipper-leds--plugin-setup) |
 | `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
 | `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |
@@ -109,7 +109,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | Option | Default | What it does |
 |---|---|---|
 | `color` / `colors` | `["#ffffff"]` | Single color or color stops to cycle through |
-| `speed` | `50` | Pulse speed (`0`–`100%`) |
+| `period` | `2.0` | Cycle duration in seconds (WLED clamps values above `10.0`s with a warning) |
 
 ### `blink`
 
@@ -118,7 +118,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `color` | `"#ff2200"` | Active flash color |
 | `background` | `"#000000"` | Off-phase color |
 | `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
-| `speed` | `50` | Blink rate (`0`–`100%`) |
+| `period` | `2.0` | Blink cycle duration in seconds (WLED clamps values above `10.0`s with a warning) |
 | `duty_cycle` | `50` | Percentage of each cycle spent on `color` (`0`–`100%`) |
 
 ### `chase`
@@ -128,7 +128,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `color` | `"#0066ff"` | Pulse color |
 | `background` | `"#000000"` | Background color for inactive LEDs |
 | `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
-| `speed` | `50` | Travel speed (`0`–`100%`) |
+| `period` | `2.0` | Travel cycle duration in seconds (WLED clamps values above `10.0`s with a warning) |
 | `width` | `30` | Pulse width (`0`–`100%`) |
 
 ### `scanner`
@@ -138,7 +138,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `color` | `"#0066ff"` | Scanner color |
 | `background` | `"#000000"` | Background color |
 | `background_brightness` | `15` | Intensity of `background` (`0`–`100%` of segment `brightness`) |
-| `speed` | `50` | Sweep speed (`0`–`100%`) |
+| `period` | `2.0` | Sweep cycle duration in seconds (WLED clamps values above `10.0`s with a warning) |
 | `trail` | `50` | Tail decay length (`0`–`100%`) |
 | `dual` | `false` | Mirror two scanners from opposite ends |
 
@@ -146,7 +146,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 
 | Option | Default | What it does |
 |---|---|---|
-| `speed` | `50` | Cycle speed (`0`–`100%`) |
+| `period` | `2.0` | Cycle duration in seconds (WLED clamps values above `10.0`s with a warning) |
 | `size` | `50` | Wavelength/spread (`0`–`100%`) |
 
 ### `thermometer`
