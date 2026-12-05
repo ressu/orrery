@@ -275,3 +275,13 @@ None. Sections that orrery's agents read, such as `[spoolman]` and `[update_mana
 are Moonraker sections, and the conversion's table lists them like any other. A Moonraker
 section orrery doesn't support yet, such as `[timelapse]`, isn't converted until orrery
 supports it; it goes into the table then.
+
+## Left for later
+
+- **Do not pass through unsupported `moonraker.conf` options in `server.config`:**
+  [config.rs](../../crates/orrery/src/config.rs) (`Config::orig`) currently passes raw
+  `moonraker.conf` sections and options through to `server.config`, and
+  [moonraker-compat.md](../configuration/moonraker-compat.md) documents that behavior. Moonraker
+  compatibility is meant to help users convert/migrate, not act as a passthrough for options
+  Orrery doesn't understand—stop exposing unsupported `moonraker.conf` sections and options in
+  `server.config` (and update `moonraker-compat.md` to match).
