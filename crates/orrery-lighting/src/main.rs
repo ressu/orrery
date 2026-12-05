@@ -1058,7 +1058,7 @@ fn resolve_through_blank_secs(
 
     next_applied
         .iter()
-        .filter(|a| a.through_blank.is_none() && a.transition_secs > 0.0)
+        .filter(|a| a.through_blank.is_none() && a.transition_secs >= MIN_THROUGH_BLANK_TRANSITION_SECS)
         .map(|a| a.transition_secs)
         .reduce(f64::max)
 }

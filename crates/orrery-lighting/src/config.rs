@@ -21,7 +21,7 @@ pub const DEFAULT_MAX_TEMP: f64 = 70.0;
 pub const DEFAULT_TRANSITION_SECS: f64 = 0.5;
 /// Minimum total transition duration (in seconds) when `through_blank = true` splits the fade
 /// into a fade-out to black followed by a fade-in to the new scene.
-pub const MIN_THROUGH_BLANK_TRANSITION_SECS: f64 = 0.4;
+pub const MIN_THROUGH_BLANK_TRANSITION_SECS: f64 = 0.5;
 /// Default brightness percentage (0–100%).
 pub const DEFAULT_BRIGHTNESS: u8 = 100;
 /// Default unfilled background intensity percentage (0–100%) for bar animations.
@@ -1026,7 +1026,6 @@ fn resolve_applied(
         override_transition.or(scene_transition).or(def.transition_secs).unwrap_or(DEFAULT_TRANSITION_SECS);
     let transition_secs = match through_blank {
         Some(true) => raw_transition.max(MIN_THROUGH_BLANK_TRANSITION_SECS),
-        None if raw_transition > 0.0 => raw_transition.max(MIN_THROUGH_BLANK_TRANSITION_SECS),
         _ => raw_transition,
     };
     AppliedAnimation {
@@ -1783,6 +1782,10 @@ through_blank = true
 transition = "100ms"
 "case" = { type = "solid", color = "#ffffff" }
 
+[lighting.scene.auto_short]
+transition = "100ms"
+"case" = { type = "solid", color = "#0000ff" }
+
 [lighting.scene.long_swap]
 through_blank = true
 transition = "2s"
@@ -1796,6 +1799,8 @@ transition = "2s"
             (cfg.scenes["fade_swap"].bindings[0].applied.transition_secs - MIN_THROUGH_BLANK_TRANSITION_SECS).abs()
                 < 1e-9
         );
+        assert_eq!(cfg.scenes["auto_short"].through_blank, None);
+        assert!((cfg.scenes["auto_short"].bindings[0].applied.transition_secs - 0.1).abs() < 1e-9);
         assert!((cfg.scenes["long_swap"].bindings[0].applied.transition_secs - 2.0).abs() < 1e-9);
     }
 }
