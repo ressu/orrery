@@ -65,7 +65,8 @@ Each table defines one LED controller on the local network.
 | `host` | required (`wled`) | Controller IP address or hostname (optionally with `:port`, default port `80`; `.local` tries Avahi D-Bus then the system resolver) |
 | `port` | `80` (`wled`) | Optional HTTP port override |
 | `device` | required (`klipper`) | Klipper `printer.cfg` LED section name (for example `"neopixel LCD"` or `"led case"`); see [Klipper LEDs & plugin setup](#klipper-leds--plugin-setup) |
-| `segments` | none | Named LED ranges `{ name = [start, stop] }` (half-open `[start, stop)`) |
+| `matrix` | none | Optional 2D WLED panel dimensions `[width, height]` (validated against WLED's configured 2D matrix) |
+| `segments` | none | Named LED ranges: 1D `{ name = [start, stop] }` or 2D `{ name = [x0, y0, x1, y1] }` (half-open bounds). Regions on a controller may overlap across different scenes, but a single scene cannot bind overlapping targets |
 | `preset_slot` | none | Optional WLED flash preset slot (`1`–`250`) to save `preset_scene` into (hash-checked to avoid flash wear) |
 | `preset_scene` | none | Scene to save into `preset_slot` (required when `preset_slot` is set) |
 | `preset_autoboot` | `true` | Automatically configure WLED's startup preset (`bootps`) to `preset_slot` when it differs |
@@ -159,6 +160,7 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `colors` | `["#0066ff", "#ff2200"]` | Cool → hot color stops (or `color = "#rrggbb"` for a single color) |
 | `background` | `colors[0]` | Color for the unfilled portion of the strip (set `"#000000"` for off) |
 | `background_brightness` | `15` | Intensity of the unfilled background (`0`–`100%` of segment `brightness`) |
+| `orientation` | auto | Fill direction on 2D matrix segments: `"horizontal"` or `"vertical"` (defaults to horizontal when `width >= height`) |
 
 Each new LED along the bar fades in smoothly as temperature rises. When Klipper is disconnected or
 shut down (or when `max_temp = "target"` and the heater's target is `0`), the thermometer displays
@@ -171,6 +173,7 @@ shut down (or when `max_temp = "target"` and the heater's target is `0`), the th
 | `colors` | `["#0066ff", "#00cc66"]` | Start → complete color stops (or `color = "#rrggbb"`) |
 | `background` | `colors[0]` | Color for the unfilled portion of the strip (set `"#000000"` for off) |
 | `background_brightness` | `15` | Intensity of the unfilled background (`0`–`100%` of segment `brightness`) |
+| `orientation` | auto | Fill direction on 2D matrix segments: `"horizontal"` or `"vertical"` (defaults to horizontal when `width >= height`) |
 
 ### `wled` (advanced pass-through)
 
