@@ -188,6 +188,32 @@ Displays a crisp pixel sprite centered in a 2D WLED segment. Set either `icon` o
 | `background_brightness` | `15` | Intensity of the background (`0`–`100%` of segment `brightness`) |
 | `period` | none | Optional blink cycle duration (for example `"1s"` on `alert`) |
 
+### `text` (2D matrix)
+
+Displays static or scrolling text on a 2D WLED segment. Supports `{progress}` (`0`–`100`),
+`{print_state}`, `{<heater>.temp}`, and `{<heater>.target}` template placeholders.
+
+| Option | Default | What it does |
+|---|---|---|
+| `text` | required | Static string or template (for example `"{heater_bed.temp}/{heater_bed.target}"` or `"{progress}%"`) |
+| `color` | `"#ffffff"` | Text color |
+| `background` | `"#000000"` | Background color |
+| `background_brightness` | `15` | Intensity of the background (`0`–`100%` of segment `brightness`) |
+| `scroll` | `"auto"` | `"auto"` (scroll via WLED `"Scrolling Text"` when wider than segment, static `3×5` pixels when it fits), `true`, or `false` |
+| `align` | `"center"` | `"left"`, `"center"`, or `"right"` for static rendering |
+| `period` | `"3s"` | Scroll cycle duration when scrolling |
+
+### `bar_graph` (2D matrix)
+
+Renders multiple side-by-side vertical meters inside one 2D WLED segment.
+
+| Option | Default | What it does |
+|---|---|---|
+| `bars` | required | List of sources: heater names (`"heater_bed"`, `"extruder"`) or `"progress"` |
+| `colors` | `["#0066ff", "#ff2200"]` | Fill color stops |
+| `background` | `colors[0]` | Unfilled background color |
+| `background_brightness` | `15` | Intensity of the background (`0`–`100%` of segment `brightness`) |
+
 ### `wled` (advanced pass-through)
 
 Run `orrery-lighting list-effects --host <ip>` to see the exact effect and palette names supported
