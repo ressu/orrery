@@ -1,6 +1,6 @@
 //! Backend-agnostic animation evaluation.
 
-use crate::config::{AnimationKind, AppliedAnimation, BarOrientation, Color, MaxTemp, ThermometerConfig};
+use crate::config::{AnimationKind, AppliedAnimation, BarOrientation, Color, IconBitmap, MaxTemp, ThermometerConfig};
 use crate::state::{PrinterStatus, SensorReading};
 
 /// Speed specification for a rendered effect.
@@ -40,6 +40,8 @@ pub enum RenderedFrame {
         /// Optional explicit fill direction for 2D regions.
         orientation: Option<BarOrientation>,
     },
+    /// A 2D monochrome sprite rendered centered in a rectangular matrix segment via `seg[].i`.
+    Icon { bitmap: IconBitmap, color: Color, background: Color },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
 }
@@ -58,8 +60,13 @@ pub fn evaluate_bar(
     RenderedFrame::Bar { fill_milli, color, background, orientation }
 }
 
-/// Evaluates an applied animation against the current printer status.
+/// Evaluates an applied animation against the current printer status at `elapsed_secs = 0.0`.
 pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> RenderedFrame {
+    evaluate_applied_at(anim, status, 0.0)
+}
+
+/// Evaluates an applied animation against the current printer status and elapsed scene time.
+pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elapsed_secs: f64) -> RenderedFrame {
     match &anim.kind {
         AnimationKind::Solid(c) => RenderedFrame::Effect(EffectFrame {
             effect_name: "Solid".into(),
@@ -113,6 +120,17 @@ pub fn evaluate_applied(anim: &AppliedAnimation, status: &PrinterStatus) -> Rend
         AnimationKind::Progress(p) => {
             let fraction = if status.klippy_connected { status.progress.clamp(0.0, 1.0) } else { 0.0 };
             evaluate_bar(fraction, &p.colors, p.background, p.orientation)
+        }
+        AnimationKind::Icon(ic) => {
+            let on = match ic.period_secs {
+                Some(period) if period > 0.0 => (elapsed_secs.rem_euclid(period)) < (period * 0.5),
+                _ => true,
+            };
+            RenderedFrame::Icon {
+                bitmap: ic.bitmap.clone(),
+                color: if on { ic.color } else { ic.background },
+                background: ic.background,
+            }
         }
         AnimationKind::Wled(w) => RenderedFrame::Effect(EffectFrame {
             effect_name: w.effect.clone(),

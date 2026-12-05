@@ -120,6 +120,7 @@ pub fn render_klipper_updates(
                     AnimationKind::Chase(_) => "chase",
                     AnimationKind::Scanner(_) => "scanner",
                     AnimationKind::Rainbow(_) => "rainbow",
+                    AnimationKind::Icon(_) => "icon",
                     AnimationKind::Wled(_) => "wled",
                     _ => "unknown",
                 };

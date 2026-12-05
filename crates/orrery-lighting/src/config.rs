@@ -307,6 +307,23 @@ pub struct WledEffectConfig {
     pub intensity: u8,
 }
 
+/// A 2D monochrome pixel bitmap (`width * height` row-major booleans; `true` = foreground).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconBitmap {
+    pub width: u16,
+    pub height: u16,
+    pub pixels: Vec<bool>,
+}
+
+/// 2D icon / sprite animation displayed centered in a rectangular matrix segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IconConfig {
+    pub bitmap: IconBitmap,
+    pub color: Color,
+    pub background: Color,
+    pub period_secs: Option<f64>,
+}
+
 /// Supported animation types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnimationKind {
@@ -318,6 +335,7 @@ pub enum AnimationKind {
     Rainbow(RainbowConfig),
     Thermometer(ThermometerConfig),
     Progress(ProgressConfig),
+    Icon(IconConfig),
     Wled(WledEffectConfig),
 }
 
@@ -752,10 +770,11 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
             let orientation = parse_optional_orientation(table)?;
             AnimationKind::Progress(ProgressConfig { colors, background, orientation })
         }
+        "icon" => AnimationKind::Icon(parse_icon(table)?),
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
         other => {
             return Err(format!(
-                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, wled"
+                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, wled"
             ));
         }
     };
@@ -1057,6 +1076,83 @@ fn parse_background(table: &Map<String, Value>, default: Color) -> Result<Color,
     };
     let bg_brightness = parse_percent(table, "background_brightness", DEFAULT_BACKGROUND_BRIGHTNESS)?;
     Ok(base.dimmed(f64::from(bg_brightness) / 100.0))
+}
+
+/// Looks up one of the built-in 8×8 pixel icons by name.
+pub fn builtin_icon(name: &str) -> Option<IconBitmap> {
+    let rows: [&str; 8] = match name.trim().to_ascii_lowercase().as_str() {
+        "flame" => ["...#....", "..##....", "..###...", ".#####..", ".#####..", "###.###.", "###.###.", ".#####.."],
+        "snowflake" => ["#..##..#", ".#.##.#.", "..####..", "########", "########", "..####..", ".#.##.#.", "#..##..#"],
+        "check" => ["........", ".......#", "......##", ".....##.", ".#..##..", ".####...", "..##....", "........"],
+        "pause" => ["........", ".##..##.", ".##..##.", ".##..##.", ".##..##.", ".##..##.", ".##..##.", "........"],
+        "play" => ["........", ".##.....", ".####...", ".######.", ".######.", ".####...", ".##.....", "........"],
+        "home" => ["...##...", "..####..", ".######.", "########", ".######.", ".##..##.", ".##..##.", ".######."],
+        "alert" => ["...##...", "..####..", ".##..##.", ".##..##.", ".######.", ".###.##.", "########", "........"],
+        _ => return None,
+    };
+    parse_sprite_rows(&rows.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).ok()
+}
+
+fn parse_sprite_rows(rows: &[String]) -> Result<IconBitmap, String> {
+    if rows.is_empty() {
+        return Err("sprite must contain at least one row".into());
+    }
+    let width = rows[0].chars().count();
+    if width == 0 {
+        return Err("sprite rows must not be empty".into());
+    }
+    let width_u16 = u16::try_from(width).map_err(|_| "sprite is too wide".to_owned())?;
+    let height_u16 = u16::try_from(rows.len()).map_err(|_| "sprite is too tall".to_owned())?;
+    let mut pixels = Vec::with_capacity(width * rows.len());
+    for (y, row) in rows.iter().enumerate() {
+        if row.chars().count() != width {
+            return Err(format!("sprite row {y} has length {}, expected {width}", row.chars().count()));
+        }
+        for ch in row.chars() {
+            match ch {
+                '#' => pixels.push(true),
+                '.' => pixels.push(false),
+                other => return Err(format!("sprite contains invalid character {other:?}; use '#' and '.'")),
+            }
+        }
+    }
+    Ok(IconBitmap { width: width_u16, height: height_u16, pixels })
+}
+
+fn parse_icon(table: &Map<String, Value>) -> Result<IconConfig, String> {
+    let icon_val = table.get("icon");
+    let sprite_val = table.get("sprite");
+    let bitmap = match (icon_val, sprite_val) {
+        (Some(_), Some(_)) => return Err("icon: set either icon or sprite, not both".into()),
+        (None, None) => return Err("icon: either icon or sprite is required".into()),
+        (Some(v), None) => {
+            let name = v.as_str().ok_or_else(|| "icon: must be a string".to_owned())?;
+            builtin_icon(name).ok_or_else(|| {
+                format!(
+                    "unknown built-in icon {name:?}; expected one of: flame, snowflake, check, pause, play, home, alert"
+                )
+            })?
+        }
+        (None, Some(v)) => {
+            let arr = v.as_array().ok_or_else(|| "sprite: must be an array of row strings".to_owned())?;
+            let mut rows = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| "sprite: each row must be a string".to_owned())?;
+                rows.push(s.to_owned());
+            }
+            parse_sprite_rows(&rows)?
+        }
+    };
+
+    let color = parse_single_color(table, Color::WHITE)?;
+    let background = parse_background(table, Color::BLACK)?;
+    let period_secs = match parse_optional_nonneg_f64(table, "period")? {
+        None => None,
+        Some(p) if p > 0.0 => Some(p),
+        Some(_) => return Err("period must be greater than 0".into()),
+    };
+
+    Ok(IconConfig { bitmap, color, background, period_secs })
 }
 
 fn parse_wled_effect(table: &Map<String, Value>) -> Result<WledEffectConfig, String> {
@@ -1446,5 +1542,42 @@ preset_slot = 1
         let (cfg, warnings) = parse_toml_file(missing_scene).unwrap();
         assert!(!cfg.controllers.contains_key("case"));
         assert!(warnings[0].contains("requires preset_scene"));
+    }
+
+    #[test]
+    fn parses_builtin_and_custom_sprite_icons() {
+        let ok = r####"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { icon = [0, 0, 8, 8], custom = [8, 0, 16, 8] }
+
+[lighting.scene.alert]
+"panel.icon" = { type = "icon", icon = "flame", color = "#ff4400", period = "1s" }
+"panel.custom" = { type = "icon", sprite = [".#.", "###", ".#."], color = "#00ff00", background = "#102030", background_brightness = 50 }
+"####;
+        let (cfg, warnings) = parse_toml_file(ok).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let AnimationKind::Icon(flame) = &cfg.scenes["alert"].bindings[0].applied.kind else { panic!() };
+        assert_eq!(flame.bitmap.width, 8);
+        assert_eq!(flame.bitmap.height, 8);
+        assert_eq!(flame.period_secs, Some(1.0));
+        let AnimationKind::Icon(custom) = &cfg.scenes["alert"].bindings[1].applied.kind else { panic!() };
+        assert_eq!(custom.bitmap.width, 3);
+        assert_eq!(custom.bitmap.height, 3);
+        assert_eq!(custom.background, Color::new(8, 16, 24));
+
+        let bad = r###"
+[lighting.animation.bad_icon]
+type = "icon"
+icon = "unknown_icon"
+
+[lighting.animation.bad_sprite]
+type = "icon"
+sprite = ["##", "#"]
+"###;
+        let (cfg, warnings) = parse_toml_file(bad).unwrap();
+        assert!(cfg.animations.is_empty());
+        assert_eq!(warnings.len(), 2);
     }
 }

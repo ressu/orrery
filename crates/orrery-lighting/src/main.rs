@@ -23,7 +23,7 @@ use orrery_agent::{Agent, AgentBuilder, MethodError};
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 
-use animation::{RenderedFrame, evaluate_applied, evaluate_bar_at_percent};
+use animation::{RenderedFrame, evaluate_applied, evaluate_applied_at, evaluate_bar_at_percent};
 use backend::klipper::{bind_klipper_segments, fetch_led_count, render_klipper_updates, send_led_updates};
 use backend::wled::{
     BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state,
@@ -888,8 +888,19 @@ impl Lighting {
         targets_rx: &mut watch::Receiver<BTreeMap<Target, AppliedAnimation>>,
         status_rx: &mut watch::Receiver<PrinterStatus>,
     ) -> Result<(), String> {
+        let start_time = Instant::now();
         let mut last_send = Instant::now();
         loop {
+            let elapsed = start_time.elapsed().as_secs_f64();
+            let next_tick = deployed
+                .applied
+                .iter()
+                .filter_map(|a| match &a.kind {
+                    AnimationKind::Icon(ic) => ic.period_secs.map(|p| blink_phase_and_delay(elapsed, p, 50).1),
+                    _ => None,
+                })
+                .min();
+
             let targets_changed = tokio::select! {
                 res = targets_rx.changed() => {
                     if res.is_err() {
@@ -903,12 +914,18 @@ impl Lighting {
                     }
                     false
                 }
+                () = async {
+                    match next_tick {
+                        Some(d) => tokio::time::sleep(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => false,
             };
 
             if !targets_changed {
-                let elapsed = last_send.elapsed();
-                if elapsed < MIN_UPDATE_INTERVAL {
-                    tokio::time::sleep(MIN_UPDATE_INTERVAL - elapsed).await;
+                let since_send = last_send.elapsed();
+                if since_send < MIN_UPDATE_INTERVAL {
+                    tokio::time::sleep(MIN_UPDATE_INTERVAL - since_send).await;
                 }
             }
 
@@ -918,7 +935,8 @@ impl Lighting {
                 current_targets.iter().filter(|(t, _)| t.controller == controller.name).collect();
             let (bound, mut warnings) = bind_segments(controller, &ctrl_bindings, &deployed.caps.info);
             let applied_list: Vec<AppliedAnimation> = ctrl_bindings.iter().map(|(_, a)| (*a).clone()).collect();
-            let current_frames = evaluate_for_bound(&bound, &applied_list, &current_status);
+            let current_frames =
+                evaluate_for_bound_at(&bound, &applied_list, &current_status, start_time.elapsed().as_secs_f64());
 
             if bound != deployed.bound || applied_list != deployed.applied {
                 let prev_count = deployed.bound.len();
@@ -964,7 +982,16 @@ fn evaluate_for_bound(
     applied: &[AppliedAnimation],
     status: &PrinterStatus,
 ) -> Vec<RenderedFrame> {
-    let raw: Vec<RenderedFrame> = applied.iter().map(|a| evaluate_applied(a, status)).collect();
+    evaluate_for_bound_at(bound, applied, status, 0.0)
+}
+
+fn evaluate_for_bound_at(
+    bound: &[BoundSegment],
+    applied: &[AppliedAnimation],
+    status: &PrinterStatus,
+    elapsed_secs: f64,
+) -> Vec<RenderedFrame> {
+    let raw: Vec<RenderedFrame> = applied.iter().map(|a| evaluate_applied_at(a, status, elapsed_secs)).collect();
     quantize_frames(bound, &raw)
 }
 

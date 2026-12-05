@@ -12,7 +12,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::animation::{EffectFrame, EffectSpeed, RenderedFrame};
-use crate::config::{AppliedAnimation, BackendKind, BarOrientation, Color, ControllerConfig, SegmentBounds, Target};
+use crate::config::{
+    AppliedAnimation, BackendKind, BarOrientation, Color, ControllerConfig, IconBitmap, SegmentBounds, Target,
+};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -364,6 +366,75 @@ fn bar_ranges(
     }
 }
 
+/// Run-length encodes a flat LED buffer into WLED `seg[].i` triples (`[start, stop, [r, g, b], ...]`).
+pub fn encode_pixel_runs(pixels: &[Color]) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut idx = 0usize;
+    while idx < pixels.len() {
+        let col = pixels[idx];
+        let mut end = idx + 1;
+        while end < pixels.len() && pixels[end] == col {
+            end += 1;
+        }
+        out.extend([json!(idx), json!(end), json!(col.as_array())]);
+        idx = end;
+    }
+    out
+}
+
+/// Rasterizes a monochrome `IconBitmap` centered inside a `width × height` pixel buffer.
+pub fn rasterize_icon(width: u16, height: u16, bitmap: &IconBitmap, color: Color, background: Color) -> Vec<Color> {
+    let w = usize::from(width);
+    let h = usize::from(height);
+    let mut out = vec![background; w * h];
+    if w == 0 || h == 0 || bitmap.width == 0 || bitmap.height == 0 {
+        return out;
+    }
+    let bw = usize::from(bitmap.width);
+    let bh = usize::from(bitmap.height);
+    let dst_x0 = w.saturating_sub(bw) / 2;
+    let dst_y0 = h.saturating_sub(bh) / 2;
+    let src_x0 = bw.saturating_sub(w) / 2;
+    let src_y0 = bh.saturating_sub(h) / 2;
+    let copy_w = w.min(bw);
+    let copy_h = h.min(bh);
+
+    for dy in 0..copy_h {
+        let sy = src_y0 + dy;
+        let ty = dst_y0 + dy;
+        for dx in 0..copy_w {
+            let sx = src_x0 + dx;
+            let tx = dst_x0 + dx;
+            if bitmap.pixels[sy * bw + sx] {
+                out[ty * w + tx] = color;
+            }
+        }
+    }
+    out
+}
+
+fn icon_ranges(
+    seg: &BoundSegment,
+    bitmap: &IconBitmap,
+    color: Color,
+    background: Color,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    match seg.bounds {
+        SegmentBounds::Rect { x0, y0, x1, y1 } => {
+            let pixels = rasterize_icon(x1.saturating_sub(x0), y1.saturating_sub(y0), bitmap, color, background);
+            encode_pixel_runs(&pixels)
+        }
+        SegmentBounds::Linear { .. } => {
+            warnings.push(format!(
+                "Lighting animation {:?}: icon animation requires a 2D matrix segment",
+                seg.animation_name
+            ));
+            Vec::new()
+        }
+    }
+}
+
 fn bar_ranges_1d(len: u16, reverse: bool, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
     let mut out = Vec::with_capacity(9);
     for (s, e, col) in bar_ranges_1d_runs(len, reverse, fill_milli, color, background) {
@@ -515,6 +586,10 @@ pub fn build_deploy_state(
                     obj.insert("rev".into(), json!(false));
                     obj.insert("i".into(), Value::Array(bar_ranges(s, *fill_milli, *color, *background, *orientation)));
                 }
+                RenderedFrame::Icon { bitmap, color, background } => {
+                    obj.insert("rev".into(), json!(false));
+                    obj.insert("i".into(), Value::Array(icon_ranges(s, bitmap, *color, *background, &mut warnings)));
+                }
                 RenderedFrame::Effect(eff) => {
                     obj.insert("frz".into(), json!(false));
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
@@ -562,6 +637,9 @@ pub fn build_delta_state(
         match cur {
             RenderedFrame::Bar { fill_milli, color, background, orientation } => {
                 obj.insert("i".into(), Value::Array(bar_ranges(seg, *fill_milli, *color, *background, *orientation)));
+            }
+            RenderedFrame::Icon { bitmap, color, background } => {
+                obj.insert("i".into(), Value::Array(icon_ranges(seg, bitmap, *color, *background, &mut warnings)));
             }
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
@@ -759,5 +837,44 @@ segments = { left = [0, 0, 8, 8], bottom_bar = [8, 7, 32, 8] }
         assert_eq!(deploy["seg"][1]["startY"], 7);
         assert_eq!(deploy["seg"][1]["stopY"], 8);
         assert_eq!(deploy["seg"][1]["i"], json!([0, 12, [0, 0, 255], 12, 24, [0, 0, 0]]));
+    }
+
+    #[test]
+    fn encodes_centered_2d_icon_and_period_blink_delta() {
+        let toml = r###"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [8, 8]
+segments = { box = [0, 0, 4, 4] }
+
+[lighting.scene.ok]
+"panel.box" = { type = "icon", sprite = ["##", "##"], color = "#ff0000", background = "#000000", period = "1s" }
+"###;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let ctrl = &cfg.controllers["panel"];
+        let bindings: Vec<(&Target, &AppliedAnimation)> =
+            cfg.scenes["ok"].bindings.iter().map(|b| (&b.target, &b.applied)).collect();
+        let mut caps = test_caps(64);
+        caps.info.leds.matrix = Some(WledMatrixInfo { w: 8, h: 8 });
+        let (bound, bind_warnings) = bind_segments(ctrl, &bindings, &caps.info);
+        assert!(bind_warnings.is_empty(), "{bind_warnings:?}");
+
+        let on_frame =
+            crate::animation::evaluate_applied_at(bindings[0].1, &crate::state::PrinterStatus::default(), 0.0);
+        let off_frame =
+            crate::animation::evaluate_applied_at(bindings[0].1, &crate::state::PrinterStatus::default(), 0.6);
+
+        let (deploy, deploy_warnings) = build_deploy_state(&caps, &bound, std::slice::from_ref(&on_frame), 0);
+        assert!(deploy_warnings.is_empty(), "{deploy_warnings:?}");
+        // 2x2 centered in 4x4: row 0 off (0..4), row 1 center (5..7), row 2 center (9..11), row 3 off (12..16).
+        assert_eq!(
+            deploy["seg"][0]["i"],
+            json!([0, 5, [0, 0, 0], 5, 7, [255, 0, 0], 7, 9, [0, 0, 0], 9, 11, [255, 0, 0], 11, 16, [0, 0, 0]])
+        );
+
+        let (delta, delta_warnings) = build_delta_state(&caps, &bound, &[on_frame], &[off_frame]).unwrap();
+        assert!(delta_warnings.is_empty(), "{delta_warnings:?}");
+        assert_eq!(delta["seg"][0]["i"], json!([0, 16, [0, 0, 0]]));
     }
 }
