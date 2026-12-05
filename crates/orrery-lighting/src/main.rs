@@ -28,8 +28,8 @@ use animation::{RenderedFrame, evaluate_applied, evaluate_applied_at, evaluate_b
 use backend::klipper::{bind_klipper_segments, fetch_led_count, render_klipper_updates, send_led_updates};
 use backend::wled::{
     BoundSegment, WledCapabilities, WledClient, bind_segments, build_delta_state, build_deploy_state,
-    build_segment_brightness_state, preset_matches_tag, preset_tag, quantize_frames, transition_to_deciseconds,
-    zero_segment_brightness,
+    build_segment_brightness_state, frame_uses_pixel_buffer, preset_matches_tag, preset_tag, quantize_frames,
+    transition_to_deciseconds, zero_segment_brightness,
 };
 use config::{
     AnimationKind, AppliedAnimation, BackendKind, ControllerConfig, ControllerEndpoint, ControllerPreset,
@@ -947,8 +947,13 @@ impl Lighting {
                     build_deploy_state(&deployed.caps, &bound, &current_frames, prev_count);
                 warnings.extend(deploy_warnings);
                 if !bound.is_empty() || prev_count > 0 {
-                    let through_blank_secs =
-                        applied_list.iter().filter(|a| a.through_blank).map(|a| a.transition_secs).reduce(f64::max);
+                    let through_blank_secs = resolve_through_blank_secs(
+                        &deployed.bound,
+                        &deployed.last_frames,
+                        &bound,
+                        &applied_list,
+                        &current_frames,
+                    );
                     if !deployed.bound.is_empty()
                         && let Some(total_secs) = through_blank_secs
                     {
@@ -1027,6 +1032,35 @@ fn evaluate_for_bound_at(
 ) -> Vec<RenderedFrame> {
     let raw: Vec<RenderedFrame> = applied.iter().map(|a| evaluate_applied_at(a, status, elapsed_secs)).collect();
     quantize_frames(bound, &raw)
+}
+
+fn resolve_through_blank_secs(
+    prev_bound: &[BoundSegment],
+    prev_frames: &[RenderedFrame],
+    next_bound: &[BoundSegment],
+    next_applied: &[AppliedAnimation],
+    next_frames: &[RenderedFrame],
+) -> Option<f64> {
+    if let Some(explicit_max) =
+        next_applied.iter().filter(|a| a.through_blank == Some(true)).map(|a| a.transition_secs).reduce(f64::max)
+    {
+        return Some(explicit_max);
+    }
+
+    let layout_changed = prev_bound.len() != next_bound.len()
+        || prev_bound.iter().zip(next_bound).any(|(a, b)| a.seg_id != b.seg_id || a.bounds != b.bounds);
+    let has_pixel_frame = prev_bound.iter().zip(prev_frames).any(|(s, f)| frame_uses_pixel_buffer(s, f))
+        || next_bound.iter().zip(next_frames).any(|(s, f)| frame_uses_pixel_buffer(s, f));
+
+    if !(layout_changed || has_pixel_frame) {
+        return None;
+    }
+
+    next_applied
+        .iter()
+        .filter(|a| a.through_blank.is_none() && a.transition_secs > 0.0)
+        .map(|a| a.transition_secs)
+        .reduce(f64::max)
 }
 
 fn blink_phase_and_delay(elapsed_secs: f64, period_secs: f64, duty_cycle: u8) -> (bool, Duration) {
@@ -1244,7 +1278,7 @@ async fn run_preview(
                 brightness: def.brightness.unwrap_or(DEFAULT_BRIGHTNESS),
                 reverse: def.reverse.unwrap_or(false),
                 transition_secs: def.transition_secs.unwrap_or(DEFAULT_TRANSITION_SECS),
-                through_blank: false,
+                through_blank: None,
             };
             if target.segment.is_none() && !ctrl.segments.is_empty() {
                 ctrl.segments

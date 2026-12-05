@@ -407,7 +407,7 @@ pub struct AppliedAnimation {
     pub brightness: u8,
     pub reverse: bool,
     pub transition_secs: f64,
-    pub through_blank: bool,
+    pub through_blank: Option<bool>,
 }
 
 /// Which controller (and optional named segment) a scene binding targets.
@@ -457,7 +457,7 @@ pub struct SceneConfig {
     pub cancel_on_change: bool,
     pub brightness: Option<u8>,
     pub transition_secs: Option<f64>,
-    pub through_blank: bool,
+    pub through_blank: Option<bool>,
     pub bindings: Vec<SceneBinding>,
 }
 
@@ -868,7 +868,7 @@ fn parse_scene(
     let cancel_on_change = parse_bool(table, "cancel_on_change", true)?;
     let scene_brightness = parse_optional_percent(table, "brightness")?;
     let scene_transition = parse_optional_nonneg_f64(table, "transition")?;
-    let through_blank = parse_bool(table, "through_blank", false)?;
+    let through_blank = parse_through_blank(table)?;
 
     let mut raw_bindings: Vec<(Target, AppliedAnimation)> = Vec::new();
     let mut whole_controllers = BTreeSet::new();
@@ -970,7 +970,7 @@ fn parse_scene_target_value(
     animations: &BTreeMap<String, AnimationDef>,
     scene_brightness: Option<u8>,
     scene_transition: Option<f64>,
-    through_blank: bool,
+    through_blank: Option<bool>,
 ) -> Result<AppliedAnimation, String> {
     match value {
         Value::String(anim_name) => {
@@ -1020,21 +1020,36 @@ fn resolve_applied(
     override_transition: Option<f64>,
     scene_brightness: Option<u8>,
     scene_transition: Option<f64>,
-    through_blank: bool,
+    through_blank: Option<bool>,
 ) -> AppliedAnimation {
     let raw_transition =
         override_transition.or(scene_transition).or(def.transition_secs).unwrap_or(DEFAULT_TRANSITION_SECS);
+    let transition_secs = match through_blank {
+        Some(true) => raw_transition.max(MIN_THROUGH_BLANK_TRANSITION_SECS),
+        None if raw_transition > 0.0 => raw_transition.max(MIN_THROUGH_BLANK_TRANSITION_SECS),
+        _ => raw_transition,
+    };
     AppliedAnimation {
         label: def.name.clone(),
         kind: def.kind.clone(),
         brightness: override_brightness.or(scene_brightness).or(def.brightness).unwrap_or(DEFAULT_BRIGHTNESS),
         reverse: override_reverse.or(def.reverse).unwrap_or(false),
-        transition_secs: if through_blank {
-            raw_transition.max(MIN_THROUGH_BLANK_TRANSITION_SECS)
-        } else {
-            raw_transition
-        },
+        transition_secs,
         through_blank,
+    }
+}
+
+fn parse_through_blank(table: &Map<String, Value>) -> Result<Option<bool>, String> {
+    match table.get("through_blank") {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(None),
+            "true" => Ok(Some(true)),
+            "false" => Ok(Some(false)),
+            other => Err(format!("through_blank: invalid value {other:?}; expected \"auto\", true, or false")),
+        },
+        Some(other) => Err(format!("through_blank: expected \"auto\" or a boolean, got {other}")),
     }
 }
 
@@ -1775,8 +1790,8 @@ transition = "2s"
 "##;
         let (cfg, warnings) = parse_toml_file(toml).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert!(cfg.scenes["fade_swap"].through_blank);
-        assert!(cfg.scenes["fade_swap"].bindings[0].applied.through_blank);
+        assert_eq!(cfg.scenes["fade_swap"].through_blank, Some(true));
+        assert_eq!(cfg.scenes["fade_swap"].bindings[0].applied.through_blank, Some(true));
         assert!(
             (cfg.scenes["fade_swap"].bindings[0].applied.transition_secs - MIN_THROUGH_BLANK_TRANSITION_SECS).abs()
                 < 1e-9

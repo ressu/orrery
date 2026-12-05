@@ -758,6 +758,23 @@ pub fn zero_segment_brightness(payload: &mut Value) {
     }
 }
 
+/// Returns whether rendering `frame` on `seg` uses direct `seg[].i` pixel buffers rather than a
+/// native WLED effect (`fx`), which WLED snaps instead of crossfading.
+pub fn frame_uses_pixel_buffer(seg: &BoundSegment, frame: &RenderedFrame) -> bool {
+    match frame {
+        RenderedFrame::Bar { .. } | RenderedFrame::Icon { .. } | RenderedFrame::BarGraph { .. } => true,
+        RenderedFrame::Text { text, scroll, .. } => match scroll {
+            TextScroll::Always => false,
+            TextScroll::Never => true,
+            TextScroll::Auto => match seg.bounds {
+                SegmentBounds::Rect { x0, x1, .. } => text_pixel_width(text) <= x1.saturating_sub(x0),
+                SegmentBounds::Linear { .. } => false,
+            },
+        },
+        RenderedFrame::Effect(_) => false,
+    }
+}
+
 /// Builds a minimal incremental `POST /json/state` update containing only changed segments when
 /// the bound segment layout is unchanged. Returns `None` when every segment matches `previous`.
 pub fn build_delta_state(
