@@ -53,6 +53,10 @@ segments = { icon = [0, 0, 8, 8], info = [8, 0, 32, 8] }
 - **Whole-controller targets**: Targeting `"panel"` expands to all defined 2D `segments` (or
   `[0, 0, width, height]` if none are defined).
 - **WLED payload**: Each 2D segment deploys with `"start": x0, "stop": x1, "startY": y0, "stopY": y1`.
+- **Transitions on WLED**: `transition` (`tt`) crossfades brightness, colors, and built-in WLED
+  effects (`fx`) on unchanged segment bounds, while segment layout changes and `seg[].i` pixel
+  frames snap directly in stock WLED. Routing through a brief dim/blank scene (`duration` + `next`)
+  avoids jarring layout snaps without needing a custom WLED usermod.
 
 ---
 

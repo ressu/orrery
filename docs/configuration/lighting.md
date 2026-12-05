@@ -256,6 +256,15 @@ Override precedence: **per-target override → scene setting → animation defau
 | `next` | automatic state | Scene to enter when `duration` expires |
 | `cancel_on_change` | `true` | Cancel the pending timer if another scene is entered first |
 
+> **WLED transition note:** `transition` maps directly to WLED's `"tt"` parameter in RAM. Changes to
+> brightness, colors, and built-in effects (`solid`, `breathe`, `blink`, `chase`, `scanner`,
+> `rainbow`, `wled`, scrolling `text`) crossfade smoothly on unchanged segment bounds. Changes to
+> segment geometry (`start`/`stop`/`startY`/`stopY`) or pixel-buffer frames (`seg[].i` used by
+> `thermometer`, `progress`, `icon`, static `text`, and `bar_graph`) snap directly in WLED. If
+> you want a softer visual switch between two incompatible layouts or pixel scenes, route through
+> a brief dim/blank intermediate scene (`duration` + `next`) so WLED fades brightness down and back
+> up cleanly.
+
 ### Explicit printer-state triggers (`on`)
 
 | Trigger name | Default priority | When it is active |
