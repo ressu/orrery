@@ -171,9 +171,10 @@ const MIN_WLED_PERIOD_SECS: f64 = 0.2;
 /// exceeds [`MAX_WLED_PERIOD_SECS`].
 pub fn period_to_wled_byte(period_secs: f64, anim_name: &str, warnings: &mut Vec<String>) -> u8 {
     if period_secs > MAX_WLED_PERIOD_SECS {
+        let actual = orrery_agent::duration::format_duration(Duration::from_secs_f64(period_secs));
+        let limit = orrery_agent::duration::format_duration(Duration::from_secs_f64(MAX_WLED_PERIOD_SECS));
         warnings.push(format!(
-            "Lighting animation {anim_name:?}: period {period_secs:.1}s exceeds WLED's {MAX_WLED_PERIOD_SECS:.1}s maximum; limiting to {MAX_WLED_PERIOD_CS:.1}s",
-            MAX_WLED_PERIOD_CS = MAX_WLED_PERIOD_SECS
+            "Lighting animation {anim_name:?}: period {actual} exceeds WLED's {limit} maximum; limiting to {limit}",
         ));
     }
     let clamped = period_secs.clamp(MIN_WLED_PERIOD_SECS, MAX_WLED_PERIOD_SECS);
@@ -573,6 +574,6 @@ segments = { bar = [0, 10] }
 
         let mut slow_warnings = Vec::new();
         assert_eq!(period_to_wled_byte(15.0, "slow_blink", &mut slow_warnings), 0);
-        assert!(slow_warnings[0].contains("exceeds WLED's 10.0s maximum"));
+        assert!(slow_warnings[0].contains("15s exceeds WLED's 10s maximum"));
     }
 }

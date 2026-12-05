@@ -44,15 +44,10 @@ impl Button {
     fn parse(name: &str, options: &Map<String, Value>) -> Result<Self, String> {
         let pin = pin::parse(options.get("pin").and_then(Value::as_str).unwrap_or_default())?;
         let seconds = |key: &str, default: f64| -> Result<Duration, String> {
-            let n = match options.get(key) {
-                None => default,
-                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| format!("{key}: {n} isn't a number of seconds"))?,
-                Some(Value::String(s)) => {
-                    s.trim().parse::<f64>().map_err(|_| format!("{key}: {s:?} isn't a number of seconds"))?
-                }
-                Some(other) => return Err(format!("{key}: {other} isn't a number of seconds")),
-            };
-            Duration::try_from_secs_f64(n).map_err(|_| format!("{key}: {n} isn't a number of seconds"))
+            match options.get(key) {
+                None => Ok(Duration::from_secs_f64(default)),
+                Some(v) => orrery_agent::duration::parse_duration(key, v),
+            }
         };
         let mut actions = Vec::new();
         for (fire, key) in [

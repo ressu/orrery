@@ -1031,20 +1031,14 @@ fn parse_period(table: &Map<String, Value>) -> Result<f64, String> {
     match parse_optional_nonneg_f64(table, "period")? {
         None => Ok(DEFAULT_PERIOD_SECS),
         Some(p) if p > 0.0 => Ok(p),
-        Some(_) => Err("period must be greater than 0 seconds".into()),
+        Some(_) => Err("period must be greater than 0".into()),
     }
 }
 
 fn parse_optional_nonneg_f64(table: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
     match table.get(key) {
         None => Ok(None),
-        Some(v) => {
-            let n = parse_f64(key, v)?;
-            if n < 0.0 {
-                return Err(format!("{key}: expected a non-negative number, got {n}"));
-            }
-            Ok(Some(n))
-        }
+        Some(v) => Ok(Some(orrery_agent::duration::parse_duration(key, v)?.as_secs_f64())),
     }
 }
 
@@ -1267,6 +1261,31 @@ host = "http://192.168.1.50"
         assert_eq!(cfg.controllers["lcd"].segments.len(), 2);
         assert!(!cfg.controllers.contains_key("bad"));
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn parses_human_readable_durations_for_period_transition_and_duration() {
+        let toml = r##"
+[lighting.controller.case]
+host = "192.168.1.50"
+
+[lighting.animation.fast_blink]
+type = "blink"
+period = "250ms"
+transition = "50ms"
+
+[lighting.scene.alert]
+duration = "1m30s"
+transition = "0.5s"
+"case" = "fast_blink"
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let AnimationKind::Blink(b) = &cfg.animations["fast_blink"].kind else { panic!() };
+        assert!((b.period_secs - 0.25).abs() < 1e-6);
+        assert!((cfg.animations["fast_blink"].transition_secs.unwrap() - 0.05).abs() < 1e-6);
+        assert_eq!(cfg.scenes["alert"].duration_secs, Some(90.0));
+        assert_eq!(cfg.scenes["alert"].transition_secs, Some(0.5));
     }
 
     #[test]
