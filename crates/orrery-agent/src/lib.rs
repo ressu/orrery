@@ -27,6 +27,8 @@
 //! [`run`] keeps an agent connected: it connects again after orrery restarts, and runs the
 //! agent's setup each time.
 
+pub mod duration;
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
