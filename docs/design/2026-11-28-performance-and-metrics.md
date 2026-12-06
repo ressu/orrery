@@ -100,7 +100,7 @@ scrape_configs:
   - job_name: orrery
     scheme: https
     static_configs:
-      - targets: [bluev2.home.ressukka.net, pink-0.home.ressukka.net]
+      - targets: [bluev2.local, pink-0.local]
     http_headers:
       X-Api-Key:
         files: [/etc/prometheus/orrery.key]
