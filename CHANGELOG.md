@@ -8,6 +8,13 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Added
 
+- Lighting support (`orrery-lighting`) controls WLED controllers (1D strips and 2D matrices) and
+  Klipper-attached NeoPixel/DotStar/RGB LEDs from printer state, scenes, and timers, including
+  `solid`, `breathe`, `blink`, `chase`, `scanner`, `rainbow`, `thermometer`, `progress`, 2D `icon`,
+  `text`, `bar_graph`, `homing_axes`, `wled`, and `wled_preset` animations. The optional
+  `klipper/orrery.py` extra reports live homing and display-activity events to Orrery. See
+  [Lighting](docs/configuration/lighting.md).
+
 - Orrery announces `_moonraker._tcp` over mDNS through the host's `avahi-daemon` over D-Bus when
   `[avahi]` is configured in `orrery.toml` (or imported from `[zeroconf]` in `moonraker.conf`).
   See [Avahi discovery](docs/configuration/avahi.md).
@@ -87,11 +94,11 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 - A sliced 3MF file, as OrcaSlicer and BambuStudio export a plate, `cube.gcode.3mf`, can be
   printed, with the plate's pictures as its thumbnails. Moonraker can't print one. Fluidd has no
-  Print button for it yet; see [Sliced 3MF](docs/configuration/readers.md#sliced-3mf).
+  Print button for it yet; see [Built-in readers](docs/configuration/readers.md#built-in-readers).
 
 - PrusaSlicer's binary gcode, `cube.bgcode`, can be printed, with its thumbnails and metadata.
   Moonraker can't print it. Fluidd has no Print button for it yet; see
-  [Binary gcode](docs/configuration/readers.md#binary-gcode).
+  [Built-in readers](docs/configuration/readers.md#built-in-readers).
 
 - Each file in metadata and change announcements, and in listings that ask with
   `file_info: true`, has a `file_info` block: whether Orrery prints it, its format, and what a
@@ -112,8 +119,8 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 - Mobileraker shows the printer's cameras again. It uses Moonraker's webcam API only from
   Moonraker v0.8.0, and it couldn't read Orrery's version, so Orrery now tells it v0.9.0.
-  `[moonraker_compat] moonraker_version` sets the version for every client; see
-  [Moonraker compatibility](docs/configuration/access.md#moonraker-compatibility).
+  `[moonraker_compat] override_version` sets the version for every client; see
+  [Moonraker compatibility](docs/configuration/moonraker-compat.md).
 
 - A macro's `CLEAR_ACTIVE_SPOOL`, as Moonraker's docs write it, clears the active spool again.
   It sends `spool_id=None`, which Orrery refused.

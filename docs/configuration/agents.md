@@ -2,7 +2,7 @@
 
 An agent is a program that adds features to Orrery. It connects to Orrery's unix socket
 (`~/printer_data/comms/moonraker.sock`) and registers methods that clients can call. Orrery's
-buttons, Spoolman support, and update manager are built-in agents.
+buttons, lighting, Spoolman support, and update manager are built-in agents.
 
 Each agent has an `[agent.<name>]` table in `orrery.toml`. `<name>` may use letters, digits,
 `_`, and `-`. A configured agent connects over the unix socket, or from anywhere using its API

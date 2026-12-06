@@ -54,7 +54,8 @@ Keep `orrery.toml` and `moonraker.conf` strictly separated in user documentation
 | `crates/orrery` | The server, `orrery`, and the database import, `orrery-import` |
 | `crates/orrery-agent` | A client for writing agents in Rust; see its `examples/hello.rs` |
 | `crates/orrery-gpio` | Buttons on the printer computer's GPIO lines, as an agent |
-| `crates/orrery-lighting` | Lighting controller integration (WLED), as an agent |
+| `crates/orrery-lighting` | Lighting controller integration (WLED and Klipper LEDs), as an agent |
+| `klipper/` | Optional Klipper extra (`orrery.py`) for homing and display-activity events |
 | `crates/orrery-spoolman` | Moonraker's Spoolman integration, as an agent |
 | `crates/orrery-updater` | Moonraker's update manager, as an agent |
 | `crates/orrery-dbus` | A small D-Bus client, for systemd and PackageKit |
@@ -164,7 +165,7 @@ When users must do something after the update, mark the commit `feat!:`, and say
 
 ## Making a release
 
-1. Set the new version in `Cargo.toml`, under `[workspace.package]`, such as `0.2.0`. Then run
+1. Set the new version in `Cargo.toml`, under `[workspace.package]`, such as `0.3.0`. Then run
    `cargo check` to update `Cargo.lock`.
 2. In `CHANGELOG.md`, rename `## Unreleased` to `## <version> (<date>)`. Check that each `feat:`
    and `fix:` commit has a note there:

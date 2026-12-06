@@ -65,6 +65,8 @@ and polkit rules.
 | `--no-alias-moonraker` | Keeps `moonraker.service` separate, such as when testing Orrery next to Moonraker |
 | `--log-cleanup` | Enables daily cleanup of files in `logs/` untouched for 14 days |
 | `--no-log-cleanup` | Disables daily log cleanup |
+| `--klipper-plugin` | Links `klipper/orrery.py` into Klipper's `klippy/extras` folder (on by default when `[lighting]` is configured) |
+| `--no-klipper-plugin` | Leaves `klipper/orrery.py` unlinked and removes any existing link |
 | `--force` | Moves Moonraker's unit file to `moonraker.service.orrery-saved` so `moonraker.service` can alias `orrery.service` |
 
 ## Updates and preflight
