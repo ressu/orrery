@@ -355,6 +355,8 @@ fn format_compact_duration(secs: f64) -> String {
 /// Formats a wall-clock `HH:MM` ETA from a Unix timestamp and remaining seconds.
 fn format_eta_at(now_epoch_secs: i64, remaining_secs: f64) -> Option<String> {
     let target = now_epoch_secs.checked_add(remaining_secs.max(0.0).round() as i64)?;
+    // `libc::time_t` is marked deprecated on musl in libc 0.2, while `localtime_r` still takes it.
+    #[allow(deprecated)]
     let t = libc::time_t::try_from(target).ok()?;
     // SAFETY: `libc::tm` is a plain C struct where all-zero bytes is valid before `localtime_r`
     // initializes it, and `t` and `&mut tm` are valid stack pointers for the duration of the call.
