@@ -69,7 +69,23 @@ Measured with `scripts/idle-cost.sh` (reads `/proc/<pid>/task/*/schedstat` a min
 |---|---:|---:|---:|---:|
 | `orrery-spoolman` | 130 | **8.1** | 50 | 4.8 MB |
 | `orrery-updater` | 113 | **7.1** | 4 | 5.2 MB |
-| `orrery-gpio` | 98 | **0.0** | 0 | — |
+| `orrery-gpio` | 98 | **0.0** | 0 | 1.9 MB (0.2 MB private, 2026-12-06) |
+| `orrery-lighting` (`bluev2`, 2026-12-06) | — | **~0.13% core** | 245.8 ctx sw/min | 4.07 MB (0.33 MB private) |
+
+### Live Prometheus snapshot (`bluev2` & `pink-0`, 2026-12-06, idle)
+
+Queried from Prometheus (`orrery_process_*` metrics):
+
+| Host | Process | CPU % | Context switches/min | RSS | Private (`RssAnon`) | Threads |
+|---|---|---:|---:|---:|---:|---:|
+| `pink-0` | `orrery` | 1.015% | 1022.4 | 13.91 MB | 5.93 MB | 6 |
+| `pink-0` | `gpio` (`orrery-gpio`) | 0.000% | 0.0 | 1.90 MB | 0.20 MB | 1 |
+| `pink-0` | `spoolman` (`orrery-spoolman`) | 0.011% | 51.8 | 5.08 MB | 0.62 MB | 1 |
+| `pink-0` | `update_manager` (`orrery-updater`) | 0.015% | 5.3 | 5.24 MB | 0.61 MB | 1 |
+| `bluev2` | `orrery` | 1.185% | 1894.0 | 16.67 MB | 8.19 MB | 9 |
+| `bluev2` | `lighting` (`orrery-lighting`) | 0.133% | 245.8 | 4.07 MB | 0.33 MB | 1 |
+| `bluev2` | `spoolman` (`orrery-spoolman`) | 0.007% | 51.8 | 4.78 MB | 0.61 MB | 1 |
+| `bluev2` | `update_manager` (`orrery-updater`) | 0.011% | 4.0 | 5.03 MB | 0.66 MB | 1 |
 
 ---
 
@@ -133,7 +149,11 @@ Measured on Intel i5-12400F, ext4 on NVMe, 2,000 history jobs ([2026-11-01-datas
 | Reopen and first list | 0.7 ms | 0.5 ms |
 | File size | 1.4 MiB | 1.3 MiB |
 
-At **20,000 jobs**, `redb` history lists stay at `0.2–0.3 ms` while `SQLite` grows to `2.6–2.9 ms` (unindexed count scan). SD-card `fsync` cost on a real Pi was not measured in the spike and is now tracked via `/metrics`.
+At **20,000 jobs**, `redb` history lists stay at `0.2–0.3 ms` while `SQLite` grows to `2.6–2.9 ms` (unindexed count scan).
+
+Live SD-card `redb` commit & metadata read latencies (Prometheus 24h p95 on 2026-12-06):
+- **`redb` commit p95 (`orrery_database_commit_duration_seconds_bucket`):** `24.3 ms` on `pink-0`, `20.1 ms` on `bluev2`.
+- **Metadata read p95 (`orrery_metadata_read_duration_seconds_bucket`):** `487.5 ms` on `bluev2`.
 
 ---
 
@@ -202,7 +222,7 @@ All release binaries use `[profile.release]` (`strip = true`, `lto = "thin"`).
    histogram_quantile(0.95, sum by (le, instance, endpoint) (rate(orrery_request_duration_seconds_bucket[1h])))
    sum by (instance, kind, name) (rate(orrery_notification_bytes_total[5m]))
    ```
-4. **`orrery-lighting` footprint:** Verify `process="<agent>"` (e.g., `lighting` for `[agent lighting]`) in `orrery_process_cpu_seconds_total` and `orrery_process_resident_memory_bytes` both idle and during 24 fps animations.
+4. **`orrery-lighting` footprint:** Verify `process="<agent>"` (e.g., `lighting` for `[agent lighting]`) in `orrery_process_cpu_seconds_total` and `orrery_process_resident_memory_bytes` both idle and during active live updates (up to 2 Hz).
 5. **Track binary sizes in `scripts/dist.sh`:** Have `scripts/dist.sh` print (or write to `dist/sizes-<arch>.txt`) exact byte sizes for each packaged binary on every release build so size jumps are caught in CI.
 
 ### Moonraker on the same hardware
@@ -215,8 +235,7 @@ All release binaries use `[profile.release]` (`strip = true`, `lto = "thin"`).
 
 ## 7. Unmeasured areas & next priorities
 
-- **`orrery-lighting`:** Idle and 24 fps animation CPU, wakeups, and RSS on a real printer are not yet measured.
-- **`spawn_blocking` commits (2026-11-30):** Impact on Tokio worker wakeups and `redb` commit latency on SD cards is unmeasured.
+- **`orrery-lighting` (active live updates, up to 2 Hz):** Idle baseline on `bluev2` is now recorded (`4.07 MB` RSS, `0.33 MB` private, `0.133%` CPU, `245.8` ctx sw/min); active live updates (at most 2 Hz for `thermometer`/`progress`/`bar_graph`/`homing_axes`/Klipper LEDs) are not yet measured.
+- **`spawn_blocking` commits (2026-11-30):** Impact on Tokio worker wakeups is unmeasured.
 - **`LazyLock` regex caching:** Impact on CPU/allocations vs the earlier `0.4 MB` `/proc/net/dev` regex cost is unmeasured.
-- **Real SD-card `redb` commits:** Only NVMe was benchmarked in the spike; needs Prometheus histogram data from `bluev2` and `pink-0`.
 - **7+ day memory stability:** Needs Prometheus retention over multiple days and prints to confirm no slow growth.
