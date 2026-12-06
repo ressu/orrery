@@ -74,7 +74,9 @@ impl Server {
             return Err(format!("[spoolman] server: {server:?} isn't a URL"));
         }
         let ws_scheme = if scheme == "https" { "wss" } else { "ws" };
-        let tls = Arc::new(tls_config()?);
+        let mut config = orrery_agent::tls::client_config()?;
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let tls = Arc::new(config);
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured((*tls).clone())
             .connect_timeout(Duration::from_secs(5))
@@ -101,14 +103,14 @@ impl Server {
         if let Some(timeout) = timeout {
             req = req.timeout(timeout);
         }
-        let resp = req.send().await.map_err(error_chain)?;
+        let resp = req.send().await.map_err(|e| orrery_agent::error_chain(&e))?;
         let status = resp.status().as_u16();
         let headers = resp
             .headers()
             .iter()
             .map(|(k, v)| (header_case(k.as_str()), json!(String::from_utf8_lossy(v.as_bytes()))))
             .collect();
-        let body = resp.bytes().await.map_err(error_chain)?.to_vec();
+        let body = resp.bytes().await.map_err(|e| orrery_agent::error_chain(&e))?.to_vec();
         Ok(Response { status, headers, body })
     }
 
@@ -137,32 +139,6 @@ impl Server {
 /// Parses a TLS server name from an unbracketed hostname or IP literal.
 fn server_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, String> {
     rustls::pki_types::ServerName::try_from(host.trim_matches(['[', ']']).to_owned()).map_err(|e| e.to_string())
-}
-
-/// TLS with a pure-Rust crypto provider, and the system's trusted certificates.
-fn tls_config() -> Result<rustls::ClientConfig, String> {
-    let provider = Arc::new(rustls_rustcrypto::provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
-        .map_err(|e| format!("can't load the system's certificates: {e}"))?;
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    Ok(config)
-}
-
-/// An error with its causes, which hold the useful part, such as "Connection refused".
-fn error_chain(e: reqwest::Error) -> String {
-    let mut text = e.to_string();
-    let mut source = std::error::Error::source(&e);
-    while let Some(s) = source {
-        text.push_str(&format!(": {s}"));
-        source = s.source();
-    }
-    text
 }
 
 /// A header name as Moonraker's HTTP client reports it, such as `X-Total-Count`.

@@ -29,6 +29,38 @@
 
 pub mod duration;
 
+#[cfg(feature = "tls")]
+pub mod tls {
+    use std::sync::Arc;
+
+    /// Builds a `rustls` client configuration using the pure-Rust crypto provider and the
+    /// system's trusted certificates.
+    pub fn client_config() -> Result<rustls::ClientConfig, String> {
+        let provider = Arc::new(rustls_rustcrypto::provider());
+        let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
+            .map_err(|e| format!("can't load the system's certificates: {e}"))?;
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+            .with_no_client_auth();
+        Ok(config)
+    }
+}
+
+/// Formats an error together with its chain of source causes (e.g. `"Connection refused"`).
+pub fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut text = e.to_string();
+    let mut source = e.source();
+    while let Some(s) = source {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        source = s.source();
+    }
+    text
+}
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;

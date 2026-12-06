@@ -314,7 +314,7 @@ impl Github {
 
     pub fn with_api(api: &str) -> Result<Self, String> {
         let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls_config()?)
+            .tls_backend_preconfigured(orrery_agent::tls::client_config()?)
             .user_agent(format!("orrery-updater/{}", orrery_build::VERSION))
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(60))
@@ -380,7 +380,7 @@ impl Github {
                         break;
                     }
                 }
-                Err(e) => last = format!("Can't reach GitHub at {url}: {}", error_chain(&e)),
+                Err(e) => last = format!("Can't reach GitHub at {url}: {}", orrery_agent::error_chain(&e)),
             }
             if attempt < ATTEMPTS {
                 tokio::time::sleep(RETRY_PAUSE).await;
@@ -402,7 +402,7 @@ impl Github {
     /// Downloads `asset` to `dest`, and reports the progress as Moonraker words it.
     pub async fn download(&self, asset: &Asset, dest: &Path, application: &str, out: &Messages) -> Result<(), String> {
         use tokio::io::AsyncWriteExt;
-        let fail = |e: reqwest::Error| format!("Can't download {}: {}", asset.url, error_chain(&e));
+        let fail = |e: reqwest::Error| format!("Can't download {}: {}", asset.url, orrery_agent::error_chain(&e));
         let mut resp = self
             .http
             .get(&asset.url)
@@ -863,33 +863,6 @@ fn utc(t: f64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year}-{month:02}-{day:02} {:02}:{:02} UTC", rest / 3600, rest % 3600 / 60)
-}
-
-/// TLS with a pure-Rust crypto provider and the system's trusted certificates, as the
-/// Spoolman agent sets it up.
-fn tls_config() -> Result<rustls::ClientConfig, String> {
-    let provider = Arc::new(rustls_rustcrypto::provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone())
-        .map_err(|e| format!("Can't load the system's certificates: {e}"))?;
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(config)
-}
-
-/// An error with its causes, which hold the useful part, such as "Connection refused".
-fn error_chain(e: &reqwest::Error) -> String {
-    let mut text = e.to_string();
-    let mut source = std::error::Error::source(e);
-    while let Some(s) = source {
-        text.push_str(": ");
-        text.push_str(&s.to_string());
-        source = s.source();
-    }
-    text
 }
 
 #[cfg(test)]

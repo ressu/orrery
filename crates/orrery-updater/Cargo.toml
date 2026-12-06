@@ -9,13 +9,10 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 orrery-build.workspace = true
-orrery-agent.workspace = true
+orrery-agent = { workspace = true, features = ["tls"] }
 orrery-dbus.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustix = { workspace = true, features = ["fs", "system"] }
-rustls.workspace = true
-rustls-platform-verifier.workspace = true
-rustls-rustcrypto.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
