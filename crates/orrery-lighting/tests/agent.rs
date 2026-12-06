@@ -801,3 +801,118 @@ on = "homing"
     assert_eq!(homing["updates"][0]["start"], 2);
     assert_eq!(homing["updates"][0]["color"][0], 1.0);
 }
+
+#[tokio::test]
+async fn unreachable_controller_does_not_raise_ui_warning() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unused_addr = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
+    drop(listener);
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("moonraker.sock");
+    let config_path = dir.path().join("leds.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            r##"
+[lighting.controller.funpanel]
+host = "{unused_addr}"
+
+[lighting.scene.always]
+on = ["ready", "disconnected"]
+"funpanel" = {{ type = "thermometer", heater = "nonexistent_heater" }}
+"##
+        ),
+    )
+    .unwrap();
+
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (warnings_tx, mut warnings_rx) = mpsc::unbounded_channel::<Vec<String>>();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        loop {
+            let mut buf = Vec::new();
+            if reader.read_until(0x03, &mut buf).await.unwrap() == 0 {
+                return;
+            }
+            buf.pop();
+            let msg: Value = serde_json::from_slice(&buf).unwrap();
+            let Some(method) = msg["method"].as_str() else { continue };
+            let params = msg.get("params").cloned().unwrap_or_default();
+            let result = match method {
+                "orrery.agent.set_warnings" => {
+                    let list: Vec<String> = params["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                    let _ = warnings_tx.send(list);
+                    json!("ok")
+                }
+                "server.info" => json!({"klippy_state": "ready"}),
+                "printer.objects.query" => json!({
+                    "status": {
+                        "heaters": {
+                            "available_heaters": ["heater_bed"],
+                            "available_sensors": ["heater_bed"],
+                            "available_monitors": []
+                        }
+                    }
+                }),
+                "printer.objects.subscribe" => json!({
+                    "status": {
+                        "idle_timeout": {"state": "Ready"}
+                    }
+                }),
+                _ => json!("ok"),
+            };
+            send_rpc(&mut writer, json!({"jsonrpc": "2.0", "result": result, "id": msg["id"]})).await;
+        }
+    });
+
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_orrery-lighting"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg(&socket)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+
+    let deadline = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            _ = &mut deadline => panic!("timed out waiting for unknown-heater warning"),
+            Some(list) = warnings_rx.recv() => {
+                assert!(
+                    list.iter().all(|w| !w.contains("funpanel")),
+                    "unexpected UI warning for unreachable controller: {list:?}"
+                );
+                if list.iter().any(|w| w.contains("nonexistent_heater")) {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Give the unreachable controller loop a moment to settle and confirm no UI warning arrives.
+    let quiet = tokio::time::sleep(Duration::from_millis(300));
+    tokio::pin!(quiet);
+    loop {
+        tokio::select! {
+            _ = &mut quiet => break,
+            Some(list) = warnings_rx.recv() => {
+                assert!(
+                    list.iter().all(|w| !w.contains("funpanel")),
+                    "unexpected UI warning for unreachable controller: {list:?}"
+                );
+            }
+        }
+    }
+
+    assert!(child.try_wait().unwrap().is_none());
+}

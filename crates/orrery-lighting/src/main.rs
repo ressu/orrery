@@ -696,6 +696,19 @@ impl Lighting {
         }
     }
 
+    async fn report_controller_unavailable(
+        &self,
+        controller: &ControllerConfig,
+        msg: String,
+        last_error: &mut Option<String>,
+    ) {
+        if last_error.as_deref() != Some(msg.as_str()) {
+            tracing::warn!("{msg}");
+            self.set_controller_warnings(&controller.name, Vec::new()).await;
+            *last_error = Some(msg);
+        }
+    }
+
     async fn run_wled_controller(
         self: &Arc<Self>,
         controller: ControllerConfig,
@@ -712,11 +725,7 @@ impl Lighting {
                 Ok(c) => c,
                 Err(e) => {
                     let msg = format!("Lighting controller {}: {e}", controller.name);
-                    if last_error.as_deref() != Some(msg.as_str()) {
-                        tracing::warn!("{msg}");
-                        last_error = Some(msg.clone());
-                        self.set_controller_warnings(&controller.name, vec![msg]).await;
-                    }
+                    self.report_controller_unavailable(&controller, msg, &mut last_error).await;
                     tokio::time::sleep(retry_delay).await;
                     retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
                     continue;
@@ -745,19 +754,13 @@ impl Lighting {
                             controller.name,
                             client.base_url()
                         );
-                        tracing::warn!("{msg}");
-                        last_error = Some(msg.clone());
-                        self.set_controller_warnings(&controller.name, vec![msg]).await;
+                        self.report_controller_unavailable(&controller, msg, &mut last_error).await;
                     }
                 }
                 Err(e) => {
                     let msg =
                         format!("Lighting controller {} ({}) unreachable: {e}", controller.name, client.base_url());
-                    if last_error.as_deref() != Some(msg.as_str()) {
-                        tracing::warn!("{msg}");
-                        last_error = Some(msg.clone());
-                        self.set_controller_warnings(&controller.name, vec![msg]).await;
-                    }
+                    self.report_controller_unavailable(&controller, msg, &mut last_error).await;
                 }
             }
             tokio::time::sleep(retry_delay).await;
@@ -787,11 +790,7 @@ impl Lighting {
                 Ok(c) => c,
                 Err(e) => {
                     let msg = format!("Lighting controller {}: {e}", controller.name);
-                    if last_error.as_deref() != Some(msg.as_str()) {
-                        tracing::warn!("{msg}");
-                        last_error = Some(msg.clone());
-                        self.set_controller_warnings(&controller.name, vec![msg]).await;
-                    }
+                    self.report_controller_unavailable(&controller, msg, &mut last_error).await;
                     tokio::time::sleep(retry_delay).await;
                     retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
                     continue;
@@ -835,9 +834,7 @@ impl Lighting {
                 if last_updates.as_ref() != Some(&updates) {
                     if let Err(e) = send_led_updates(&agent, &device, &updates).await {
                         let msg = format!("Lighting controller {}: {e}", controller.name);
-                        tracing::warn!("{msg}");
-                        last_error = Some(msg.clone());
-                        self.set_controller_warnings(&controller.name, vec![msg]).await;
+                        self.report_controller_unavailable(&controller, msg, &mut last_error).await;
                         break;
                     }
                     last_updates = Some(updates);
