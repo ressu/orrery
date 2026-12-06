@@ -179,7 +179,7 @@ pub fn check_names(buttons: &[Button], actions: &Actions) -> Vec<String> {
 }
 
 #[derive(Debug, PartialEq)]
-enum Converted {
+pub(crate) enum Converted {
     BuiltIn(&'static str),
     Action(Action),
 }
@@ -198,7 +198,7 @@ static ARG: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A template that's only `{% do call_method("<method>", key=literal, …) %}`, as an action,
 /// or the built-in action it is. `None` for anything else.
-fn convert(button: &str, option: &str, template: &str) -> Option<Converted> {
+pub(crate) fn convert(button: &str, option: &str, template: &str) -> Option<Converted> {
     let lines: Vec<&str> = template
         .lines()
         .map(str::trim)

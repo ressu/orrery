@@ -170,6 +170,115 @@ fn write_unchanged(path: &Path, known: Option<[u8; 32]>, text: &str) -> Result<(
     result
 }
 
+/// Edits a single section in `orrery.toml` offline (for CLI / installer scripts).
+/// Respects `[server] config_edits = false`. Returns `true` if the file was modified.
+pub fn edit_section_file(path: &Path, section: &str, input: &str, merge: bool) -> anyhow::Result<bool> {
+    let segments: Vec<&str> = section.split('.').collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty() || s.chars().any(char::is_whitespace)) {
+        anyhow::bail!("invalid section name {section:?}");
+    }
+
+    let old_text = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => anyhow::bail!("Orrery can't read {}: {e}", path.display()),
+    };
+    let known = old_text.as_deref().map(|t| digest(t.as_bytes()));
+
+    if let Some(text) = &old_text {
+        let mut config = Config::default();
+        config.parse_toml(text, path)?;
+        ConfigEdits::new(&config)?
+            .check_enabled()
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    }
+
+    let section_table = parse_section_input(section, &segments, input)?;
+    let mut doc: DocumentMut = old_text
+        .as_deref()
+        .unwrap_or("")
+        .parse()
+        .map_err(|e| anyhow::anyhow!("{} isn't valid TOML: {e}", path.display()))?;
+
+    apply_section_edit(&mut doc, section, &segments, section_table, merge)?;
+    let new_text = doc.to_string();
+
+    if old_text.as_deref() == Some(new_text.as_str()) {
+        return Ok(false);
+    }
+
+    let mut check_cfg = Config::default();
+    check_cfg.parse_toml(&new_text, path)?;
+    ConfigEdits::new(&check_cfg)?;
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| anyhow::anyhow!("Orrery can't create {}: {e}", parent.display()))?;
+    }
+    write_unchanged(path, known, &new_text).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    Ok(true)
+}
+
+fn parse_section_input(section: &str, segments: &[&str], input: &str) -> anyhow::Result<Table> {
+    let doc: DocumentMut = input.parse().map_err(|e| anyhow::anyhow!("input isn't valid TOML: {e}"))?;
+    if let Some(tbl) = extract_wrapped(doc.as_table(), segments) {
+        return Ok(tbl);
+    }
+    if doc.as_table().iter().any(|(_, item)| item.is_table()) {
+        anyhow::bail!("input must only contain [{section}] (multi-section editing is not allowed)");
+    }
+    Ok(doc.as_table().clone())
+}
+
+fn extract_wrapped(mut table: &Table, segments: &[&str]) -> Option<Table> {
+    for (i, &seg) in segments.iter().enumerate() {
+        if table.len() != 1 {
+            return None;
+        }
+        let item = table.get(seg)?;
+        let sub = item.as_table()?;
+        if i + 1 == segments.len() {
+            return Some(sub.clone());
+        }
+        table = sub;
+    }
+    None
+}
+
+fn apply_section_edit(
+    doc: &mut DocumentMut,
+    section: &str,
+    segments: &[&str],
+    new_table: Table,
+    merge: bool,
+) -> anyhow::Result<()> {
+    let mut current: &mut dyn TableLike = doc.as_table_mut();
+    for &seg in &segments[..segments.len() - 1] {
+        if !current.contains_key(seg) {
+            let mut implicit = Table::new();
+            implicit.set_implicit(true);
+            current.insert(seg, Item::Table(implicit));
+        }
+        current = current
+            .get_mut(seg)
+            .and_then(Item::as_table_like_mut)
+            .ok_or_else(|| anyhow::anyhow!("orrery.toml's {seg} isn't a table"))?;
+    }
+    let last = segments[segments.len() - 1];
+    if merge && let Some(existing) = current.get_mut(last) {
+        let target = existing
+            .as_table_like_mut()
+            .ok_or_else(|| anyhow::anyhow!("orrery.toml's [{section}] isn't a table"))?;
+        for (k, v) in new_table.iter() {
+            target.insert(k, v.clone());
+        }
+        return Ok(());
+    }
+    current.insert(last, Item::Table(new_table));
+    Ok(())
+}
+
 /// An edited `orrery.toml`, with the role the name had before.
 #[derive(Debug)]
 struct Edited {
@@ -541,5 +650,71 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "[authorization.keys]\nviewer = [\"printerdash\"]\n");
         assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn edit_section_file_supports_replace_and_merge_and_rejects_multi_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orrery.toml");
+        std::fs::write(&path, "# Keep this comment.\n[server]\nport = 7125\n").unwrap();
+
+        // Bare options create a new section.
+        let changed = edit_section_file(
+            &path,
+            "update_manager.crowsnest",
+            "type = \"git_repo\"\npath = \"~/crowsnest\"\n",
+            false,
+        )
+        .unwrap();
+        assert!(changed);
+        // Idempotent when run again with same content.
+        let changed_again = edit_section_file(
+            &path,
+            "update_manager.crowsnest",
+            "type = \"git_repo\"\npath = \"~/crowsnest\"\n",
+            false,
+        )
+        .unwrap();
+        assert!(!changed_again);
+
+        // Merge keeps existing keys and updates/adds new ones.
+        edit_section_file(
+            &path,
+            "update_manager.crowsnest",
+            "[update_manager.crowsnest]\nchannel = \"dev\"\n",
+            true,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# Keep this comment."));
+        let tbl: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(tbl["update_manager"]["crowsnest"]["type"].as_str(), Some("git_repo"));
+        assert_eq!(tbl["update_manager"]["crowsnest"]["channel"].as_str(), Some("dev"));
+
+        // Replace drops old keys in that section.
+        edit_section_file(&path, "update_manager.crowsnest", "type = \"executable\"\n", false).unwrap();
+        let tbl: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(tbl["update_manager"]["crowsnest"]["type"].as_str(), Some("executable"));
+        assert!(tbl["update_manager"]["crowsnest"].get("channel").is_none());
+
+        // Rejects multi-section and wrong-section inputs.
+        assert!(
+            edit_section_file(&path, "server", "[server]\nport = 7126\n[file_manager]\nqueue_gcode_uploads = true\n", false)
+                .is_err()
+        );
+        assert!(edit_section_file(&path, "server", "[file_manager]\nqueue_gcode_uploads = true\n", false).is_err());
+        assert!(edit_section_file(&path, "", "port = 7126\n", false).is_err());
+        assert!(edit_section_file(&path, "a..b", "port = 7126\n", false).is_err());
+    }
+
+    #[test]
+    fn edit_section_file_respects_config_edits_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orrery.toml");
+        std::fs::write(&path, "[server]\nconfig_edits = false\nport = 7125\n").unwrap();
+        let err = edit_section_file(&path, "update_manager.crowsnest", "type = \"git_repo\"\n", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("config_edits is false"), "{err}");
     }
 }

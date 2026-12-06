@@ -317,6 +317,41 @@ impl Config {
             .collect();
         Value::Array(list)
     }
+
+    /// Produces a merged TOML table of Orrery's configuration: supported options from
+    /// `moonraker.conf` (converted to `orrery.toml`'s layout and types), overlaid by
+    /// `orrery.toml`'s own options. Unknown `moonraker.conf` sections and options are excluded.
+    pub fn merged_toml(&self) -> Result<toml::Table> {
+        let mut root = toml::Table::new();
+        for (section, options) in &self.sections {
+            convert_moonraker_section(&mut root, section, options)?;
+        }
+        for (section, options) in &self.typed {
+            overlay_toml_section(&mut root, section, options)?;
+        }
+        Ok(root)
+    }
+
+    /// Returns the merged configuration as a sanitized TOML string for debug logging.
+    /// Removes `[authorization.keys]` and `[machine] sudo_password`, and redacts other
+    /// sensitive string fields.
+    pub fn sanitized_toml_string(&self) -> Result<String> {
+        let mut table = self.merged_toml()?;
+        if let Some(toml::Value::Table(auth)) = table.get_mut("authorization") {
+            auth.remove("keys");
+            if auth.is_empty() {
+                table.remove("authorization");
+            }
+        }
+        if let Some(toml::Value::Table(machine)) = table.get_mut("machine") {
+            machine.remove("sudo_password");
+            if machine.is_empty() {
+                table.remove("machine");
+            }
+        }
+        redact_sensitive_fields(&mut table);
+        crate::config_upgrade::table_to_toml_string(&table)
+    }
 }
 
 /// A TOML value as JSON. Dates and times become their TOML text.
@@ -582,6 +617,430 @@ pub fn moonraker_conf_path(toml_path: &Path, home: &Path) -> Result<PathBuf> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum MoonrakerOptKind {
+    Str,
+    Int,
+    Float,
+    Bool,
+    List,
+    UpdaterList,
+    Pairs,
+}
+
+const SERVER_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("host", MoonrakerOptKind::Str),
+    ("port", MoonrakerOptKind::Int),
+    ("klippy_uds_address", MoonrakerOptKind::Str),
+    ("max_upload_size", MoonrakerOptKind::Int),
+    ("use_xheaders", MoonrakerOptKind::Bool),
+];
+
+const FILE_MANAGER_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("enable_config_write_access", MoonrakerOptKind::Bool),
+    ("queue_gcode_uploads", MoonrakerOptKind::Bool),
+    ("file_system_observer", MoonrakerOptKind::Str),
+    ("enable_observer_warnings", MoonrakerOptKind::Bool),
+];
+
+const JOB_QUEUE_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("load_on_startup", MoonrakerOptKind::Bool),
+    ("automatic_transition", MoonrakerOptKind::Bool),
+    ("job_transition_delay", MoonrakerOptKind::Float),
+    ("job_transition_gcode", MoonrakerOptKind::Str),
+];
+
+const MACHINE_OPTS: &[(&str, MoonrakerOptKind)] =
+    &[("provider", MoonrakerOptKind::Str), ("shutdown_action", MoonrakerOptKind::Str)];
+
+const DATA_STORE_OPTS: &[(&str, MoonrakerOptKind)] =
+    &[("temperature_store_size", MoonrakerOptKind::Int), ("gcode_store_size", MoonrakerOptKind::Int)];
+
+const DATABASE_OPTS: &[(&str, MoonrakerOptKind)] = &[("database_path", MoonrakerOptKind::Str)];
+
+const AUTHORIZATION_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("force_logins", MoonrakerOptKind::Bool),
+    ("login_timeout", MoonrakerOptKind::Int),
+    ("max_login_attempts", MoonrakerOptKind::Int),
+    ("trusted_proxies", MoonrakerOptKind::List),
+    ("cors_domains", MoonrakerOptKind::List),
+    ("trusted_clients", MoonrakerOptKind::List),
+];
+
+const SPOOLMAN_OPTS: &[(&str, MoonrakerOptKind)] =
+    &[("server", MoonrakerOptKind::Str), ("sync_rate", MoonrakerOptKind::Int)];
+
+const WEBCAM_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("stream_url", MoonrakerOptKind::Str),
+    ("snapshot_url", MoonrakerOptKind::Str),
+    ("service", MoonrakerOptKind::Str),
+    ("enabled", MoonrakerOptKind::Bool),
+    ("location", MoonrakerOptKind::Str),
+    ("icon", MoonrakerOptKind::Str),
+    ("aspect_ratio", MoonrakerOptKind::Str),
+    ("target_fps", MoonrakerOptKind::Int),
+    ("target_fps_idle", MoonrakerOptKind::Int),
+    ("flip_horizontal", MoonrakerOptKind::Bool),
+    ("flip_vertical", MoonrakerOptKind::Bool),
+    ("rotation", MoonrakerOptKind::Int),
+];
+
+const UPDATE_MANAGER_GLOBAL_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("refresh_interval", MoonrakerOptKind::Int),
+    ("enable_auto_refresh", MoonrakerOptKind::Bool),
+    ("refresh_window", MoonrakerOptKind::Str),
+    ("channel", MoonrakerOptKind::Str),
+    ("enable_system_updates", MoonrakerOptKind::Bool),
+];
+
+const UPDATE_MANAGER_KLIPPER_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("channel", MoonrakerOptKind::Str),
+    ("pinned_commit", MoonrakerOptKind::Str),
+    ("refresh_interval", MoonrakerOptKind::Int),
+    ("report_anomalies", MoonrakerOptKind::Bool),
+    ("enabled", MoonrakerOptKind::Bool),
+];
+
+const UPDATE_MANAGER_ENTRY_OPTS: &[(&str, MoonrakerOptKind)] = &[
+    ("type", MoonrakerOptKind::Str),
+    ("path", MoonrakerOptKind::Str),
+    ("origin", MoonrakerOptKind::Str),
+    ("moved_origin", MoonrakerOptKind::Str),
+    ("primary_branch", MoonrakerOptKind::Str),
+    ("pinned_commit", MoonrakerOptKind::Str),
+    ("virtualenv", MoonrakerOptKind::Str),
+    ("env", MoonrakerOptKind::Str),
+    ("pip_environment_variables", MoonrakerOptKind::Pairs),
+    ("requirements", MoonrakerOptKind::Str),
+    ("system_dependencies", MoonrakerOptKind::Str),
+    ("install_script", MoonrakerOptKind::Str),
+    ("repo", MoonrakerOptKind::Str),
+    ("channel", MoonrakerOptKind::Str),
+    ("refresh_interval", MoonrakerOptKind::Int),
+    ("managed_services", MoonrakerOptKind::UpdaterList),
+    ("is_system_service", MoonrakerOptKind::Bool),
+    ("info_tags", MoonrakerOptKind::UpdaterList),
+    ("report_anomalies", MoonrakerOptKind::Bool),
+];
+
+fn parse_moonraker_bool(section: &str, key: &str, raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "yes" | "on" | "1" => Ok(true),
+        "false" | "no" | "off" | "0" => Ok(false),
+        _ => bail!("[{section}] {key}: expected true or false, got {raw:?}"),
+    }
+}
+
+fn parse_moonraker_opt(section: &str, key: &str, raw: &str, kind: MoonrakerOptKind) -> Result<toml::Value> {
+    match kind {
+        MoonrakerOptKind::Str => Ok(toml::Value::String(raw.to_owned())),
+        MoonrakerOptKind::Int => {
+            let v: i64 = raw.trim().parse().with_context(|| format!("[{section}] {key}: expected a whole number"))?;
+            Ok(toml::Value::Integer(v))
+        }
+        MoonrakerOptKind::Float => {
+            let v: f64 = raw.trim().parse().with_context(|| format!("[{section}] {key}: expected a number"))?;
+            Ok(toml::Value::Float(v))
+        }
+        MoonrakerOptKind::Bool => Ok(toml::Value::Boolean(parse_moonraker_bool(section, key, raw)?)),
+        MoonrakerOptKind::List => {
+            Ok(toml::Value::Array(lines(raw).into_iter().map(toml::Value::String).collect()))
+        }
+        MoonrakerOptKind::UpdaterList => Ok(toml::Value::Array(
+            raw.split(|c: char| c.is_whitespace() || c == ',')
+                .filter(|w| !w.is_empty())
+                .map(|w| toml::Value::String(w.to_owned()))
+                .collect(),
+        )),
+        MoonrakerOptKind::Pairs => {
+            let mut tbl = toml::Table::new();
+            for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let (k, v) = line
+                    .split_once('=')
+                    .with_context(|| format!("[{section}] {key}: expected KEY=value, got {line:?}"))?;
+                tbl.insert(k.trim().to_owned(), toml::Value::String(v.trim().to_owned()));
+            }
+            Ok(toml::Value::Table(tbl))
+        }
+    }
+}
+
+fn ensure_table<'a>(root: &'a mut toml::Table, name: &str) -> &'a mut toml::Table {
+    if !matches!(root.get(name), Some(toml::Value::Table(_))) {
+        root.insert(name.to_owned(), toml::Value::Table(toml::Table::new()));
+    }
+    match root.get_mut(name) {
+        Some(toml::Value::Table(t)) => t,
+        _ => unreachable!(),
+    }
+}
+
+fn ensure_subtable<'a>(root: &'a mut toml::Table, parent: &str, child: &str) -> &'a mut toml::Table {
+    let p = ensure_table(root, parent);
+    ensure_table(p, child)
+}
+
+fn copy_supported_options(
+    target: &mut toml::Table,
+    section: &str,
+    options: &[(String, String)],
+    spec: &[(&str, MoonrakerOptKind)],
+) -> Result<()> {
+    for (key, raw) in options {
+        if let Some((_, kind)) = spec.iter().find(|(k, _)| *k == key) {
+            let val = parse_moonraker_opt(section, key, raw, *kind)?;
+            target.insert(key.clone(), val);
+        }
+    }
+    Ok(())
+}
+
+fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(String, String)]) -> Result<()> {
+    match section {
+        "server" => {
+            let t = ensure_table(root, "server");
+            copy_supported_options(t, section, options, SERVER_OPTS)?;
+        }
+        "file_manager" => {
+            let t = ensure_table(root, "file_manager");
+            copy_supported_options(t, section, options, FILE_MANAGER_OPTS)?;
+        }
+        "job_queue" => {
+            let t = ensure_table(root, "job_queue");
+            copy_supported_options(t, section, options, JOB_QUEUE_OPTS)?;
+        }
+        "machine" => {
+            let t = ensure_table(root, "machine");
+            copy_supported_options(t, section, options, MACHINE_OPTS)?;
+        }
+        "data_store" => {
+            let t = ensure_table(root, "data_store");
+            copy_supported_options(t, section, options, DATA_STORE_OPTS)?;
+        }
+        "database" => {
+            let t = ensure_table(root, "database");
+            copy_supported_options(t, section, options, DATABASE_OPTS)?;
+        }
+        "authorization" => {
+            let t = ensure_table(root, "authorization");
+            copy_supported_options(t, section, options, AUTHORIZATION_OPTS)?;
+            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "enable_api_key") {
+                let enabled = parse_moonraker_bool(section, "enable_api_key", raw)?;
+                let compat = ensure_table(root, "moonraker_compat");
+                let role = if enabled { toml::Value::String("admin".into()) } else { toml::Value::Boolean(false) };
+                compat.insert("legacy_key_role".into(), role);
+            }
+        }
+        "zeroconf" => {
+            let avahi = ensure_table(root, "avahi");
+            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "mdns_hostname") {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    avahi.insert("mdns_hostname".into(), toml::Value::String(trimmed.to_owned()));
+                }
+            }
+        }
+        "spoolman" => {
+            let t = ensure_table(root, "spoolman");
+            copy_supported_options(t, section, options, SPOOLMAN_OPTS)?;
+        }
+        "update_manager" => {
+            let t = ensure_table(root, "update_manager");
+            copy_supported_options(t, section, options, UPDATE_MANAGER_GLOBAL_OPTS)?;
+        }
+        "octoprint_compat" => {
+            ensure_table(root, "octoprint_compat");
+        }
+        s if s.starts_with("webcam ") => {
+            let name = &s["webcam ".len()..];
+            let t = ensure_subtable(root, "webcam", name);
+            copy_supported_options(t, section, options, WEBCAM_OPTS)?;
+        }
+        s if s.starts_with("update_manager ") => {
+            let name = &s["update_manager ".len()..];
+            if name.eq_ignore_ascii_case("klipper") || name.eq_ignore_ascii_case("kalico") {
+                let t = ensure_subtable(root, "update_manager", name);
+                copy_supported_options(t, section, options, UPDATE_MANAGER_KLIPPER_OPTS)?;
+            } else if name.eq_ignore_ascii_case("orrery") {
+                let t = ensure_subtable(root, "update_manager", name);
+                if let Some((_, raw)) = options.iter().find(|(k, _)| k == "enabled") {
+                    let b = parse_moonraker_bool(section, "enabled", raw)?;
+                    t.insert("enabled".into(), toml::Value::Boolean(b));
+                }
+            } else {
+                let entry_type = options
+                    .iter()
+                    .find(|(k, _)| k == "type")
+                    .map(|(_, v)| v.trim().to_ascii_lowercase());
+                if matches!(entry_type.as_deref(), Some("archive" | "web" | "zip" | "python")) {
+                    return Ok(());
+                }
+                let t = ensure_subtable(root, "update_manager", name);
+                copy_supported_options(t, section, options, UPDATE_MANAGER_ENTRY_OPTS)?;
+            }
+        }
+        s if s.starts_with("button ") => {
+            let name = s["button ".len()..].to_lowercase();
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                return Ok(());
+            }
+            let mut btn = toml::Table::new();
+            let mut actions_to_add: Vec<(String, toml::Table)> = Vec::new();
+            for (key, raw) in options {
+                match key.as_str() {
+                    "pin" => {
+                        btn.insert("pin".into(), toml::Value::String(raw.clone()));
+                    }
+                    "debounce_period" | "minimum_event_time" => {
+                        let v: f64 = raw
+                            .trim()
+                            .parse()
+                            .with_context(|| format!("[{section}] {key}: expected a number of seconds"))?;
+                        btn.insert(key.clone(), toml::Value::Float(v));
+                    }
+                    "on_press" | "on_release" => {
+                        if let Some(converted) = crate::buttons::convert(&name, key, raw) {
+                            match converted {
+                                crate::buttons::Converted::BuiltIn(action_name) => {
+                                    btn.insert(
+                                        key.clone(),
+                                        toml::Value::Array(vec![toml::Value::String(action_name.to_owned())]),
+                                    );
+                                }
+                                crate::buttons::Converted::Action(action) => {
+                                    btn.insert(
+                                        key.clone(),
+                                        toml::Value::Array(vec![toml::Value::String(action.name.clone())]),
+                                    );
+                                    if let crate::actions::Step::Method { method, params } = action.step {
+                                        let mut act = toml::Table::new();
+                                        act.insert("method".into(), toml::Value::String(method));
+                                        if !params.is_empty() {
+                                            let params_val = toml_value_from_json(&Value::Object(params))?;
+                                            act.insert("params".into(), params_val);
+                                        }
+                                        actions_to_add.push((action.name, act));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !btn.is_empty() {
+                let target = ensure_subtable(root, "button", &name);
+                for (k, v) in btn {
+                    target.insert(k, v);
+                }
+                for (aname, act) in actions_to_add {
+                    let target_act = ensure_subtable(root, "action", &aname);
+                    for (k, v) in act {
+                        target_act.insert(k, v);
+                    }
+                }
+            }
+        }
+        // Unknown Moonraker sections are not included.
+        _ => {}
+    }
+    Ok(())
+}
+
+fn overlay_toml_section(root: &mut toml::Table, section: &str, options: &[(String, Value)]) -> Result<()> {
+    if section == "zeroconf" {
+        let avahi = ensure_table(root, "avahi");
+        for (key, val) in options {
+            if key == "mdns_hostname" && !avahi.contains_key("mdns_hostname") {
+                avahi.insert(key.clone(), toml_value_from_json(val)?);
+            }
+        }
+        return Ok(());
+    }
+
+    if section == "authorization" {
+        let mut api_key_upgrade: Option<toml::Value> = None;
+        {
+            let target = ensure_table(root, "authorization");
+            for (key, val) in options {
+                if key == "enable_api_key" {
+                    if let Some(b) = val.as_bool() {
+                        api_key_upgrade =
+                            Some(if b { toml::Value::String("admin".into()) } else { toml::Value::Boolean(false) });
+                    }
+                    continue;
+                }
+                target.insert(key.clone(), toml_value_from_json(val)?);
+            }
+        }
+        if let Some(role) = api_key_upgrade {
+            let compat = ensure_table(root, "moonraker_compat");
+            compat.entry("legacy_key_role").or_insert(role);
+        }
+        return Ok(());
+    }
+
+    let target = if let Some((parent, child)) = section.split_once(' ') {
+        ensure_subtable(root, parent, child)
+    } else {
+        ensure_table(root, section)
+    };
+    for (key, val) in options {
+        target.insert(key.clone(), toml_value_from_json(val)?);
+    }
+    Ok(())
+}
+
+fn toml_value_from_json(v: &Value) -> Result<toml::Value> {
+    match v {
+        Value::Null => bail!("null values cannot be represented in TOML"),
+        Value::Bool(b) => Ok(toml::Value::Boolean(*b)),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(toml::Value::Integer(i))
+            } else if let Some(u) = n.as_u64() {
+                Ok(toml::Value::Integer(i64::try_from(u).context("integer out of TOML range")?))
+            } else if let Some(f) = n.as_f64() {
+                Ok(toml::Value::Float(f))
+            } else {
+                bail!("unsupported number {n}")
+            }
+        }
+        Value::String(s) => Ok(toml::Value::String(s.clone())),
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(toml_value_from_json(item)?);
+            }
+            Ok(toml::Value::Array(out))
+        }
+        Value::Object(map) => {
+            let mut tbl = toml::Table::new();
+            for (k, val) in map {
+                tbl.insert(k.clone(), toml_value_from_json(val)?);
+            }
+            Ok(toml::Value::Table(tbl))
+        }
+    }
+}
+
+fn redact_sensitive_fields(table: &mut toml::Table) {
+    for (key, value) in table.iter_mut() {
+        match value {
+            toml::Value::Table(sub) => redact_sensitive_fields(sub),
+            toml::Value::String(s) if is_sensitive_key(key) => {
+                *s = "[REDACTED]".to_owned();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    matches!(k.as_str(), "password" | "sudo_password" | "secret" | "token" | "api_key")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,5 +1157,88 @@ history_fields = ["spool_ids"]
         assert!(glob_match("*.conf", "a.conf"));
         assert!(!glob_match("*.conf", "a.cfg"));
         assert!(glob_match("x?.conf", "x1.conf"));
+    }
+
+    #[test]
+    fn merged_toml_excludes_unknown_moonraker_and_sanitizes_logs() {
+        let mut c = Config::parse(
+            r#"
+[server]
+host: 0.0.0.0
+port: 7125
+ssl_port: 7130
+
+[machine]
+provider: systemd_dbus
+sudo_password: my-secret-password
+
+[authorization]
+force_logins: True
+enable_api_key: False
+trusted_clients:
+  127.0.0.1
+  10.0.0.0/8
+
+[zeroconf]
+mdns_hostname: voron
+enable_ssdp: True
+
+[power printer]
+type: gpio
+
+[mqtt]
+address: localhost
+
+[button sksm]
+pin: !gpio72
+on_press:
+  {% do call_method("machine.shutdown") %}
+
+[update_manager crowsnest]
+type: git_repo
+path: ~/crowsnest
+origin: https://github.com/mainsail-crew/crowsnest.git
+managed_services: crowsnest
+"#,
+        )
+        .unwrap();
+        c.parse_toml(
+            r#"
+[server]
+port = 7126
+
+[authorization.keys]
+admin = ["homeassistant"]
+
+[machine]
+sudo_password = "inline-password"
+"#,
+            Path::new("orrery.toml"),
+        )
+        .unwrap();
+
+        let merged = c.merged_toml().unwrap();
+        assert_eq!(merged["server"]["port"].as_integer(), Some(7126));
+        assert_eq!(merged["server"]["host"].as_str(), Some("0.0.0.0"));
+        assert!(merged["server"].get("ssl_port").is_none());
+        assert!(merged.get("power printer").is_none());
+        assert!(merged.get("power").is_none());
+        assert!(merged.get("mqtt").is_none());
+        assert_eq!(merged["avahi"]["mdns_hostname"].as_str(), Some("voron"));
+        assert!(merged["avahi"].get("enable_ssdp").is_none());
+        assert_eq!(merged["moonraker_compat"]["legacy_key_role"].as_bool(), Some(false));
+        assert_eq!(merged["button"]["sksm"]["on_press"][0].as_str(), Some("shutdown"));
+        assert_eq!(merged["update_manager"]["crowsnest"]["managed_services"][0].as_str(), Some("crowsnest"));
+        // merged_toml keeps [authorization.keys] for config upgrade.
+        assert!(merged["authorization"].get("keys").is_some());
+
+        // sanitized_toml_string removes [authorization.keys] and [machine] sudo_password.
+        let logged = c.sanitized_toml_string().unwrap();
+        let parsed_log: toml::Table = toml::from_str(&logged).unwrap();
+        assert!(parsed_log["authorization"].get("keys").is_none());
+        assert!(parsed_log["machine"].get("sudo_password").is_none());
+        assert!(!logged.contains("homeassistant"));
+        assert!(!logged.contains("my-secret-password"));
+        assert!(!logged.contains("inline-password"));
     }
 }

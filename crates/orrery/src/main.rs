@@ -17,9 +17,7 @@ struct Cli {
     /// The printer's data folder.
     #[arg(short = 'd', long = "data", env = "ORRERY_DATA_PATH", value_name = "data folder", global = true)]
     data_path: Option<PathBuf>,
-    /// orrery's config, which wins over moonraker.conf. The default is config/orrery.toml in the
-    /// data folder. It's optional, unless this option names it. moonraker.conf is in the same
-    /// folder, unless [moonraker_compat] moonraker_conf names another.
+    /// The config file. Defaults to config/orrery.toml in the data folder if present.
     #[arg(short = 'c', long = "config", env = "ORRERY_CONFIG", value_name = "orrery.toml", global = true)]
     orrery_config: Option<PathBuf>,
     /// The log file. The default is logs/orrery.log in the data folder.
@@ -77,6 +75,39 @@ enum Command {
     /// orrery.service manage services, reboot, and shut down. Run it again after an upgrade.
     /// -d and --config go into the service; without them, the installed ones stay.
     Setup(SetupArgs),
+    /// Edit a section in orrery.toml or upgrade it from moonraker.conf.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+}
+
+#[derive(clap::Subcommand)]
+enum ConfigAction {
+    /// Edit a single section in orrery.toml from stdin or a file (offline only).
+    Edit {
+        /// Section name to edit, such as "server" or "update_manager.crowsnest".
+        #[arg(long, value_name = "section")]
+        section: String,
+        /// Read the section's TOML from this file instead of stdin.
+        #[arg(long, value_name = "file")]
+        file: Option<PathBuf>,
+        /// Merge options into the existing section instead of replacing it.
+        #[arg(long, conflicts_with = "replace")]
+        merge: bool,
+        /// Replace the existing section (default).
+        #[arg(long, conflicts_with = "merge")]
+        replace: bool,
+    },
+    /// Upgrade orrery.toml and convert supported moonraker.conf options into it.
+    Upgrade {
+        /// Show what would change without writing orrery.toml.
+        #[arg(long)]
+        dry_run: bool,
+        /// Temporarily disable reading moonraker.conf and only read orrery.toml.
+        #[arg(long)]
+        no_moonraker: bool,
+    },
 }
 
 #[derive(clap::Args)]
@@ -364,6 +395,10 @@ async fn run(
     drop(section);
     tracing::info!("orrery {} starting, data folder {}", orrery_build::LONG_VERSION, paths.data.display());
     let app = App::new(config, paths)?;
+    match app.config.sanitized_toml_string() {
+        Ok(toml) => tracing::debug!("Parsed configuration:\n{toml}"),
+        Err(e) => tracing::warn!("Could not format configuration for debug log: {e:#}"),
+    }
     if let Some(warning) = log_warning {
         tracing::warn!("{warning}");
         app.add_warning(warning);
@@ -450,6 +485,7 @@ fn main() -> ExitCode {
             return self_update_command(&cli, &socket_path, false, tag.as_deref(), *force, repo.as_deref());
         }
         Some(Command::Rollback) => return self_update_command(&cli, &socket_path, true, None, false, None),
+        Some(Command::Config { action }) => return config_command(&paths, &toml.0, action),
         Some(Command::Setup(_)) | None => {}
     }
     let (_log_guard, log_warning) = init_logging(&cli, &paths);
@@ -754,6 +790,72 @@ fn print_table(header: &[&str], rows: &[Vec<String>]) {
 fn date(secs: f64) -> String {
     let (year, month, day) = logfile::civil_days((secs / 86400.0).floor() as i64);
     format!("{year}-{month:02}-{day:02}")
+}
+
+fn config_command(paths: &Paths, toml_path: &Path, action: &ConfigAction) -> ExitCode {
+    match action {
+        ConfigAction::Edit { section, file, merge, replace: _ } => {
+            let input = match file {
+                Some(path) => match std::fs::read_to_string(path) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("orrery can't read {}: {e}", path.display());
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                        eprintln!("orrery can't read stdin: {e}");
+                        return ExitCode::FAILURE;
+                    }
+                    buf
+                }
+            };
+            match orrery::config_edit::edit_section_file(toml_path, section, &input, *merge) {
+                Ok(true) => {
+                    println!("Updated [{section}] in {}.", toml_path.display());
+                    ExitCode::SUCCESS
+                }
+                Ok(false) => {
+                    println!("[{section}] in {} is already up to date.", toml_path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        ConfigAction::Upgrade { dry_run, no_moonraker } => {
+            let moonraker_conf = (!no_moonraker).then_some(paths.config_file.as_path());
+            match orrery::config_upgrade::run(toml_path, moonraker_conf, *dry_run) {
+                Ok(report) => {
+                    if report.changes.is_empty() {
+                        println!("{} is already up to date.", toml_path.display());
+                        return ExitCode::SUCCESS;
+                    }
+                    for line in &report.changes {
+                        println!("{line}");
+                    }
+                    if *dry_run {
+                        println!("\n--- {} (dry-run) ---\n{}", toml_path.display(), report.upgraded_toml);
+                    } else if let Some(bak) = &report.backup_path {
+                        println!("Saved backup to {}.", bak.display());
+                        println!("Upgraded {}.", toml_path.display());
+                    } else {
+                        println!("Wrote {}.", toml_path.display());
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
