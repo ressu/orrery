@@ -3,7 +3,7 @@
 //! starting and stopping them, are in [`crate::services`].
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Result, bail};
 use regex::Regex;
@@ -124,18 +124,17 @@ fn cpu_info() -> Value {
         "memory_units": "",
     });
     if let Ok(text) = std::fs::read_to_string("/proc/cpuinfo") {
+        static DESC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"model name\s+:\s+(.+)").expect("valid regex"));
+        static HARDWARE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Hardware\s+:\s+(.+)").expect("valid regex"));
+        static SERIAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Serial\s+:\s+0*(.+)").expect("valid regex"));
+        static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Model\s+:\s+(.+)").expect("valid regex"));
         let items: Vec<&str> = text.trim().split("\n\n").map(str::trim).filter(|i| !i.is_empty()).collect();
-        let desc = Regex::new(r"model name\s+:\s+(.+)").expect("valid regex");
-        if let Some(c) = items.iter().find_map(|i| desc.captures(i)) {
+        if let Some(c) = items.iter().find_map(|i| DESC.captures(i)) {
             info["cpu_desc"] = json!(c[1].trim());
         }
         if let Some(last) = items.last() {
-            for (key, pattern) in [
-                ("hardware_desc", r"Hardware\s+:\s+(.+)"),
-                ("serial_number", r"Serial\s+:\s+0*(.+)"),
-                ("model", r"Model\s+:\s+(.+)"),
-            ] {
-                if let Some(c) = Regex::new(pattern).expect("valid regex").captures(last) {
+            for (key, re) in [("hardware_desc", &*HARDWARE), ("serial_number", &*SERIAL), ("model", &*MODEL)] {
+                if let Some(c) = re.captures(last) {
                     info[key] = json!(c[1].trim());
                 }
             }
@@ -252,14 +251,15 @@ fn distribution_from(
     }
     let name = first([get(os, "PRETTY_NAME"), get(lsb, "DISTRIB_DESCRIPTION"), get(release, "name")]);
     let version = first([get(os, "VERSION_ID"), get(lsb, "DISTRIB_RELEASE"), get(release, "version_id")]);
-    let parts = Regex::new(r"(\d+)\.?(\d+)?\.?(\d+)?").expect("valid regex");
-    let part = |i: usize| parts.captures(&version).and_then(|c| c.get(i)).map(|m| m.as_str()).unwrap_or_default();
+    static PARTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\.?(\d+)?\.?(\d+)?").expect("valid regex"));
+    static CODENAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\((\D+)\)|,\s*(\D+)$").expect("valid regex"));
+    let part = |i: usize| PARTS.captures(&version).and_then(|c| c.get(i)).map(|m| m.as_str()).unwrap_or_default();
     let mut codename = get(os, "VERSION_CODENAME");
     if codename.is_empty() {
         codename = get(os, "UBUNTU_CODENAME");
     }
     if codename.is_empty()
-        && let Some(c) = Regex::new(r"\((\D+)\)|,\s*(\D+)$").expect("valid regex").captures(&get(os, "VERSION"))
+        && let Some(c) = CODENAME.captures(&get(os, "VERSION"))
     {
         codename = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str().trim().to_owned()).unwrap_or_default();
     }
@@ -303,18 +303,20 @@ fn release_info() -> Map<String, Value> {
         "board-release",
         "ec2_version",
     ];
+    static FILE_NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(\w+)[-_](release|version)$").expect("valid regex"));
+    static LINE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:Linux\s+)?(.+?)\s+release\s+([\d.]+)\s*(?:\((.+)\))?").expect("valid regex"));
     let Ok(dir) = std::fs::read_dir("/etc") else { return Map::new() };
-    let file_name = Regex::new(r"^(\w+)[-_](release|version)$").expect("valid regex");
-    let line = Regex::new(r"^(?:Linux\s+)?(.+?)\s+release\s+([\d.]+)\s*(?:\((.+)\))?").expect("valid regex");
     let mut names: Vec<String> = dir.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect();
     names.sort();
     for name in names {
-        let Some(m) = file_name.captures(&name) else { continue };
+        let Some(m) = FILE_NAME.captures(&name) else { continue };
         if IGNORED.contains(&name.as_str()) {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(Path::new("/etc").join(&name)) else { continue };
-        let Some(c) = line.captures(text.lines().next().unwrap_or_default()) else { continue };
+        let Some(c) = LINE.captures(text.lines().next().unwrap_or_default()) else { continue };
         let mut info = Map::new();
         info.insert("name".into(), json!(c[1]));
         info.insert("version_id".into(), json!(c[2]));
