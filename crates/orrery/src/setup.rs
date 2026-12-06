@@ -1900,9 +1900,10 @@ mod tests {
         let report = run(&check, root.path(), &mut host).unwrap();
         let text = report.lines.join("\n");
         let usual = root.path().join("printer_data/config/orrery.toml");
+        let flat: String = report.lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(report.lines[0].ends_with(&format!(", with {}:", other.display())), "{text}");
         assert!(text.contains(&format!("{} isn't read", usual.display())), "{text}");
-        assert!(text.contains(&format!("log_cleanup = true in {}", other.display())), "{text}");
+        assert!(flat.contains(&format!("log_cleanup = true in {}", other.display())), "{text}");
         // Reading the usual one, there's nothing to note.
         let report = run(&Options { check: true, ..base }, root.path(), &mut host).unwrap();
         let text = report.lines.join("\n");
@@ -1987,7 +1988,8 @@ mod tests {
         // Check notices the missing symlink when lighting is configured.
         let check = Options { check: true, is_root: false, ..base.clone() };
         let report = run(&check, root.path(), &mut host).unwrap();
-        assert!(!report.ok && report.lines.iter().any(|l| l.contains("needs to link to")), "{:#?}", report.lines);
+        let flat: String = report.lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(!report.ok && flat.contains("needs to link to"), "{:#?}", report.lines);
 
         // Setup creates the symlink, and check passes.
         run(&base, root.path(), &mut host).unwrap();
