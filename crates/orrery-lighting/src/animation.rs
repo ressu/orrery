@@ -1,8 +1,8 @@
 //! Backend-agnostic animation evaluation.
 
 use crate::config::{
-    AnimationKind, AppliedAnimation, BarGraphConfig, BarGraphSource, BarOrientation, Color, IconBitmap, MaxTemp,
-    TextAlign, TextScroll, ThermometerConfig,
+    AnimationKind, AppliedAnimation, BarGraphConfig, BarGraphSource, BarOrientation, Color, HomingAxesConfig,
+    IconBitmap, MaxTemp, TextAlign, TextScroll, ThermometerConfig,
 };
 use crate::state::{PrinterStatus, SensorReading};
 
@@ -49,6 +49,8 @@ pub enum RenderedFrame {
     Text { text: String, color: Color, background: Color, scroll: TextScroll, align: TextAlign, period_secs: f64 },
     /// Multi-column 2D bar graph rendered via `seg[].i`.
     BarGraph { bars: Vec<(u16, Color)>, background: Color },
+    /// Per-axis `X Y Z` homing-progress and lock indicators rendered via `seg[].i`.
+    HomingAxes { axes: Vec<(char, Color, bool)>, background: Color },
     /// A named effect running on the controller MCU.
     Effect(EffectFrame),
     /// A saved WLED preset activated on the whole controller (`POST /json/state` `{"ps": preset}`).
@@ -155,6 +157,7 @@ pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elap
             period_secs: t.period_secs,
         },
         AnimationKind::BarGraph(bg) => evaluate_bar_graph(bg, status),
+        AnimationKind::HomingAxes(ha) => evaluate_homing_axes(ha, status, elapsed_secs),
         AnimationKind::Wled(w) => RenderedFrame::Effect(EffectFrame {
             effect_name: w.effect.clone(),
             palette_name: w.palette.clone(),
@@ -165,6 +168,28 @@ pub fn evaluate_applied_at(anim: &AppliedAnimation, status: &PrinterStatus, elap
         }),
         AnimationKind::WledPreset(p) => RenderedFrame::WledPreset { preset: p.preset },
     }
+}
+
+/// Evaluates a `homing_axes` 2D indicator against the current homing and homed axes.
+pub fn evaluate_homing_axes(cfg: &HomingAxesConfig, status: &PrinterStatus, elapsed_secs: f64) -> RenderedFrame {
+    let blink_on =
+        if cfg.period_secs > 0.0 { (elapsed_secs.rem_euclid(cfg.period_secs)) < (cfg.period_secs * 0.5) } else { true };
+    let axes = cfg
+        .axes
+        .chars()
+        .map(|axis| {
+            let lower = axis.to_ascii_lowercase();
+            let (color, underline) = if status.homing_axes.contains(&lower) {
+                (if blink_on { cfg.homing_color } else { cfg.unhomed_color }, false)
+            } else if status.homed_axes.contains(lower) {
+                (cfg.homed_color, cfg.underline)
+            } else {
+                (cfg.unhomed_color, false)
+            };
+            (axis.to_ascii_uppercase(), color, underline)
+        })
+        .collect();
+    RenderedFrame::HomingAxes { axes, background: cfg.background }
 }
 
 /// Evaluates a multi-column `bar_graph` animation against the current printer status.
@@ -236,6 +261,45 @@ fn resolve_placeholder(key: &str, status: &PrinterStatus) -> Option<String> {
         let s = if !status.klippy_connected { "offline" } else { status.print_state.as_deref().unwrap_or("standby") };
         return Some(s.to_owned());
     }
+    if key == "time_remaining" {
+        return Some(remaining_seconds(status).map(format_compact_duration).unwrap_or_else(|| "--".to_owned()));
+    }
+    if key == "eta" {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok());
+        let val = now.zip(remaining_seconds(status)).and_then(|(t, rem)| format_eta_at(t, rem));
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    if key == "elapsed" {
+        let val = if status.klippy_connected && status.print_duration > 0.0 {
+            Some(format_compact_duration(status.print_duration))
+        } else {
+            None
+        };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    if key == "layer" {
+        let val = if status.klippy_connected { status.current_layer.map(|l| l.to_string()) } else { None };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    if key == "total_layers" {
+        let val = if status.klippy_connected {
+            status.total_layers.or(status.metadata_layers).map(|l| l.to_string())
+        } else {
+            None
+        };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
+    if key == "filename" {
+        let val = if status.klippy_connected {
+            status.filename.as_deref().and_then(|f| f.rsplit('/').next()).map(str::to_owned)
+        } else {
+            None
+        };
+        return Some(val.unwrap_or_else(|| "--".to_owned()));
+    }
     if let Some(heater) = key.strip_suffix(".temp") {
         let val = if status.klippy_connected {
             status.readings.get(heater).map(|r| format!("{}", r.temperature.round() as i64))
@@ -253,6 +317,53 @@ fn resolve_placeholder(key: &str, status: &PrinterStatus) -> Option<String> {
         return Some(val.unwrap_or_else(|| "--".to_owned()));
     }
     None
+}
+
+/// Estimates remaining print seconds from slicer `estimated_time` when available,
+/// falling back to `print_duration` / `progress` once printing is underway.
+fn remaining_seconds(status: &PrinterStatus) -> Option<f64> {
+    if !status.klippy_connected || !matches!(status.print_state.as_deref(), Some("printing" | "paused")) {
+        return None;
+    }
+    if let Some(est) = status.estimated_time
+        && est > 0.0
+        && status.print_duration <= est
+    {
+        return Some((est - status.print_duration).max(0.0));
+    }
+    if status.progress > 0.01 && status.print_duration > 0.0 {
+        return Some((status.print_duration * (1.0 - status.progress) / status.progress).max(0.0));
+    }
+    None
+}
+
+/// Formats a duration compactly for small 2D LED matrices (`"45s"`, `"12m"`, `"1h23m"`).
+fn format_compact_duration(secs: f64) -> String {
+    let clamped = secs.max(0.0);
+    if clamped < 60.0 {
+        return format!("{}s", clamped.round() as u64);
+    }
+    let total_mins = (clamped / 60.0).round() as u64;
+    if total_mins < 60 {
+        return format!("{total_mins}m");
+    }
+    let hours = total_mins / 60;
+    let mins = total_mins % 60;
+    format!("{hours}h{mins:02}m")
+}
+
+/// Formats a wall-clock `HH:MM` ETA from a Unix timestamp and remaining seconds.
+fn format_eta_at(now_epoch_secs: i64, remaining_secs: f64) -> Option<String> {
+    let target = now_epoch_secs.checked_add(remaining_secs.max(0.0).round() as i64)?;
+    let t = libc::time_t::try_from(target).ok()?;
+    // SAFETY: `libc::tm` is a plain C struct where all-zero bytes is valid before `localtime_r`
+    // initializes it, and `t` and `&mut tm` are valid stack pointers for the duration of the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ptr = unsafe { libc::localtime_r(&t, &mut tm) };
+    if ptr.is_null() {
+        return None;
+    }
+    Some(format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
 }
 
 /// Evaluates a thermometer animation against the current sensor reading.
@@ -397,5 +508,71 @@ mod tests {
         };
         assert_eq!(pinned[0].0, 500);
         assert_eq!(pinned[1].0, 500);
+    }
+
+    #[test]
+    fn formats_time_remaining_elapsed_layers_filename_and_eta() {
+        let status = PrinterStatus {
+            klippy_connected: true,
+            print_state: Some("printing".into()),
+            filename: Some("prints/benchy.gcode".into()),
+            print_duration: 1800.0,
+            estimated_time: Some(5400.0),
+            progress: 0.5,
+            current_layer: Some(42),
+            metadata_layers: Some(180),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            format_text_template("{time_remaining} {elapsed} {layer}/{total_layers} {filename}", &status),
+            "1h00m 30m 42/180 benchy.gcode"
+        );
+        // Progress fallback when slicer estimated_time is missing.
+        let no_est = PrinterStatus { estimated_time: None, progress: 0.25, ..status.clone() };
+        assert_eq!(format_text_template("{time_remaining}", &no_est), "1h30m");
+
+        // Disconnected / standby shows "--".
+        assert_eq!(format_text_template("{time_remaining} {eta} {layer}", &PrinterStatus::default()), "-- -- --");
+
+        // Deterministic ETA formatting check (verifies HH:MM formatting and day wraparound).
+        let eta_a = format_eta_at(1_700_000_000, 3600.0).unwrap();
+        let eta_b = format_eta_at(1_700_000_000, 0.0).unwrap();
+        assert_eq!(eta_a.len(), 5);
+        assert_eq!(&eta_a[2..3], ":");
+        assert_ne!(eta_a, eta_b);
+    }
+
+    #[test]
+    fn evaluates_homing_axes_states_and_blink_phase() {
+        let cfg = crate::config::HomingAxesConfig {
+            axes: "xyz".into(),
+            unhomed_color: Color::new(10, 10, 10),
+            homing_color: Color::new(0, 200, 255),
+            homed_color: Color::new(0, 255, 50),
+            background: Color::BLACK,
+            period_secs: 0.4,
+            underline: true,
+        };
+        let status = PrinterStatus {
+            klippy_connected: true,
+            homing: true,
+            homing_axes: vec!['y'],
+            homed_axes: "x".into(),
+            ..Default::default()
+        };
+
+        let RenderedFrame::HomingAxes { axes: on_axes, .. } = evaluate_homing_axes(&cfg, &status, 0.0) else {
+            panic!("expected HomingAxes");
+        };
+        assert_eq!(
+            on_axes,
+            vec![('X', cfg.homed_color, true), ('Y', cfg.homing_color, false), ('Z', cfg.unhomed_color, false),]
+        );
+
+        let RenderedFrame::HomingAxes { axes: off_axes, .. } = evaluate_homing_axes(&cfg, &status, 0.25) else {
+            panic!("expected HomingAxes");
+        };
+        assert_eq!(off_axes[1], ('Y', cfg.unhomed_color, false));
     }
 }

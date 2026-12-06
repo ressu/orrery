@@ -17,6 +17,7 @@ mod state;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -134,6 +135,7 @@ struct Lighting {
     status: watch::Sender<PrinterStatus>,
     targets: watch::Sender<BTreeMap<Target, AppliedAnimation>>,
     scene_runtime: Mutex<SceneRuntime>,
+    homing_hold_seq: AtomicU64,
     warnings: Mutex<WarningStore>,
 }
 
@@ -146,6 +148,7 @@ impl Lighting {
             status: watch::Sender::new(PrinterStatus::default()),
             targets: watch::Sender::new(BTreeMap::new()),
             scene_runtime: Mutex::new(SceneRuntime::default()),
+            homing_hold_seq: AtomicU64::new(0),
             warnings: Mutex::new(WarningStore::default()),
         }
     }
@@ -377,13 +380,14 @@ impl Lighting {
         }
 
         if needs_printer_state_objects(cfg) {
-            objects.insert("print_stats".into(), json!(["state"]));
+            objects
+                .insert("print_stats".into(), json!(["state", "filename", "print_duration", "total_duration", "info"]));
             objects.insert("idle_timeout".into(), json!(["state"]));
-            objects.insert("virtual_sdcard".into(), json!(["progress"]));
             objects.insert("display_status".into(), json!(["progress"]));
             objects.insert("pause_resume".into(), json!(["is_paused"]));
             objects.insert("webhooks".into(), json!(["state"]));
-            objects.insert("orrery".into(), json!(["homing", "display_activity"]));
+            objects.insert("toolhead".into(), json!(["homed_axes"]));
+            objects.insert("orrery".into(), json!(["homing", "homing_axes", "display_activity"]));
         }
 
         for w in &warnings {
@@ -406,10 +410,11 @@ impl Lighting {
         }
     }
 
-    fn seed_status(&self, status: &Value) {
+    fn seed_status(self: &Arc<Self>, status: &Value) {
         let Some(map) = status.as_object() else { return };
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
+        let mut metadata_filename = None;
         self.status.send_if_modified(|st| {
             let before = st.clone();
             for (name, val) in map {
@@ -424,8 +429,15 @@ impl Lighting {
                 }
                 apply_printer_object(st, name, val, false);
             }
+            if st.filename != before.filename {
+                metadata_filename = st.filename.clone();
+            }
             *st != before
         });
+        if let Some(filename) = metadata_filename {
+            let l = Arc::clone(self);
+            tokio::spawn(async move { l.fetch_file_metadata(filename).await });
+        }
     }
 
     fn apply_status_update(self: &Arc<Self>, status: &Value) {
@@ -433,6 +445,8 @@ impl Lighting {
         let Some(cfg) = self.config() else { return };
         let watched = configured_heaters(cfg);
         let mut display_activity_fired = false;
+        let mut metadata_filename = None;
+        let mut schedule_homing_hold = false;
         let modified = self.status.send_if_modified(|st| {
             let before = st.clone();
             for (name, val) in map {
@@ -459,9 +473,46 @@ impl Lighting {
                 }
                 apply_printer_object(st, name, val, true);
             }
+            if st.homing {
+                if st.homing_hold {
+                    st.homing_hold = false;
+                }
+                self.homing_hold_seq.fetch_add(1, Ordering::Relaxed);
+            } else if before.homing && !st.homing {
+                st.homing_hold = true;
+                schedule_homing_hold = true;
+            }
+            if st.filename != before.filename {
+                metadata_filename = st.filename.clone();
+            }
             display_activity_fired = st.display_activity_seq != before.display_activity_seq;
             *st != before
         });
+        if schedule_homing_hold {
+            let seq = self.homing_hold_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let l = Arc::clone(self);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if l.homing_hold_seq.load(Ordering::Relaxed) != seq {
+                    return;
+                }
+                let changed = l.status.send_if_modified(|st| {
+                    if st.homing_hold && !st.homing {
+                        st.homing_hold = false;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if changed {
+                    l.maybe_apply_auto_scene();
+                }
+            });
+        }
+        if let Some(filename) = metadata_filename {
+            let l = Arc::clone(self);
+            tokio::spawn(async move { l.fetch_file_metadata(filename).await });
+        }
         if modified {
             self.maybe_apply_auto_scene();
         }
@@ -473,6 +524,26 @@ impl Lighting {
                 .max_by(|a, b| a.priority.cmp(&b.priority).then_with(|| b.name.cmp(&a.name)))
         {
             let _ = self.enter_scene(&scene.name);
+        }
+    }
+
+    async fn fetch_file_metadata(self: Arc<Self>, filename: String) {
+        let Some(agent) = self.agent() else { return };
+        match agent.call("server.files.metadata", json!({ "filename": filename })).await {
+            Ok(meta) => {
+                let estimated_time = meta.get("estimated_time").and_then(Value::as_f64).filter(|t| *t > 0.0);
+                let layer_count = meta.get("layer_count").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+                self.status.send_if_modified(|st| {
+                    if st.filename.as_deref() != Some(filename.as_str()) {
+                        return false;
+                    }
+                    let before = st.clone();
+                    st.estimated_time = estimated_time;
+                    st.metadata_layers = layer_count;
+                    *st != before
+                });
+            }
+            Err(e) => tracing::debug!("Could not fetch file metadata for {filename:?}: {e}"),
         }
     }
 
@@ -900,6 +971,9 @@ impl Lighting {
                 .iter()
                 .filter_map(|a| match &a.kind {
                     AnimationKind::Icon(ic) => ic.period_secs.map(|p| blink_phase_and_delay(elapsed, p, 50).1),
+                    AnimationKind::HomingAxes(ha) if !status_rx.borrow().homing_axes.is_empty() => {
+                        Some(blink_phase_and_delay(elapsed, ha.period_secs, 50).1)
+                    }
                     _ => None,
                 })
                 .min();
@@ -995,6 +1069,18 @@ impl Lighting {
                             client.post_state(&payload).await?;
                         }
                     } else {
+                        let had_pixel = deployed
+                            .bound
+                            .iter()
+                            .zip(&deployed.last_frames)
+                            .any(|(s, f)| frame_uses_pixel_buffer(s, f));
+                        let has_effect = bound.iter().zip(&current_frames).any(|(s, f)| !frame_uses_pixel_buffer(s, f));
+                        if had_pixel
+                            && has_effect
+                            && let Some(obj) = payload.as_object_mut()
+                        {
+                            obj.insert("tt".into(), json!(0));
+                        }
                         tracing::debug!("Deploying scene update to WLED controller {}: {payload}", controller.name);
                         client.post_state(&payload).await?;
                     }
@@ -1102,6 +1188,28 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value, is_live
             if let Some(state) = obj.get("state").and_then(Value::as_str) {
                 st.print_state = Some(state.to_owned());
             }
+            if let Some(val) = obj.get("filename") {
+                let next = val.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                if st.filename != next {
+                    st.filename = next;
+                    st.estimated_time = None;
+                    st.metadata_layers = None;
+                }
+            }
+            if let Some(d) = obj.get("print_duration").and_then(Value::as_f64) {
+                st.print_duration = d.max(0.0);
+            }
+            if let Some(d) = obj.get("total_duration").and_then(Value::as_f64) {
+                st.total_duration = d.max(0.0);
+            }
+            if let Some(info) = obj.get("info").and_then(Value::as_object) {
+                if let Some(v) = info.get("current_layer") {
+                    st.current_layer = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                }
+                if let Some(v) = info.get("total_layer") {
+                    st.total_layers = v.as_u64().and_then(|n| u32::try_from(n).ok());
+                }
+            }
         }
         "idle_timeout" => {
             if let Some(state) = obj.get("state").and_then(Value::as_str) {
@@ -1113,7 +1221,7 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value, is_live
                 st.is_paused = paused;
             }
         }
-        "virtual_sdcard" | "display_status" => {
+        "display_status" => {
             if let Some(p) = obj.get("progress").and_then(Value::as_f64) {
                 st.progress = p.clamp(0.0, 1.0);
             }
@@ -1123,9 +1231,25 @@ fn apply_printer_object(st: &mut PrinterStatus, name: &str, val: &Value, is_live
                 st.klippy_shutdown = matches!(state, "shutdown" | "error");
             }
         }
+        "toolhead" => {
+            if let Some(axes) = obj.get("homed_axes").and_then(Value::as_str) {
+                st.homed_axes = axes.to_ascii_lowercase();
+            }
+        }
         "orrery" => {
             if let Some(homing) = obj.get("homing").and_then(Value::as_bool) {
                 st.homing = homing;
+            }
+            if let Some(axes) = obj.get("homing_axes").and_then(Value::as_array) {
+                let mut parsed: Vec<char> = axes
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .filter_map(|s| s.chars().next())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                parsed.sort_unstable();
+                parsed.dedup();
+                st.homing_axes = parsed;
             }
             if let Some(ts) = obj.get("display_activity").and_then(Value::as_f64)
                 && ts > 0.0
@@ -1460,4 +1584,23 @@ async fn main() -> ExitCode {
         async move { lighting.setup(agent).await }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_uses_only_display_status() {
+        let mut st = PrinterStatus::default();
+
+        apply_printer_object(&mut st, "virtual_sdcard", &json!({"progress": 0.34}), true);
+        assert!((st.progress - 0.0).abs() < f64::EPSILON);
+
+        apply_printer_object(&mut st, "display_status", &json!({"progress": 0.27}), true);
+        assert!((st.progress - 0.27).abs() < f64::EPSILON);
+
+        apply_printer_object(&mut st, "virtual_sdcard", &json!({"progress": 0.35}), true);
+        assert!((st.progress - 0.27).abs() < f64::EPSILON);
+    }
 }

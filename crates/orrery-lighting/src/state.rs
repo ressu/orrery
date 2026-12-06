@@ -19,9 +19,19 @@ pub struct PrinterStatus {
     pub klippy_connected: bool,
     pub klippy_shutdown: bool,
     pub homing: bool,
+    pub homing_hold: bool,
+    pub homing_axes: Vec<char>,
+    pub homed_axes: String,
     pub display_activity: Option<f64>,
     pub display_activity_seq: u64,
     pub print_state: Option<String>,
+    pub filename: Option<String>,
+    pub print_duration: f64,
+    pub total_duration: f64,
+    pub current_layer: Option<u32>,
+    pub total_layers: Option<u32>,
+    pub estimated_time: Option<f64>,
+    pub metadata_layers: Option<u32>,
     pub is_paused: bool,
     pub idle_state: Option<String>,
     pub progress: f64,
@@ -38,7 +48,7 @@ impl PrinterStatus {
             Trigger::Disconnected => false,
             Trigger::Error => self.klippy_shutdown || self.print_state.as_deref() == Some("error"),
             Trigger::Paused => self.is_paused || self.print_state.as_deref() == Some("paused"),
-            Trigger::Homing => self.homing,
+            Trigger::Homing => self.homing || self.homing_hold,
             Trigger::DisplayActivity => false,
             Trigger::Printing => self.print_state.as_deref() == Some("printing"),
             Trigger::Complete => self.print_state.as_deref() == Some("complete"),
@@ -89,8 +99,18 @@ impl PrinterStatus {
         self.klippy_connected = false;
         self.klippy_shutdown = false;
         self.homing = false;
+        self.homing_hold = false;
+        self.homing_axes.clear();
+        self.homed_axes.clear();
         self.display_activity = None;
         self.print_state = None;
+        self.filename = None;
+        self.print_duration = 0.0;
+        self.total_duration = 0.0;
+        self.current_layer = None;
+        self.total_layers = None;
+        self.estimated_time = None;
+        self.metadata_layers = None;
         self.is_paused = false;
         self.idle_state = None;
         self.progress = 0.0;

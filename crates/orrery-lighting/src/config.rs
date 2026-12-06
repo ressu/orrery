@@ -372,6 +372,18 @@ pub struct BarGraphConfig {
     pub background: Color,
 }
 
+/// 2D `X Y Z` homing-progress and axis-lock animation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HomingAxesConfig {
+    pub axes: String,
+    pub unhomed_color: Color,
+    pub homing_color: Color,
+    pub homed_color: Color,
+    pub background: Color,
+    pub period_secs: f64,
+    pub underline: bool,
+}
+
 /// Explicit WLED preset activation (`POST /json/state` `{"ps": <slot>}`) for a whole controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WledPresetConfig {
@@ -392,6 +404,7 @@ pub enum AnimationKind {
     Icon(IconConfig),
     Text(TextConfig),
     BarGraph(BarGraphConfig),
+    HomingAxes(HomingAxesConfig),
     Wled(WledEffectConfig),
     WledPreset(WledPresetConfig),
 }
@@ -825,6 +838,7 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         "icon" => AnimationKind::Icon(parse_icon(table)?),
         "text" => AnimationKind::Text(parse_text(table)?),
         "bar_graph" => AnimationKind::BarGraph(parse_bar_graph(table)?),
+        "homing_axes" => AnimationKind::HomingAxes(parse_homing_axes(table)?),
         "wled" => AnimationKind::Wled(parse_wled_effect(table)?),
         "wled_preset" => {
             let preset = parse_optional_preset_id(table, "preset")?
@@ -833,7 +847,7 @@ fn parse_animation_def(name: &str, table: &Map<String, Value>) -> Result<Animati
         }
         other => {
             return Err(format!(
-                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, text, bar_graph, wled, wled_preset"
+                "unsupported animation type {other:?}; expected one of: solid, breathe, blink, chase, scanner, rainbow, thermometer, progress, icon, text, bar_graph, homing_axes, wled, wled_preset"
             ));
         }
     };
@@ -1328,6 +1342,39 @@ fn parse_bar_graph(table: &Map<String, Value>) -> Result<BarGraphConfig, String>
     let colors = parse_colors(table, vec![Color::DEFAULT_COOL, Color::DEFAULT_HOT])?;
     let background = parse_background(table, colors.first().copied().unwrap_or(Color::DEFAULT_COOL))?;
     Ok(BarGraphConfig { bars, colors, background })
+}
+
+fn parse_optional_color(table: &Map<String, Value>, key: &str, default: Color) -> Result<Color, String> {
+    match table.get(key) {
+        None => Ok(default),
+        Some(Value::String(s)) => Color::parse(s),
+        Some(other) => Err(format!("{key}: expected a hex color string, got {other}")),
+    }
+}
+
+fn parse_homing_axes(table: &Map<String, Value>) -> Result<HomingAxesConfig, String> {
+    let axes = match table.get("axes") {
+        None => "xyz".to_owned(),
+        Some(Value::String(s)) => {
+            let clean: String = s.trim().to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphabetic()).collect();
+            if clean.is_empty() {
+                return Err("homing_axes: axes must contain at least one axis letter".into());
+            }
+            clean
+        }
+        Some(other) => return Err(format!("homing_axes: axes must be a string, got {other}")),
+    };
+    let unhomed_color = parse_optional_color(table, "unhomed_color", Color::new_const(0x22, 0x22, 0x22))?;
+    let homing_color = parse_optional_color(table, "homing_color", Color::new_const(0x00, 0xcc, 0xff))?;
+    let homed_color = parse_optional_color(table, "homed_color", Color::new_const(0x00, 0xff, 0x44))?;
+    let background = parse_background(table, Color::BLACK)?;
+    let period_secs = match parse_optional_nonneg_f64(table, "period")? {
+        None => 0.4,
+        Some(p) if p > 0.0 => p,
+        Some(_) => return Err("homing_axes: period must be greater than 0".into()),
+    };
+    let underline = parse_optional_bool(table, "underline")?.unwrap_or(true);
+    Ok(HomingAxesConfig { axes, unhomed_color, homing_color, homed_color, background, period_secs, underline })
 }
 
 fn parse_wled_effect(table: &Map<String, Value>) -> Result<WledEffectConfig, String> {
@@ -1863,5 +1910,29 @@ segments = { a = [0, 8] }
         let (cfg, warnings) = parse_toml_file(bad_seg).unwrap();
         assert!(!cfg.scenes.contains_key("idle"));
         assert!(warnings[0].contains("whole controller"));
+    }
+
+    #[test]
+    fn parses_homing_axes_config_with_defaults_and_overrides() {
+        let toml = r##"
+[lighting.controller.panel]
+host = "192.168.1.50"
+matrix = [32, 8]
+segments = { info = [8, 0, 32, 8] }
+
+[lighting.scene.homing]
+on = "homing"
+"panel.info" = { type = "homing_axes", axes = "xy", homing_color = "#ffaa00", homed_color = "#00ff00", period = "500ms", underline = false }
+"##;
+        let (cfg, warnings) = parse_toml_file(toml).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let AnimationKind::HomingAxes(ha) = &cfg.scenes["homing"].bindings[0].applied.kind else {
+            panic!("expected HomingAxes");
+        };
+        assert_eq!(ha.axes, "xy");
+        assert_eq!(ha.homing_color, Color::new_const(0xff, 0xaa, 0x00));
+        assert_eq!(ha.homed_color, Color::new_const(0x00, 0xff, 0x00));
+        assert!((ha.period_secs - 0.5).abs() < 1e-6);
+        assert!(!ha.underline);
     }
 }

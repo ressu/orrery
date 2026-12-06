@@ -16,7 +16,7 @@ use crate::config::{
     AppliedAnimation, BackendKind, BarOrientation, Color, ControllerConfig, IconBitmap, SegmentBounds, Target,
     TextAlign, TextScroll,
 };
-use crate::font::{rasterize_text, text_pixel_width};
+use crate::font::{GLYPH_HEIGHT, GLYPH_SPACING, GLYPH_WIDTH, glyph_3x5, rasterize_text, text_pixel_width};
 
 /// Subset of `GET /json/info` needed to validate segment bounds and log controller info.
 #[derive(Debug, Clone, Deserialize)]
@@ -528,6 +528,70 @@ fn bar_graph_ranges(
     encode_pixel_runs(&pixels)
 }
 
+fn homing_axes_ranges(
+    seg: &BoundSegment,
+    axes: &[(char, Color, bool)],
+    background: Color,
+    warnings: &mut Vec<String>,
+) -> Vec<Value> {
+    let SegmentBounds::Rect { x0, y0, x1, y1 } = seg.bounds else {
+        warnings.push(format!(
+            "Lighting animation {:?}: homing_axes animation requires a 2D matrix segment",
+            seg.animation_name
+        ));
+        return Vec::new();
+    };
+    let w = usize::from(x1.saturating_sub(x0));
+    let h = usize::from(y1.saturating_sub(y0));
+    if w == 0 || h == 0 || axes.is_empty() {
+        return Vec::new();
+    }
+
+    let n = axes.len();
+    let gw = usize::from(GLYPH_WIDTH);
+    let gh = usize::from(GLYPH_HEIGHT);
+    let sp = usize::from(GLYPH_SPACING);
+    let spaced_w = (2 * n - 1) * gw + (2 * n - 2) * sp;
+    let step = if spaced_w <= w { 2 * (gw + sp) } else { gw + sp };
+    let total_w = (n - 1) * step + gw;
+    let x_start = (w as isize - total_w as isize) / 2;
+    let has_underline = h >= gh + 2 && axes.iter().any(|&(_, _, u)| u);
+    let y_start = if has_underline { (h as isize - (gh as isize + 2)) / 2 } else { (h as isize - gh as isize) / 2 };
+
+    let mut pixels = vec![background; w * h];
+    for (idx, &(ch, color, underline)) in axes.iter().enumerate() {
+        let cx = x_start + (idx * step) as isize;
+        let rows = glyph_3x5(ch);
+        for (dy, &bits) in rows.iter().enumerate() {
+            let py = y_start + dy as isize;
+            if py < 0 || py >= h as isize {
+                continue;
+            }
+            for dx in 0..gw {
+                let px = cx + dx as isize;
+                if px < 0 || px >= w as isize {
+                    continue;
+                }
+                if (bits >> (2 - dx)) & 1 == 1 {
+                    pixels[py as usize * w + px as usize] = color;
+                }
+            }
+        }
+        if underline && h >= gh + 2 {
+            let uy = y_start + gh as isize + 1;
+            if uy >= 0 && uy < h as isize {
+                for dx in 0..gw {
+                    let px = cx + dx as isize;
+                    if px >= 0 && px < w as isize {
+                        pixels[uy as usize * w + px as usize] = color;
+                    }
+                }
+            }
+        }
+    }
+    encode_pixel_runs(&pixels)
+}
+
 fn bar_ranges_1d(len: u16, reverse: bool, fill_milli: u16, color: Color, background: Color) -> Vec<Value> {
     let mut out = Vec::with_capacity(9);
     for (s, e, col) in bar_ranges_1d_runs(len, reverse, fill_milli, color, background) {
@@ -707,6 +771,10 @@ pub fn build_deploy_state(
                     obj.insert("rev".into(), json!(false));
                     obj.insert("i".into(), Value::Array(bar_graph_ranges(s, bars, *background, &mut warnings)));
                 }
+                RenderedFrame::HomingAxes { axes, background } => {
+                    obj.insert("rev".into(), json!(false));
+                    obj.insert("i".into(), Value::Array(homing_axes_ranges(s, axes, *background, &mut warnings)));
+                }
                 RenderedFrame::Effect(eff) => {
                     obj.insert("frz".into(), json!(false));
                     build_effect_fields(&mut obj, s, eff, caps, &mut warnings);
@@ -766,7 +834,10 @@ pub fn zero_segment_brightness(payload: &mut Value) {
 /// native WLED effect (`fx`), which WLED snaps instead of crossfading.
 pub fn frame_uses_pixel_buffer(seg: &BoundSegment, frame: &RenderedFrame) -> bool {
     match frame {
-        RenderedFrame::Bar { .. } | RenderedFrame::Icon { .. } | RenderedFrame::BarGraph { .. } => true,
+        RenderedFrame::Bar { .. }
+        | RenderedFrame::Icon { .. }
+        | RenderedFrame::BarGraph { .. }
+        | RenderedFrame::HomingAxes { .. } => true,
         RenderedFrame::Text { text, scroll, .. } => match scroll {
             TextScroll::Always => false,
             TextScroll::Never => true,
@@ -797,9 +868,16 @@ pub fn build_delta_state(
         return Some((json!({ "on": true, "tt": tt, "ps": preset }), warnings));
     }
     let mut tt = 0u16;
+    let mut snap_transition = false;
     for ((seg, prev), cur) in segments.iter().zip(previous).zip(current) {
         if prev == cur {
             continue;
+        }
+        // Switching between a frozen `seg[].i` pixel buffer and a native WLED effect (`fx`)
+        // must snap (`tt: 0`): WLED otherwise crossfades from the segment's underlying `Solid`
+        // `col[0]` (default amber/yellow) for `tt` deciseconds before the new effect takes over.
+        if frame_uses_pixel_buffer(seg, prev) != frame_uses_pixel_buffer(seg, cur) {
+            snap_transition = true;
         }
         tt = tt.max(seg.transition_ds);
         let mut obj = Map::new();
@@ -831,6 +909,9 @@ pub fn build_delta_state(
             RenderedFrame::BarGraph { bars, background } => {
                 obj.insert("i".into(), Value::Array(bar_graph_ranges(seg, bars, *background, &mut warnings)));
             }
+            RenderedFrame::HomingAxes { axes, background } => {
+                obj.insert("i".into(), Value::Array(homing_axes_ranges(seg, axes, *background, &mut warnings)));
+            }
             RenderedFrame::Effect(eff) => {
                 build_effect_fields(&mut obj, seg, eff, caps, &mut warnings);
             }
@@ -841,6 +922,7 @@ pub fn build_delta_state(
     if changed.is_empty() {
         return None;
     }
+    let tt = if snap_transition { 0 } else { tt };
     Some((
         json!({
             "tt": tt,
@@ -1122,10 +1204,26 @@ segments = { meters = [0, 0, 4, 4], info = [8, 0, 32, 8] }
             align: crate::config::TextAlign::Center,
             period_secs: 3.0,
         };
-        let (delta, delta_warnings) = build_delta_state(&caps, &bound[1..2], &frames[1..2], &[long_frame]).unwrap();
+        let (delta, delta_warnings) =
+            build_delta_state(&caps, &bound[1..2], &frames[1..2], std::slice::from_ref(&long_frame)).unwrap();
         assert!(delta_warnings.is_empty(), "{delta_warnings:?}");
+        assert_eq!(delta["tt"], 0);
         assert_eq!(delta["seg"][0]["fx"], 5);
         assert_eq!(delta["seg"][0]["n"], "HEATING BED 60/60");
+
+        // Updating an already-scrolling text preserves the segment's transition duration.
+        let longer_frame = RenderedFrame::Text {
+            text: "HEATING BED 65/65".into(),
+            color: Color::WHITE,
+            background: Color::BLACK,
+            scroll: crate::config::TextScroll::Auto,
+            align: crate::config::TextAlign::Center,
+            period_secs: 3.0,
+        };
+        let (scroll_delta, scroll_warnings) =
+            build_delta_state(&caps, &bound[1..2], &[long_frame], &[longer_frame]).unwrap();
+        assert!(scroll_warnings.is_empty(), "{scroll_warnings:?}");
+        assert_eq!(scroll_delta["tt"], 5);
     }
 
     #[test]
@@ -1181,5 +1279,30 @@ segments = { meters = [0, 0, 4, 4], info = [8, 0, 32, 8] }
         assert!(delta_warnings.is_empty());
         assert_eq!(delta, json!({ "on": true, "tt": 5, "ps": 6 }));
         assert!(build_delta_state(&caps, &segs, &frames, &frames).is_none());
+    }
+
+    #[test]
+    fn renders_homing_axes_with_underline_on_24x8_segment() {
+        let caps = test_caps(256);
+        let segs = vec![BoundSegment {
+            seg_id: 0,
+            animation_name: "homing:panel.info".into(),
+            bounds: SegmentBounds::rect(8, 0, 32, 8),
+            brightness: 255,
+            reverse: false,
+            transition_ds: 0,
+        }];
+        let homed = Color::new(0x00, 0xff, 0x44);
+        let homing = Color::new(0x00, 0xcc, 0xff);
+        let unhomed = Color::new(0x22, 0x22, 0x22);
+        let frames = vec![RenderedFrame::HomingAxes {
+            axes: vec![('X', homed, true), ('Y', homing, false), ('Z', unhomed, false)],
+            background: Color::BLACK,
+        }];
+        assert!(frame_uses_pixel_buffer(&segs[0], &frames[0]));
+        let (deploy, warnings) = build_deploy_state(&caps, &segs, &frames, 1);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let runs = deploy["seg"][0]["i"].as_array().unwrap();
+        assert!(!runs.is_empty());
     }
 }

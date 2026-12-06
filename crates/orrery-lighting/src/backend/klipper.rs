@@ -123,6 +123,7 @@ pub fn render_klipper_updates(
                     AnimationKind::Icon(_) => "icon",
                     AnimationKind::Text(_) => "text",
                     AnimationKind::BarGraph(_) => "bar_graph",
+                    AnimationKind::HomingAxes(_) => "homing_axes",
                     AnimationKind::Wled(_) => "wled",
                     AnimationKind::WledPreset(_) => "wled_preset",
                     _ => "unknown",
