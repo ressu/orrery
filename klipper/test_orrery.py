@@ -96,6 +96,14 @@ class FakeConfig:
         return self._debounce
 
 
+class FakeRail:
+    def __init__(self, name):
+        self._name = name
+
+    def get_name(self):
+        return self._name
+
+
 class OrreryKlipperTests(unittest.TestCase):
     def test_homing_and_debounced_display_activity(self):
         printer = FakePrinter()
@@ -104,12 +112,19 @@ class OrreryKlipperTests(unittest.TestCase):
         helper = orrery.load_config(FakeConfig(printer, debounce=1.0))
 
         printer.emit("klippy:ready")
-        self.assertEqual(helper.get_status(), {"homing": False, "display_activity": 0.0})
+        self.assertEqual(helper.get_status(), {"homing": False, "homing_axes": [], "display_activity": 0.0})
 
-        printer.emit("homing:home_rails_begin", None, [])
+        printer.emit("homing:home_rails_begin", None, [FakeRail("stepper_x")])
         self.assertTrue(helper.get_status()["homing"])
-        printer.emit("homing:home_rails_end", None, [])
+        self.assertEqual(helper.get_status()["homing_axes"], ["x"])
+        printer.emit("homing:home_rails_end", None, [FakeRail("stepper_x")])
         self.assertFalse(helper.get_status()["homing"])
+        self.assertEqual(helper.get_status()["homing_axes"], [])
+
+        printer.emit("homing:home_rails_begin", None, [FakeRail("stepper_z"), FakeRail("stepper_z1")])
+        self.assertEqual(helper.get_status()["homing_axes"], ["z"])
+        printer.emit("homing:home_rails_end", None, [FakeRail("stepper_z")])
+        self.assertEqual(helper.get_status()["homing_axes"], [])
 
         display.menu.key_event("up", 10.0)
         self.assertEqual(helper.get_status()["display_activity"], 10.0)
