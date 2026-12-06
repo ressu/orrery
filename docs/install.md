@@ -152,7 +152,7 @@ You can also update from a shell instead:
 ~/orrery/orrery self-update
 ```
 
-To install a given release, add `--version`, such as `--version v0.2.0`. Without the update
+To install a given release, add `--version`, such as `--version v0.3.0`. Without the update
 manager, `self-update` replaces the programs itself, and prints the command that restarts
 Orrery.
 

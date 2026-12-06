@@ -56,7 +56,7 @@ while [ $# -gt 0 ]; do
     --no-migrate) migrate=no ;;
     --no-alias-moonraker) alias_flag="--no-alias-moonraker" ;;
     --version)
-      [ $# -ge 2 ] || fail "--version needs a release, such as --version v0.2.0."
+      [ $# -ge 2 ] || fail "--version needs a release, such as --version v0.3.0."
       version=$2
       shift
       ;;

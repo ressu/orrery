@@ -52,7 +52,7 @@ enum Command {
     /// Install orrery's latest release over the programs in this folder. It takes effect when
     /// orrery restarts.
     SelfUpdate {
-        /// Install this release instead, such as v0.2.0.
+        /// Install this release instead, such as v0.3.0.
         #[arg(long = "version", value_name = "version")]
         tag: Option<String>,
         /// The repository to take releases from, as owner/name.

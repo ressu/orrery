@@ -60,7 +60,7 @@ enum Command {
     /// when it doesn't answer, orrery-updater replaces the programs, and orrery runs them once
     /// it restarts.
     SelfUpdate {
-        /// Install this release instead, such as v0.2.0. orrery-updater installs it.
+        /// Install this release instead, such as v0.3.0. orrery-updater installs it.
         #[arg(long = "version", value_name = "version")]
         tag: Option<String>,
         /// The repository to take the release from, as owner/name. orrery-updater installs it.

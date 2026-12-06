@@ -87,8 +87,8 @@ capture:
 
 # Cross-compile release binaries for the Pi targets (no zig or C toolchain needed).
 build-arm:
-    cargo build --release -p orrery --target aarch64-unknown-linux-musl
-    cargo build --release -p orrery --target armv7-unknown-linux-musleabihf
+    cargo build --release -p orrery -p orrery-gpio -p orrery-lighting -p orrery-spoolman -p orrery-updater --bins --target aarch64-unknown-linux-musl
+    cargo build --release -p orrery -p orrery-gpio -p orrery-lighting -p orrery-spoolman -p orrery-updater --bins --target armv7-unknown-linux-musleabihf
 
 # Build a release archive for one CPU (aarch64, armv7, or x86_64) into dist/, with its checksum.
 dist arch:

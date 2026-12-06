@@ -8,7 +8,7 @@
 # as on your own computer, the link is left out.
 #
 # Usage: scripts/release-notes.sh <version> [changelog file]
-# Example: scripts/release-notes.sh 0.2.0
+# Example: scripts/release-notes.sh 0.3.0
 set -eu
 
 version=${1:?Usage: scripts/release-notes.sh <version> [changelog file]}

@@ -45,7 +45,7 @@ esac
 arch=$1
 cd "$(dirname "$0")/.."
 
-# The version is Cargo's, with a v: 0.2.0 is v0.2.0.
+# The version is Cargo's, with a v: 0.3.0 is v0.3.0.
 cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 version="v$cargo_version"
 
