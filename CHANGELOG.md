@@ -4,6 +4,19 @@ What changes in each release of orrery. Read it before you update, so you know w
 
 Fluidd and Mainsail link to the release page on GitHub, which shows the same notes.
 
+## Unreleased
+
+### Added
+
+- `orrery self-update --force` and `orrery self-update --version <version>` now work on development
+  builds, falling back to `ressu/orrery` when no release record is present. `--version` accepts
+  versions with or without a leading `v`.
+
+### Changed
+
+- `machine.update.recover` now reports that recovery is only available for git repositories instead
+  of saying the updater is not a "Git Repo Type".
+
 ## 0.4.0 (2026-12-06)
 
 ### Added

@@ -52,9 +52,12 @@ enum Command {
     /// Install orrery's latest release over the programs in this folder. It takes effect when
     /// orrery restarts.
     SelfUpdate {
-        /// Install this release instead, such as v0.3.0.
+        /// Install this release instead, such as 0.4.0 or v0.4.0. Works on development builds too.
         #[arg(long = "version", value_name = "version")]
         tag: Option<String>,
+        /// Install the latest release even on a development build or when already installed.
+        #[arg(long)]
+        force: bool,
         /// The repository to take releases from, as owner/name.
         #[arg(long, value_name = "owner/name")]
         repo: Option<String>,
@@ -85,8 +88,8 @@ fn main() -> ExitCode {
             runtime.block_on(agent(cli.socket));
             return ExitCode::SUCCESS;
         }
-        Some(Command::SelfUpdate { tag, repo, orrery_options }) => {
-            runtime.block_on(release::self_update(repo, tag, &orrery_options))
+        Some(Command::SelfUpdate { tag, force, repo, orrery_options }) => {
+            runtime.block_on(release::self_update(repo, tag, force, &orrery_options))
         }
         Some(Command::Rollback { orrery_options }) => runtime.block_on(release::rollback(&orrery_options)),
     };

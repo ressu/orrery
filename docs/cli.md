@@ -74,7 +74,7 @@ and polkit rules.
 | Command | What it does |
 |---|---|
 | `orrery preflight` | Checks that the config parses and the database opens without starting the server |
-| `orrery self-update` | Updates Orrery to the latest GitHub release (`--version <tag>` and `--repo <owner/name>` override the target) |
+| `orrery self-update` | Updates Orrery to the latest GitHub release (`--force` reinstalls or overrides a development build; `--version <version>` and `--repo <owner/name>` override the target) |
 | `orrery rollback` | Restores the previous binaries from `~/orrery/.previous/` |
 
 If a new version fails to start, run `~/orrery/.previous/orrery rollback`.

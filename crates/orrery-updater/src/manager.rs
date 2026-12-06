@@ -882,7 +882,7 @@ impl Manager {
             return Err(Self::not_available(name));
         }
         if self.view.lock().expect("view lock").iter().any(|(n, v)| n == name && v["configured_type"] != "git_repo") {
-            return Err(MethodError::new(400, format!("Updater {name} is not a Git Repo Type")));
+            return Err(MethodError::new(400, format!("Recovery is only available for git repositories, not {name}.")));
         }
         let hard = flag(params, "hard");
         let all_deps = flag(params, "update_deps");

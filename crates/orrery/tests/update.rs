@@ -184,7 +184,7 @@ repo: fluidd-core/fluidd
     assert_error(
         &call("machine.update.recover", json!({"name": "tool"})).await,
         400,
-        Some("Updater tool is not a Git Repo Type"),
+        Some("Recovery is only available for git repositories, not tool."),
     );
     assert_error(
         &call("machine.update.client", json!({"name": "tool"})).await,
@@ -201,7 +201,7 @@ repo: fluidd-core/fluidd
     assert_error(
         &call("machine.update.recover", json!({"name": "orrery"})).await,
         400,
-        Some("Updater orrery is not a Git Repo Type"),
+        Some("Recovery is only available for git repositories, not orrery."),
     );
     // The check is saved in the agent's namespace.
     assert_includes(

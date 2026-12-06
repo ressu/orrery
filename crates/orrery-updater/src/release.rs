@@ -22,6 +22,18 @@ pub fn own_asset(target: &str) -> Option<String> {
 }
 /// The release's checksum file.
 pub const CHECKSUMS: &str = "SHA256SUMS";
+/// The upstream repository, used when a development build has no installed release record.
+pub const DEFAULT_REPO: &str = "ressu/orrery";
+
+/// Release tags are `vX.Y.Z`, so `0.4.0` becomes `v0.4.0`.
+fn normalize_tag(tag: &str) -> String {
+    if tag.starts_with(|c: char| c.is_ascii_digit()) { format!("v{tag}") } else { tag.to_owned() }
+}
+
+/// Uses `DEFAULT_REPO` when neither the build, `--repo`, nor the install record names a repo.
+fn resolve_repo(repo: &str) -> String {
+    if repo.is_empty() { DEFAULT_REPO.to_owned() } else { repo.to_owned() }
+}
 
 /// Why this orrery can't update itself, or `None` when it can.
 pub fn problem() -> Option<String> {
@@ -162,14 +174,20 @@ async fn printing<T>(work: impl AsyncFnOnce(&crate::packagekit::Messages) -> T) 
 const RESTART: &str = "It takes effect when orrery restarts. If a print runs, wait for it to end, then run:\n  sudo systemctl restart orrery";
 
 /// `orrery-updater self-update`: installs the latest release, or the one tagged `tag`, without
-/// orrery. `args` are orrery's options, for the preflight.
-pub async fn self_update(repo: Option<String>, tag: Option<String>, args: &[String]) -> Result<(), String> {
-    if let Some(problem) = problem() {
-        return Err(problem);
+/// orrery. `args` are orrery's options, for the preflight. `force` or an explicit `tag` also
+/// allows installing a release over a development build, and `force` reinstalls even when the
+/// latest version is already installed.
+pub async fn self_update(repo: Option<String>, tag: Option<String>, force: bool, args: &[String]) -> Result<(), String> {
+    let tag = tag.as_deref().map(normalize_tag);
+    if !force
+        && tag.is_none()
+        && let Some(problem) = problem()
+    {
+        return Err(format!("{problem} Use --force or --version <version> to install a release anyway."));
     }
     let entry = shell_entry(repo, args)?;
     let Kind::Archive(opts) = &entry.kind else { unreachable!("an archive entry") };
-    let installed = crate::executable::installed_release(&entry).await;
+    let mut installed = crate::executable::installed_release(&entry).await;
     if !installed.valid {
         return Err(format!(
             "orrery can't update the programs in {}: {}",
@@ -177,6 +195,7 @@ pub async fn self_update(repo: Option<String>, tag: Option<String>, args: &[Stri
             installed.warnings.join(" ")
         ));
     }
+    installed.repo = resolve_repo(&installed.repo);
     let gh = Github::new()?;
     let release = match gh.release(&installed.repo, entry.channel, tag.as_deref(), None).await? {
         Fetched::Release(r, _) if r.is_object() => r,
@@ -186,7 +205,7 @@ pub async fn self_update(repo: Option<String>, tag: Option<String>, args: &[Stri
         }
     };
     let (version, asset, _) = executable::read_release(&release, installed.asset_name.as_deref());
-    if tag.is_none() && version == installed.version {
+    if !force && tag.is_none() && version == installed.version {
         println!("orrery {version} is the latest release, and it's installed.");
         return Ok(());
     }
@@ -267,5 +286,13 @@ mod tests {
                 "/run/m.sock"
             ]
         );
+    }
+
+    #[test]
+    fn tag_and_repo_defaults() {
+        assert_eq!(normalize_tag("0.4.0"), "v0.4.0");
+        assert_eq!(normalize_tag("v0.4.0"), "v0.4.0");
+        assert_eq!(resolve_repo(""), DEFAULT_REPO);
+        assert_eq!(resolve_repo("fork/orrery"), "fork/orrery");
     }
 }

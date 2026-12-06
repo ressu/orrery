@@ -60,9 +60,12 @@ enum Command {
     /// when it doesn't answer, orrery-updater replaces the programs, and orrery runs them once
     /// it restarts.
     SelfUpdate {
-        /// Install this release instead, such as v0.3.0. orrery-updater installs it.
+        /// Install this release instead, such as 0.4.0 or v0.4.0. Works on development builds too.
         #[arg(long = "version", value_name = "version")]
         tag: Option<String>,
+        /// Install the latest release even on a development build or when already installed.
+        #[arg(long)]
+        force: bool,
         /// The repository to take the release from, as owner/name. orrery-updater installs it.
         #[arg(long, value_name = "owner/name")]
         repo: Option<String>,
@@ -443,10 +446,10 @@ fn main() -> ExitCode {
             }
             return if report.ok { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }
-        Some(Command::SelfUpdate { tag, repo }) => {
-            return self_update_command(&cli, &socket_path, false, tag.as_deref(), repo.as_deref());
+        Some(Command::SelfUpdate { tag, force, repo }) => {
+            return self_update_command(&cli, &socket_path, false, tag.as_deref(), *force, repo.as_deref());
         }
-        Some(Command::Rollback) => return self_update_command(&cli, &socket_path, true, None, None),
+        Some(Command::Rollback) => return self_update_command(&cli, &socket_path, true, None, false, None),
         Some(Command::Setup(_)) | None => {}
     }
     let (_log_guard, log_warning) = init_logging(&cli, &paths);
@@ -478,11 +481,18 @@ const SELF_UPDATE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30
 
 /// `orrery self-update` and `orrery rollback`: asks the running orrery, which checks for a
 /// print and restarts, or runs orrery-updater beside this program when orrery doesn't answer,
-/// or has no update manager. `--version` and `--repo` always go to orrery-updater.
-fn self_update_command(cli: &Cli, socket: &Path, rollback: bool, tag: Option<&str>, repo: Option<&str>) -> ExitCode {
+/// or has no update manager. `--force`, `--version`, and `--repo` always go to orrery-updater.
+fn self_update_command(
+    cli: &Cli,
+    socket: &Path,
+    rollback: bool,
+    tag: Option<&str>,
+    force: bool,
+    repo: Option<&str>,
+) -> ExitCode {
     let (method, application) =
         if rollback { ("machine.update.rollback", "rollback_orrery") } else { ("machine.update.upgrade", "orrery") };
-    if tag.is_none() && repo.is_none() {
+    if !force && tag.is_none() && repo.is_none() {
         let (mut said, mut complete) = (Vec::<String>::new(), false);
         let watched = unix_socket::call_watching(
             socket,
@@ -531,6 +541,9 @@ fn self_update_command(cli: &Cli, socket: &Path, rollback: bool, tag: Option<&st
     command.arg(if rollback { "rollback" } else { "self-update" });
     if let Some(tag) = tag {
         command.args(["--version", tag]);
+    }
+    if force {
+        command.arg("--force");
     }
     if let Some(repo) = repo {
         command.args(["--repo", repo]);
