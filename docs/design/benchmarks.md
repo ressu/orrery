@@ -167,7 +167,7 @@ All release binaries use `[profile.release]` (`strip = true`, `lto = "thin"`).
 
 ## 5. Existing instrumentation
 
-- **`GET /metrics` (`crates/orrery/src/metrics.rs`):** Prometheus text format, enabled by default (`[metrics] enabled = true`). Exposes per-process CPU, RSS, `RssAnon`, threads, context switches (`orrery`, agents, `klippy`), per-endpoint request counts and duration histograms, connection counts, notification counts/messages/bytes (frontends vs agents), metadata read duration histogram, `redb` commit duration histogram, and printer state.
+- **`GET /metrics` (`crates/orrery/src/metrics.rs`):** Prometheus text format, enabled by default (`[metrics] enabled = true`). Exposes `orrery_build_info` (`version`, `release`, `target`), per-process CPU, RSS, `RssAnon`, threads, context switches (`orrery`, agents, `klippy`), per-endpoint request counts and duration histograms, connection counts, notification counts/messages/bytes (frontends vs agents), metadata read duration histogram, `redb` commit duration histogram, and printer state.
 - **Grafana dashboards (`docs/configuration/grafana/`):** Two Grafana 12 dashboards documented in [operations.md](../operations.md#grafana-dashboards) — [`orrery-overview.json`](../configuration/grafana/orrery-overview.json) (**Orrery / Overview**: multi-printer CPU, wakeups, memory by process, requests, notifications, metadata/database timings) and [`orrery-printer.json`](../configuration/grafana/orrery-printer.json) (**Orrery / Printer**: printer state, job progress, temperatures, heaters/fans, Orrery resource usage).
 - **`scripts/idle-cost.sh` (`just idle-cost <host> [seconds]`):** Reads `/proc/<pid>/task/*/schedstat` and `/proc/<pid>/status` twice over SSH to report `CPU ms/min`, `wakeups/min`, and `RSS MB` for `orrery` and `orrery-*` processes.
 - **`just bench-listing` / `scripts/bench-listing-on.sh` (`just bench-listing-on <host>`):** Times extended directory listings over 750 synthetic files shaped like `bluev2` (`888 KB` metadata), compiled with musl.
@@ -179,8 +179,11 @@ All release binaries use `[profile.release]` (`strip = true`, `lto = "thin"`).
 
 ### Live Orrery systems (Prometheus & release builds)
 
-1. **7+ day memory & CPU trends:** Query Prometheus over a week of idling and active prints to confirm no memory growth or thread/FD leaks:
+1. **7+ day memory & CPU trends:** Query Prometheus over a week of idling and active prints to confirm no memory growth or thread/FD leaks, correlated against `orrery_build_info` (`version`, `release`, `target`):
    ```promql
+   # Running version and release vs dev build per printer
+   orrery_build_info
+
    # Resident and private memory (MB) by process
    orrery_process_resident_memory_bytes / 1048576
    orrery_process_private_memory_bytes / 1048576

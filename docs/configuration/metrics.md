@@ -21,6 +21,7 @@ Grafana](../operations.md#prometheus-and-grafana).
 
 | Metric | What it measures |
 |---|---|
+| `orrery_build_info` | Running binary's `version`, `release` (`true`/`false`), and `target` (`1`) |
 | `orrery_process_cpu_seconds_total` | CPU time of Orrery, each started agent, and Klipper (`process` label) |
 | `orrery_process_resident_memory_bytes` | Resident memory by `process` |
 | `orrery_process_private_memory_bytes` | Private memory by `process` |

@@ -194,10 +194,23 @@ async fn follow_events(app: Arc<App>, mut rx: broadcast::Receiver<Event>) {
     }
 }
 
+/// Renders `orrery_build_info` with the running binary's version, release flag, and target.
+fn render_build_info(out: &mut String) {
+    header(out, "orrery_build_info", "gauge", "Version and build metadata for the running orrery binary.");
+    let _ = writeln!(
+        out,
+        "orrery_build_info{{version=\"{}\",release=\"{}\",target=\"{}\"}} 1",
+        escape(orrery_build::VERSION),
+        orrery_build::RELEASE,
+        escape(orrery_build::TARGET),
+    );
+}
+
 /// The text Prometheus reads.
 pub fn render(app: &App) -> String {
     let m = &app.metrics;
     let mut out = String::with_capacity(16 * 1024);
+    render_build_info(&mut out);
 
     let mut processes = vec![("orrery".to_owned(), std::process::id())];
     processes.extend(app.agents.started_processes());
@@ -576,6 +589,20 @@ mod tests {
     fn own_process_is_readable() {
         let s = ProcessStats::read(std::process::id()).unwrap();
         assert!(s.rss > 0 && s.threads >= 1);
+    }
+
+    #[test]
+    fn build_info_includes_version_release_and_target() {
+        let mut out = String::new();
+        render_build_info(&mut out);
+        let expected = format!(
+            "orrery_build_info{{version=\"{}\",release=\"{}\",target=\"{}\"}} 1",
+            orrery_build::VERSION,
+            orrery_build::RELEASE,
+            orrery_build::TARGET,
+        );
+        assert!(out.contains("# TYPE orrery_build_info gauge"), "{out}");
+        assert!(out.contains(&expected), "{out}");
     }
 
     #[test]
