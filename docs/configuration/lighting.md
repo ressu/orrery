@@ -97,7 +97,12 @@ also accepts optional defaults that a scene or per-target binding can override:
 | `rainbow` | `wled` | `[R O Y G B I V]` cycling spectrum | Showcase, `complete` celebration |
 | `thermometer` | `wled`, `klipper` | `[██████░░░░]` bar + cool→hot color shift | `heating` bed/extruder |
 | `progress` | `wled`, `klipper` | `[████████░░]` live print completion bar | `printing` |
+| `icon` | `wled` (2D) | 2D pixel-art icon or animated icon | Status indicators on 2D matrices |
+| `text` | `wled` (2D) | Static or scrolling text / templates | Temps, progress %, ETA on 2D matrices |
+| `bar_graph` | `wled` (2D) | Side-by-side vertical meter bars | Multi-heater + progress dashboard |
+| `homing_axes` | `wled` (2D) | Per-axis `X Y Z` status indicator | `homing` on 2D matrices |
 | `wled` | `wled` | Any stock WLED effect by name | Advanced custom looks |
+| `wled_preset` | `wled` | Saved WLED preset slot (`1`–`250`) | Full-controller WLED presets |
 
 ### `solid`
 
@@ -191,7 +196,9 @@ Displays a crisp pixel sprite centered in a 2D WLED segment. Set either `icon` o
 ### `text` (2D matrix)
 
 Displays static or scrolling text on a 2D WLED segment. Supports `{progress}` (`0`–`100`),
-`{print_state}`, `{<heater>.temp}`, and `{<heater>.target}` template placeholders.
+`{print_state}`, `{time_remaining}` (such as `42m` or `1h23m`), `{eta}` (`HH:MM` local time),
+`{elapsed}`, `{layer}`, `{total_layers}`, `{filename}`, `{<heater>.temp}`, and `{<heater>.target}`
+template placeholders.
 
 | Option | Default | What it does |
 |---|---|---|
@@ -213,6 +220,21 @@ Renders multiple side-by-side vertical meters inside one 2D WLED segment.
 | `colors` | `["#0066ff", "#ff2200"]` | Fill color stops |
 | `background` | `colors[0]` | Unfilled background color |
 | `background_brightness` | `15` | Intensity of the background (`0`–`100%` of segment `brightness`) |
+
+### `homing_axes` (2D matrix)
+
+Displays each axis letter (`X`, `Y`, `Z`, …) on a 2D WLED segment, blinking axes that are currently
+homing and highlighting homed axes. Requires `klipper/orrery.py` for live homing state.
+
+| Option | Default | What it does |
+|---|---|---|
+| `axes` | `"xyz"` | Axis letters to display (for example `"xyz"` or `"xyza"`) |
+| `unhomed_color` | `"#222222"` | Color for axes that are not yet homed |
+| `homing_color` | `"#00ccff"` | Blinking color for axes currently homing |
+| `homed_color` | `"#00ff44"` | Color for homed axes |
+| `background` | `"#000000"` | Background color |
+| `period` | `"400ms"` | Blink cycle duration for axes currently homing |
+| `underline` | `true` | Draw a 1-pixel underline beneath each homed axis |
 
 ### `wled` (advanced pass-through)
 

@@ -1506,6 +1506,9 @@ name = "orrery-agent"
 version = "0.3.0"
 dependencies = [
  "futures-util",
+ "rustls",
+ "rustls-platform-verifier",
+ "rustls-rustcrypto",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -1547,6 +1550,7 @@ name = "orrery-lighting"
 version = "0.3.0"
 dependencies = [
  "clap",
+ "libc",
  "orrery-agent",
  "orrery-build",
  "orrery-dbus",
@@ -1580,8 +1584,6 @@ dependencies = [
  "orrery-build",
  "reqwest",
  "rustls",
- "rustls-platform-verifier",
- "rustls-rustcrypto",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1620,9 +1622,6 @@ dependencies = [
  "orrery-testkit",
  "reqwest",
  "rustix",
- "rustls",
- "rustls-platform-verifier",
- "rustls-rustcrypto",
  "serde_json",
  "sha2",
  "tempfile",
