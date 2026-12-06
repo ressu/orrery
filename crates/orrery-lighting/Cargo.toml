@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
-libc = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system"] }
 orrery-agent.workspace = true
 orrery-build.workspace = true
 orrery-dbus.workspace = true
