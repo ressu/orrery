@@ -18,6 +18,7 @@ orrery-testkit = { path = "crates/orrery-testkit" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+jiff = { version = "0.2", default-features = false, features = ["std"] }
 regex = "1"
 rustix = { version = "1.1.6", features = ["process"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "query"] }
