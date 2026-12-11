@@ -1,11 +1,12 @@
-//! Human-readable duration parsing and formatting for agent configs and logs.
+//! Human-readable duration parsing and formatting for configs, agent configs, and logs.
 
 use std::time::Duration;
 
 use serde_json::Value;
 
 /// Parses a non-negative duration from a JSON number (seconds) or a human-readable string such as
-/// `"200ms"`, `"0.2s"`, `"1m30s"`, `"2h15m"`, or `"1d"` (bare numeric strings default to seconds).
+/// `"200ms"`, `"0.2s"`, `"1m30s"`, `"2h15m"`, `"1d"`, or `"1w"` (bare numeric strings default to
+/// seconds).
 pub fn parse_duration(key: &str, value: &Value) -> Result<Duration, String> {
     match value {
         Value::Number(n) => {
@@ -17,12 +18,12 @@ pub fn parse_duration(key: &str, value: &Value) -> Result<Duration, String> {
         }
         Value::String(s) => parse_duration_str(s).map_err(|e| format!("{key}: {e}")),
         other => Err(format!(
-            "{key}: expected seconds or duration string (like \"200ms\", \"1.5s\", \"1m30s\"), got {other}"
+            "{key}: expected seconds or duration string (like \"200ms\", \"1.5s\", \"1m30s\", \"7d\"), got {other}"
         )),
     }
 }
 
-/// Parses a human-readable duration string (`"200ms"`, `"0.2s"`, `"1m30s"`, `"1m 30s"`, `"2.5"`).
+/// Parses a human-readable duration string (`"200ms"`, `"0.2s"`, `"1m30s"`, `"1m 30s"`, `"1w"`, `"2.5"`).
 pub fn parse_duration_str(input: &str) -> Result<Duration, String> {
     let s = input.trim();
     if s.is_empty() {
@@ -46,7 +47,7 @@ pub fn parse_duration_str(input: &str) -> Result<Duration, String> {
         }
         let num_end = rest
             .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .ok_or_else(|| format!("missing unit in duration {input:?} (use ms, s, m, h, or d)"))?;
+            .ok_or_else(|| format!("missing unit in duration {input:?} (use ms, s, m, h, d, or w)"))?;
         if num_end == 0 {
             return Err(format!("expected a number in duration {input:?}"));
         }
@@ -65,8 +66,9 @@ pub fn parse_duration_str(input: &str) -> Result<Duration, String> {
             "m" => 60.0,
             "h" => 3600.0,
             "d" => 86_400.0,
+            "w" => 7.0 * 86_400.0,
             _ => {
-                return Err(format!("unknown duration unit {unit:?} in {input:?} (expected ms, s, m, h, or d)"));
+                return Err(format!("unknown duration unit {unit:?} in {input:?} (expected ms, s, m, h, d, or w)"));
             }
         };
         total_secs += num * mult;
@@ -132,6 +134,8 @@ mod tests {
         assert_eq!(parse_duration("d", &json!("1m30s")).unwrap(), Duration::from_secs(90));
         assert_eq!(parse_duration("d", &json!("1h 5m 10s")).unwrap(), Duration::from_secs(3910));
         assert_eq!(parse_duration("d", &json!("1d")).unwrap(), Duration::from_secs(86_400));
+        assert_eq!(parse_duration("d", &json!("1w")).unwrap(), Duration::from_secs(7 * 86_400));
+        assert_eq!(parse_duration("d", &json!("2w 1d")).unwrap(), Duration::from_secs(15 * 86_400));
         assert_eq!(parse_duration("d", &json!("3.5")).unwrap(), Duration::from_millis(3500));
 
         assert!(parse_duration("d", &json!(-1.0)).is_err());

@@ -130,6 +130,11 @@ impl Klippy {
         (i.state, i.state_message.clone())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_state_for_test(&self, state: KlippyState) {
+        self.lock().state = state;
+    }
+
     pub fn is_connected(&self) -> bool {
         self.lock().writer.is_some()
     }
@@ -677,8 +682,10 @@ pub fn build_estimator_config(status: &Value) -> Option<Value> {
 
     let max_velocity = toolhead["max_velocity"].as_f64().or_else(|| printer["max_velocity"].as_f64())?;
     let max_acceleration = toolhead["max_accel"].as_f64().or_else(|| printer["max_accel"].as_f64())?;
-    let square_corner_velocity =
-        toolhead["square_corner_velocity"].as_f64().or_else(|| printer["square_corner_velocity"].as_f64()).unwrap_or(5.0);
+    let square_corner_velocity = toolhead["square_corner_velocity"]
+        .as_f64()
+        .or_else(|| printer["square_corner_velocity"].as_f64())
+        .unwrap_or(5.0);
 
     let extruder_name = toolhead["extruder"].as_str().unwrap_or("extruder");
     let extruder = &settings[extruder_name];
@@ -863,7 +870,12 @@ mod tests {
     #[tokio::test]
     async fn status_updates_go_to_each_subscriber_once_and_fill_the_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let mut events = app.events.subscribe();
         let client = |_| {
@@ -904,7 +916,12 @@ mod tests {
     #[tokio::test]
     async fn failed_subscribe_keeps_previous_subscription() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let host_sub = json!({"webhooks": null}).as_object().cloned().unwrap();
         let conn_sub = json!({"extruder": null}).as_object().cloned().unwrap();
@@ -927,7 +944,12 @@ mod tests {
     #[tokio::test]
     async fn print_start_records_authenticated_user() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         crate::job_state::start(&app);
         crate::history::start(&app);

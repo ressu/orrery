@@ -368,6 +368,7 @@ impl App {
     pub fn start(self: &Arc<Self>) {
         tokio::spawn(crate::klippy::run(self.clone()));
         tokio::spawn(forward_notifications(self.clone()));
+        crate::database::start(self);
         crate::data_store::start(self);
         crate::files::start(self);
         crate::history::start(self);

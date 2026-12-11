@@ -27,7 +27,7 @@
 //! [`run`] keeps an agent connected: it connects again after orrery restarts, and runs the
 //! agent's setup each time.
 
-pub mod duration;
+pub use orrery_proto::duration;
 
 #[cfg(feature = "tls")]
 pub mod tls {

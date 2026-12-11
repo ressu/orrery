@@ -6,8 +6,10 @@
 //! the `database` namespace can't be reached at all.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
@@ -15,6 +17,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::{ApiError, ApiResult, Request, RequestType, Transports, handler, python_type};
 use crate::config::Config;
+use crate::klippy::KlippyState;
 use crate::server::{App, Paths};
 
 /// `(namespace, key) -> JSON`.
@@ -34,7 +37,7 @@ pub type TotalsRow = (String, String, Value, Value);
 
 pub struct Database {
     db: redb::Database,
-    path: std::path::PathBuf,
+    path: PathBuf,
     /// Namespaces with at least one key, plus the registered ones.
     namespaces: Mutex<BTreeSet<String>>,
     protected: BTreeSet<String>,
@@ -43,7 +46,16 @@ pub struct Database {
     write_lock: Mutex<()>,
     /// The time of each commit, for `/metrics`.
     pub commit_time: crate::metrics::Histogram,
+    backup_interval: Duration,
+    backup_count: usize,
 }
+
+const DEFAULT_BACKUP_INTERVAL: Duration = Duration::from_secs(7 * 86_400);
+const DEFAULT_BACKUP_COUNT: i64 = 3;
+const AUTO_BACKUP_PREFIX: &str = "orrery-auto-";
+const AUTO_BACKUP_SUFFIX: &str = ".redb";
+const STARTUP_BACKUP_GRACE: Duration = Duration::from_secs(60);
+const BACKUP_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
 
 /// redb's page cache, in bytes. Half of it may also hold a write transaction's pages.
 const CACHE_SIZE: usize = 1024 * 1024;
@@ -99,12 +111,37 @@ pub fn check_readable(path: &Path) -> Result<Readable> {
     Ok(Readable::Yes)
 }
 
+/// Where a staged restore lives while waiting for a restart to swap it into place.
+pub fn restore_staging_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(".restore");
+    PathBuf::from(os)
+}
+
+/// Atomically moves `orrery.redb.restore` over `orrery.redb` if a restore was staged.
+pub fn apply_pending_restore(db_path: &Path) -> Result<()> {
+    let staged = restore_staging_path(db_path);
+    if staged.is_file() {
+        tracing::info!("Applying pending database restore from {}", staged.display());
+        std::fs::rename(&staged, db_path)
+            .with_context(|| format!("applying pending restore from {} to {}", staged.display(), db_path.display()))?;
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn open(config: &Config, paths: &Paths) -> Result<Self> {
-        config.section("database").get_bool("enable_database_debug", false)?;
+        let section = config.section("database");
+        section.get_bool("enable_database_debug", false)?;
+        let backup_interval = section.get_duration("backup_interval", DEFAULT_BACKUP_INTERVAL)?;
+        let backup_count_raw = section.get_int("backup_count", DEFAULT_BACKUP_COUNT)?;
+        let backup_count = usize::try_from(backup_count_raw).map_err(|_| {
+            anyhow::anyhow!("[database] backup_count: expected a non-negative integer, got {backup_count_raw}")
+        })?;
         let path = file(config, paths);
         let dir = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        apply_pending_restore(&path)?;
         // redb's default cache is 1 GiB, so it grows to hold every page orrery reads: 3.7 MB on
         // bluev2 (2026-11-22), and more as the history grows. The kernel caches the file anyway.
         let db = redb::Builder::new()
@@ -115,12 +152,34 @@ impl Database {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             .with_context(|| format!("making {} readable by orrery's user only", path.display()))?;
-        let tx = db.begin_write()?;
-        tx.open_table(NAMESPACES)?;
-        tx.open_table(LOCAL)?;
-        tx.open_table(JOB_HISTORY)?;
-        tx.open_table(JOB_TOTALS)?;
-        tx.commit()?;
+        // Check tables in a read transaction first so startups don't bump `orrery.redb`'s mtime
+        // unnecessarily (which would defeat periodic backup skip-if-unchanged).
+        let missing_tables = {
+            let tx = db.begin_read()?;
+            let checks = [
+                tx.open_table(NAMESPACES).map(drop),
+                tx.open_table(LOCAL).map(drop),
+                tx.open_table(JOB_HISTORY).map(drop),
+                tx.open_table(JOB_TOTALS).map(drop),
+            ];
+            let mut missing = false;
+            for check in checks {
+                match check {
+                    Ok(()) => {}
+                    Err(redb::TableError::TableDoesNotExist(_)) => missing = true,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            missing
+        };
+        if missing_tables {
+            let tx = db.begin_write()?;
+            tx.open_table(NAMESPACES)?;
+            tx.open_table(LOCAL)?;
+            tx.open_table(JOB_HISTORY)?;
+            tx.open_table(JOB_TOTALS)?;
+            tx.commit()?;
+        }
         let mut namespaces: BTreeSet<String> = ["moonraker".to_owned(), "database".to_owned()].into();
         {
             let tx = db.begin_read()?;
@@ -138,6 +197,8 @@ impl Database {
             forbidden: ["database".to_owned()].into(),
             write_lock: Mutex::new(()),
             commit_time: crate::metrics::Histogram::new(),
+            backup_interval,
+            backup_count,
         };
         if this.get_record("moonraker", "instance_id")?.is_none() {
             this.put_record("moonraker", "instance_id", &json!("default"))?;
@@ -465,15 +526,52 @@ impl Database {
         Ok(())
     }
 
-    /// Copies the store to `dest`. Writes wait until the copy is done.
+    /// Copies the store atomically to `dest` with `0o600` permissions. Writes wait until done.
     pub fn backup_sync(&self, dest: &Path) -> Result<()> {
         let _guard = self.write_lock.lock().expect("write lock");
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(&self.path, dest).with_context(|| format!("copying the store to {}", dest.display()))?;
-        Ok(())
+        atomic_copy_file(&self.path, dest).with_context(|| format!("copying the store to {}", dest.display()))
     }
+}
+
+fn unique_tmp_path(parent: &Path, file_name: &str) -> PathBuf {
+    static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".tmp-{file_name}-{}-{seq}", std::process::id()))
+}
+
+/// Copies `src` to `dest` via a hidden temp file in `dest.parent()`, sets `0o600` permissions,
+/// calls `sync_all()`, and atomically renames it into place.
+fn atomic_copy_file(src: &Path, dest: &Path) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let parent = dest.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let file_name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = unique_tmp_path(parent, file_name);
+
+    let res = (|| -> Result<()> {
+        let mut src_file = std::fs::File::open(src).with_context(|| format!("opening {}", src.display()))?;
+        let mut dst_file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("setting permissions on {}", tmp.display()))?;
+        std::io::copy(&mut src_file, &mut dst_file)
+            .with_context(|| format!("copying {} to {}", src.display(), tmp.display()))?;
+        dst_file.sync_all().with_context(|| format!("syncing {}", tmp.display()))?;
+        drop(dst_file);
+        std::fs::rename(&tmp, dest).with_context(|| format!("renaming {} to {}", tmp.display(), dest.display()))?;
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Splits a key the way Moonraker's `parse_namespace_key` does.
@@ -508,6 +606,7 @@ pub fn register_endpoints(app: &Arc<App>) {
         Transports::All,
         handler(backup_request),
     );
+    r.register("/server/database/restore", &[RequestType::Post], Transports::All, handler(restore_request));
 }
 
 async fn item_request(app: Arc<App>, req: Request) -> ApiResult {
@@ -574,6 +673,7 @@ async fn list_request(app: Arc<App>, _req: Request) -> ApiResult {
                 rd.filter_map(|e| e.ok())
                     .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                     .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|name| !name.starts_with('.'))
                     .collect()
             })
             .unwrap_or_default();
@@ -616,9 +716,240 @@ async fn backup_request(app: Arc<App>, req: Request) -> ApiResult {
     Ok(json!({"backup_path": path.to_string_lossy()}))
 }
 
+fn is_printing(app: &App) -> bool {
+    let stats = app.job_state.last_stats();
+    let state = stats.get("state").and_then(Value::as_str).unwrap_or_default();
+    app.klippy.state().0 == KlippyState::Ready && matches!(state, "printing" | "paused")
+}
+
+async fn restore_request(app: Arc<App>, req: Request) -> ApiResult {
+    let name = req.args.str("filename")?;
+    let inside = Path::new(&name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !inside || name.is_empty() {
+        return Err(ApiError::bad_request(format!("Invalid name {name}.")));
+    }
+    if is_printing(&app) {
+        return Err(ApiError::bad_request("Cannot restore database while printing"));
+    }
+    let backup_path = app.paths.backup_dir().join(&name);
+    let backup_for_task = backup_path.clone();
+    let db_path = app.database.path().to_path_buf();
+    let name_for_err = name.clone();
+    tokio::task::spawn_blocking(move || -> Result<(), ApiError> {
+        if !backup_for_task.is_file() {
+            return Err(ApiError::not_found(format!("Backup file {name_for_err} does not exist")));
+        }
+        let staging = restore_staging_path(&db_path);
+        stage_validated_backup(&backup_for_task, &staging, &name_for_err)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| ApiError::new(500, e.to_string()))??;
+
+    let restart_app = app.clone();
+    tokio::spawn(async move {
+        // Time for the answer to reach the client before the connections close.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        restart_app.restart.notify_one();
+    });
+    Ok(json!({"backup_path": backup_path.to_string_lossy()}))
+}
+
+/// Copies `backup_path` to a hidden `0o600` temp file next to `staging_path`, validates it as a
+/// readable `redb` store (recovering a dirty header from a live copy if needed), syncs, and
+/// atomically renames it to `staging_path`.
+fn stage_validated_backup(backup_path: &Path, staging_path: &Path, name: &str) -> Result<(), ApiError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let parent = staging_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| ApiError::new(500, e.to_string()))?;
+    let file_name = staging_path.file_name().and_then(|n| n.to_str()).unwrap_or("restore");
+    let tmp = unique_tmp_path(parent, file_name);
+
+    let res = (|| -> Result<(), ApiError> {
+        {
+            let mut src_file = std::fs::File::open(backup_path).map_err(|e| ApiError::new(500, e.to_string()))?;
+            let mut dst_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| ApiError::new(500, e.to_string()))?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| ApiError::new(500, e.to_string()))?;
+            std::io::copy(&mut src_file, &mut dst_file).map_err(|e| ApiError::new(500, e.to_string()))?;
+            dst_file.sync_all().map_err(|e| ApiError::new(500, e.to_string()))?;
+        }
+        {
+            let db = redb::Builder::new()
+                .set_cache_size(CACHE_SIZE)
+                .open(&tmp)
+                .map_err(|e| ApiError::bad_request(format!("Invalid backup file {name}: {e}")))?;
+            let tx = db.begin_read().map_err(|e| ApiError::bad_request(format!("Invalid backup file {name}: {e}")))?;
+            for table in [
+                tx.open_table(NAMESPACES).map(drop),
+                tx.open_table(LOCAL).map(drop),
+                tx.open_table(JOB_HISTORY).map(drop),
+                tx.open_table(JOB_TOTALS).map(drop),
+            ] {
+                match table {
+                    Ok(()) | Err(redb::TableError::TableDoesNotExist(_)) => {}
+                    Err(e) => return Err(ApiError::bad_request(format!("Invalid backup file {name}: {e}"))),
+                }
+            }
+        }
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| ApiError::new(500, e.to_string()))?;
+        std::fs::rename(&tmp, staging_path).map_err(|e| ApiError::new(500, e.to_string()))?;
+        Ok(())
+    })();
+
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Starts the periodic automatic database backup task.
+pub fn start(app: &Arc<App>) {
+    let interval = app.database.backup_interval;
+    let count = app.database.backup_count;
+    if interval.is_zero() || count == 0 {
+        return;
+    }
+    let app = app.clone();
+    tokio::spawn(async move {
+        let mut shutdown = app.shutdown.subscribe();
+        // Grace period on startup so boot and NTP settle.
+        tokio::select! {
+            _ = tokio::time::sleep(STARTUP_BACKUP_GRACE) => {}
+            _ = shutdown.changed() => return,
+        }
+        loop {
+            let db = app.clone();
+            let dir = app.paths.backup_dir();
+            match tokio::task::spawn_blocking(move || {
+                maybe_auto_backup(&db.database, &dir, interval, count, SystemTime::now())
+            })
+            .await
+            {
+                Ok(Ok(true)) => tracing::info!("Created automatic database backup"),
+                Ok(Ok(false)) => {}
+                Ok(Err(e)) => tracing::warn!("Automatic database backup failed: {e:#}"),
+                Err(e) => tracing::warn!("Automatic database backup task panicked: {e}"),
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(BACKUP_CHECK_INTERVAL) => {}
+                _ = shutdown.changed() => return,
+            }
+        }
+    });
+}
+
+fn is_auto_backup_name(name: &str) -> bool {
+    name.starts_with(AUTO_BACKUP_PREFIX) && name.ends_with(AUTO_BACKUP_SUFFIX)
+}
+
+fn collect_auto_backups(backup_dir: &Path) -> Vec<(SystemTime, String, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(backup_dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.filter_map(|e| e.ok()) {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_auto_backup_name(&name) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .or_else(|| parse_auto_backup_timestamp(&name))
+            .unwrap_or(UNIX_EPOCH);
+        out.push((mtime, name, entry.path()));
+    }
+    out
+}
+
+/// Checks if an automatic backup is due and creates one if `orrery.redb` has changed since the
+/// newest auto backup. Prunes only `orrery-auto-*.redb` files beyond `count`.
+fn maybe_auto_backup(
+    db: &Database,
+    backup_dir: &Path,
+    interval: Duration,
+    count: usize,
+    now: SystemTime,
+) -> Result<bool> {
+    if interval.is_zero() || count == 0 {
+        return Ok(false);
+    }
+    let mut autos = collect_auto_backups(backup_dir);
+    autos.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+
+    if let Some((newest_mtime, _, _)) = autos.first() {
+        let age = now.duration_since(*newest_mtime).unwrap_or(Duration::ZERO);
+        if age < interval {
+            return Ok(false);
+        }
+        let db_mtime = std::fs::metadata(db.path())
+            .with_context(|| format!("reading metadata for {}", db.path().display()))?
+            .modified()
+            .with_context(|| format!("reading mtime for {}", db.path().display()))?;
+        if db_mtime <= *newest_mtime {
+            return Ok(false);
+        }
+    }
+
+    let dest = backup_dir.join(format!("{AUTO_BACKUP_PREFIX}{}{AUTO_BACKUP_SUFFIX}", timestamp_at(now)));
+    db.backup_sync(&dest)?;
+
+    let mut autos = collect_auto_backups(backup_dir);
+    autos.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, old_path) in autos.into_iter().skip(count) {
+        if let Err(e) = std::fs::remove_file(&old_path) {
+            tracing::warn!("Could not prune old automatic backup {}: {e}", old_path.display());
+        }
+    }
+    Ok(true)
+}
+
+/// Parses `orrery-auto-YYYYmmdd-HHMMSS.redb` (UTC) into a [`SystemTime`].
+fn parse_auto_backup_timestamp(name: &str) -> Option<SystemTime> {
+    let stamp = name.strip_prefix(AUTO_BACKUP_PREFIX)?.strip_suffix(AUTO_BACKUP_SUFFIX)?;
+    let (date, time) = stamp.split_once('-')?;
+    if date.len() != 8 || time.len() != 6 {
+        return None;
+    }
+    let year: i64 = date[0..4].parse().ok()?;
+    let month: u32 = date[4..6].parse().ok()?;
+    let day: u32 = date[6..8].parse().ok()?;
+    let hour: u64 = time[0..2].parse().ok()?;
+    let min: u64 = time[2..4].parse().ok()?;
+    let sec: u64 = time[4..6].parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour >= 24 || min >= 60 || sec >= 60 {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if month > 2 { month as i64 - 3 } else { month as i64 + 9 }) + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total_secs = u64::try_from(days).ok()? * 86_400 + hour * 3600 + min * 60 + sec;
+    Some(UNIX_EPOCH + Duration::from_secs(total_secs))
+}
+
 /// `YYYYmmdd-HHMMSS` in UTC.
 pub fn timestamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    timestamp_at(SystemTime::now())
+}
+
+fn timestamp_at(time: SystemTime) -> String {
+    let secs = time.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let (year, month, day) = crate::logfile::civil(secs / 86400);
     let rem = secs % 86400;
     format!("{year:04}{month:02}{day:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
@@ -730,5 +1061,231 @@ mod tests {
         let table = tx.open_table(JOB_HISTORY).unwrap();
         let row: Value = serde_json::from_slice(table.get((INSTANCE, 1)).unwrap().unwrap().value()).unwrap();
         assert_eq!(row, json!({"status": "completed"}));
+    }
+
+    #[test]
+    fn backup_sync_is_atomic_and_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path());
+        db.insert_item("t", &keys("k"), json!("secret")).unwrap();
+
+        let backup_dir = dir.path().join("backup");
+        let backup_path = backup_dir.join("manual.redb");
+        db.backup_sync(&backup_path).unwrap();
+
+        let meta = std::fs::metadata(&backup_path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        // No leftover `.tmp-*` files in the backup directory.
+        let entries: Vec<String> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["manual.redb"]);
+        let backed_up = redb::Database::open(&backup_path).unwrap();
+        let tx = backed_up.begin_read().unwrap();
+        let table = tx.open_table(NAMESPACES).unwrap();
+        let val: Value = serde_json::from_slice(table.get(("t", "k")).unwrap().unwrap().value()).unwrap();
+        assert_eq!(val, json!("secret"));
+    }
+
+    #[test]
+    fn parse_auto_backup_timestamp_round_trips() {
+        let t = UNIX_EPOCH + Duration::from_secs(1_765_432_100);
+        let name = format!("{AUTO_BACKUP_PREFIX}{}{AUTO_BACKUP_SUFFIX}", timestamp_at(t));
+        assert_eq!(parse_auto_backup_timestamp(&name), Some(t));
+        assert_eq!(parse_auto_backup_timestamp("orrery-backup-20261211-120000.redb"), None);
+    }
+
+    #[test]
+    fn auto_backup_creates_skips_unchanged_and_prunes_only_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path());
+        let backup_dir = dir.path().join("backup");
+        std::fs::create_dir_all(&backup_dir).unwrap();
+
+        // Manual backup that must never be pruned.
+        let manual = backup_dir.join("orrery-backup-20260101-000000.redb");
+        db.backup_sync(&manual).unwrap();
+
+        let interval = Duration::from_secs(3600);
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::OpenOptions::new().write(true).open(db.path()).unwrap().set_modified(t0).unwrap();
+
+        // Disabled when interval == 0 or count == 0.
+        assert!(!maybe_auto_backup(&db, &backup_dir, Duration::ZERO, 3, t0).unwrap());
+        assert!(!maybe_auto_backup(&db, &backup_dir, interval, 0, t0).unwrap());
+
+        // Creates first auto backup when none exists.
+        let t1 = t0 + Duration::from_secs(100);
+        assert!(maybe_auto_backup(&db, &backup_dir, interval, 2, t1).unwrap());
+        let auto1 = backup_dir.join(format!("{AUTO_BACKUP_PREFIX}{}{AUTO_BACKUP_SUFFIX}", timestamp_at(t1)));
+        assert!(auto1.is_file());
+        std::fs::OpenOptions::new().write(true).open(&auto1).unwrap().set_modified(t1).unwrap();
+
+        // Skips when newest auto backup is newer than backup_interval.
+        let t2 = t1 + Duration::from_secs(1800);
+        assert!(!maybe_auto_backup(&db, &backup_dir, interval, 2, t2).unwrap());
+
+        // Skips when backup_interval has elapsed but orrery.redb has not changed since auto1.
+        let t3 = t1 + Duration::from_secs(4000);
+        assert!(!maybe_auto_backup(&db, &backup_dir, interval, 2, t3).unwrap());
+
+        // When orrery.redb is modified after auto1, creates auto2.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(db.path())
+            .unwrap()
+            .set_modified(t3 - Duration::from_secs(10))
+            .unwrap();
+        assert!(maybe_auto_backup(&db, &backup_dir, interval, 2, t3).unwrap());
+        let auto2 = backup_dir.join(format!("{AUTO_BACKUP_PREFIX}{}{AUTO_BACKUP_SUFFIX}", timestamp_at(t3)));
+        std::fs::OpenOptions::new().write(true).open(&auto2).unwrap().set_modified(t3).unwrap();
+
+        // Create a third auto backup with count = 2 -> auto1 is pruned, manual is untouched.
+        let t4 = t3 + Duration::from_secs(4000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(db.path())
+            .unwrap()
+            .set_modified(t4 - Duration::from_secs(10))
+            .unwrap();
+        assert!(maybe_auto_backup(&db, &backup_dir, interval, 2, t4).unwrap());
+        let auto3 = backup_dir.join(format!("{AUTO_BACKUP_PREFIX}{}{AUTO_BACKUP_SUFFIX}", timestamp_at(t4)));
+
+        assert!(!auto1.exists(), "oldest auto backup should be pruned");
+        assert!(auto2.is_file());
+        assert!(auto3.is_file());
+        assert!(manual.is_file(), "manual backup must never be pruned");
+    }
+
+    #[test]
+    fn apply_pending_restore_replaces_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path());
+        db.insert_item("t", &keys("k"), json!("v1")).unwrap();
+        let backup = dir.path().join("v1.redb");
+        db.backup_sync(&backup).unwrap();
+
+        db.insert_item("t", &keys("k"), json!("v2")).unwrap();
+        assert_eq!(db.get_item("t", Some(&keys("k"))).unwrap(), json!("v2"));
+        let db_path = db.path().to_path_buf();
+        drop(db);
+
+        let staged = restore_staging_path(&db_path);
+        atomic_copy_file(&backup, &staged).unwrap();
+        assert!(staged.is_file());
+
+        let db = open(dir.path());
+        assert!(!staged.exists());
+        assert_eq!(db.get_item("t", Some(&keys("k"))).unwrap(), json!("v1"));
+    }
+
+    #[test]
+    fn database_config_parses_backup_options_and_rejects_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("orrery.toml"),
+            log_file: None,
+            database: None,
+        };
+
+        let mut cfg = Config::parse("[server]\n").unwrap();
+        cfg.parse_toml("[database]\nbackup_interval = \"2w\"\nbackup_count = 5\n", Path::new("orrery.toml")).unwrap();
+        let db = Database::open(&cfg, &paths).unwrap();
+        assert_eq!(db.backup_interval, Duration::from_secs(14 * 86_400));
+        assert_eq!(db.backup_count, 5);
+        drop(db);
+
+        let mut zero_cfg = Config::parse("[database]\nbackup_interval: 0s\nbackup_count: 0\n").unwrap();
+        zero_cfg.parse_toml("[database]\nbackup_interval = 0\n", Path::new("orrery.toml")).unwrap();
+        let db = Database::open(&zero_cfg, &paths).unwrap();
+        assert_eq!(db.backup_interval, Duration::ZERO);
+        assert_eq!(db.backup_count, 0);
+        drop(db);
+
+        let mut bad_count = Config::parse("[server]\n").unwrap();
+        bad_count.parse_toml("[database]\nbackup_count = -1\n", Path::new("orrery.toml")).unwrap();
+        assert!(Database::open(&bad_count, &paths).is_err());
+
+        let mut bad_interval = Config::parse("[server]\n").unwrap();
+        bad_interval.parse_toml("[database]\nbackup_interval = \"5x\"\n", Path::new("orrery.toml")).unwrap();
+        assert!(Database::open(&bad_interval, &paths).is_err());
+    }
+
+    #[tokio::test]
+    async fn list_ignores_dotfiles_and_restore_validates_and_stages() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
+        let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let conn = app.add_client(tx, crate::server::Peer::default(), crate::auth::Access::admin("test"));
+
+        let backup_dir = app.paths.backup_dir();
+        std::fs::create_dir_all(&backup_dir).unwrap();
+        std::fs::write(backup_dir.join(".tmp-partial"), b"partial").unwrap();
+        std::fs::write(backup_dir.join("corrupt.redb"), b"not-a-redb-file").unwrap();
+        app.database.backup_sync(&backup_dir.join("good.redb")).unwrap();
+
+        // list ignores dotfiles.
+        let list_msg = json!({"jsonrpc": "2.0", "method": "server.database.list", "id": 1}).to_string();
+        let list_reply: Value =
+            serde_json::from_str(&app.dispatch_jsonrpc(&list_msg, Some(conn)).await.unwrap()).unwrap();
+        assert_eq!(list_reply["result"]["backups"], json!(["corrupt.redb", "good.redb"]));
+
+        let admin = crate::auth::Access::admin("test");
+        let call_restore = |filename: &str| {
+            let mut args = Map::new();
+            args.insert("filename".into(), json!(filename));
+            app.call_method(&admin, "server.database.restore", args)
+        };
+
+        // Missing file -> 404.
+        let err = call_restore("missing.redb").await.unwrap_err();
+        assert_eq!(err.status, 404);
+
+        // Path traversal -> 400.
+        let err = call_restore("../evil.redb").await.unwrap_err();
+        assert_eq!(err.status, 400);
+
+        // Corrupt file -> 400.
+        let err = call_restore("corrupt.redb").await.unwrap_err();
+        assert_eq!(err.status, 400);
+
+        // Printing and paused states -> restore is 400, post_backup is still allowed.
+        app.klippy.set_state_for_test(KlippyState::Ready);
+        app.job_state.set_stats_for_test(json!({"state": "printing"}).as_object().unwrap().clone());
+        let err = call_restore("good.redb").await.unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(err.message.contains("while printing"));
+
+        let mut backup_args = Map::new();
+        backup_args.insert("filename".into(), json!("while-printing.redb"));
+        let backup_reply = app.call_method(&admin, "server.database.post_backup", backup_args).await.unwrap();
+        assert!(backup_reply.get("backup_path").is_some(), "{backup_reply}");
+
+        app.job_state.set_stats_for_test(json!({"state": "paused"}).as_object().unwrap().clone());
+        let err = call_restore("good.redb").await.unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(err.message.contains("while printing"));
+
+        // Idle -> stages restore with 0o600 permissions and triggers restart.
+        app.job_state.set_stats_for_test(json!({"state": "standby"}).as_object().unwrap().clone());
+        let ok_reply = call_restore("good.redb").await.unwrap();
+        assert!(ok_reply.get("backup_path").is_some(), "{ok_reply}");
+
+        let staged = restore_staging_path(app.database.path());
+        assert!(staged.is_file());
+        assert_eq!(std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777, 0o600);
+        tokio::time::timeout(Duration::from_secs(1), app.restart.notified()).await.unwrap();
     }
 }

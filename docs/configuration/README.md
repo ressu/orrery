@@ -118,6 +118,8 @@ database instead of `orrery.toml`.
 | Option | Default | What it does |
 |---|---|---|
 | `database_path` | `~/printer_data/database` | Folder for Orrery's database, `orrery.redb` |
+| `backup_interval` | `7d` | How often Orrery creates an automatic backup (`0` or `0s` disables) |
+| `backup_count` | `3` | Maximum number of automatic backups to keep (`0` disables automatic backups) |
 
 ### `[setup]`
 

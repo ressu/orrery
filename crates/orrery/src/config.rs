@@ -508,6 +508,19 @@ impl Section<'_> {
         self.record(key, json!(v));
         Ok(v)
     }
+
+    pub fn get_duration(&self, key: &str, default: std::time::Duration) -> Result<std::time::Duration> {
+        let v = match (self.typed(key), self.raw(key)) {
+            (Some(t), _) => orrery_proto::duration::parse_duration(key, t).map_err(|e| {
+                let file = self.config.toml_file.as_deref().unwrap_or(Path::new("orrery.toml"));
+                anyhow::anyhow!("{}: [{}] {e}", file.display(), self.name)
+            })?,
+            (None, Some(s)) => orrery_proto::duration::parse_duration_str(s).map_err(|e| self.error(key, &e))?,
+            (None, None) => default,
+        };
+        self.record(key, json!(orrery_proto::duration::format_duration(v)));
+        Ok(v)
+    }
 }
 
 fn lines(s: &str) -> Vec<String> {
@@ -743,9 +756,7 @@ fn parse_moonraker_opt(section: &str, key: &str, raw: &str, kind: MoonrakerOptKi
             Ok(toml::Value::Float(v))
         }
         MoonrakerOptKind::Bool => Ok(toml::Value::Boolean(parse_moonraker_bool(section, key, raw)?)),
-        MoonrakerOptKind::List => {
-            Ok(toml::Value::Array(lines(raw).into_iter().map(toml::Value::String).collect()))
-        }
+        MoonrakerOptKind::List => Ok(toml::Value::Array(lines(raw).into_iter().map(toml::Value::String).collect())),
         MoonrakerOptKind::UpdaterList => Ok(toml::Value::Array(
             raw.split(|c: char| c.is_whitespace() || c == ',')
                 .filter(|w| !w.is_empty())
@@ -859,8 +870,7 @@ fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(
             let proc_tbl = ensure_subtable(root, "processor", "klipper_estimator");
             let extra_args = analysis.command_args();
             if !extra_args.is_empty() {
-                let cmd: Vec<toml::Value> =
-                    analysis.command().into_iter().map(toml::Value::String).collect();
+                let cmd: Vec<toml::Value> = analysis.command().into_iter().map(toml::Value::String).collect();
                 proc_tbl.insert("command".into(), toml::Value::Array(cmd));
             }
             proc_tbl.insert("timeout".into(), toml::Value::Float(analysis.timeout));
@@ -896,10 +906,7 @@ fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(
                     t.insert("enabled".into(), toml::Value::Boolean(b));
                 }
             } else {
-                let entry_type = options
-                    .iter()
-                    .find(|(k, _)| k == "type")
-                    .map(|(_, v)| v.trim().to_ascii_lowercase());
+                let entry_type = options.iter().find(|(k, _)| k == "type").map(|(_, v)| v.trim().to_ascii_lowercase());
                 if matches!(entry_type.as_deref(), Some("archive" | "web" | "zip" | "python")) {
                     return Ok(());
                 }
@@ -1332,9 +1339,7 @@ postprocess = "always"
 
         // Explicit [presets] klipper_estimator = false in orrery.toml overrides [analysis].
         let mut override_off = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
-        override_off
-            .parse_toml("[presets]\nklipper_estimator = false\n", Path::new("orrery.toml"))
-            .unwrap();
+        override_off.parse_toml("[presets]\nklipper_estimator = false\n", Path::new("orrery.toml")).unwrap();
         let merged_off = override_off.merged_toml().unwrap();
         assert_eq!(merged_off["presets"]["klipper_estimator"].as_bool(), Some(false));
     }

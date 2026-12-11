@@ -59,6 +59,11 @@ impl JobState {
     pub fn last_event(&self) -> JobEvent {
         *self.last_event.lock().expect("job state lock")
     }
+
+    #[cfg(test)]
+    pub(crate) fn set_stats_for_test(&self, stats: Map<String, Value>) {
+        *self.last_stats.lock().expect("job state lock") = stats;
+    }
 }
 
 pub fn start(app: &Arc<App>) {

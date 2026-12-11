@@ -10,6 +10,7 @@ publish.workspace = true
 tls = ["dep:rustls", "dep:rustls-platform-verifier", "dep:rustls-rustcrypto"]
 
 [dependencies]
+orrery-proto.workspace = true
 futures-util.workspace = true
 rustls = { workspace = true, optional = true }
 rustls-platform-verifier = { workspace = true, optional = true }
