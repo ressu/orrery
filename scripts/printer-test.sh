@@ -2,7 +2,7 @@
 # Run orrery on a printer as a temporary systemd unit, orrery-test, from ~/orrery-test/bin.
 #
 # Usage:
-#   scripts/printer-test.sh start <ssh host> [orrery options]
+#   scripts/printer-test.sh start <ssh host> [--existing-config] [orrery options]
 #   scripts/printer-test.sh stop <ssh host>
 #   scripts/printer-test.sh status <ssh host>
 #   scripts/printer-test.sh log <ssh host>
@@ -17,9 +17,9 @@
 #   log     follow orrery-test's log.
 #
 # systemd-run makes the unit; no unit file is written, and the unit is gone once it stops.
-# ~/orrery-test/orrery.toml is used when it exists. When layerlock is installed, start refuses
-# while the printer prints or is paused. It also refuses while another orrery runs outside the
-# unit, such as in tmux.
+# ~/orrery-test/orrery.toml is used when it exists, unless --existing-config or -c/--config is
+# passed. When layerlock is installed, start refuses while the printer prints or is paused. It also
+# refuses while another orrery runs outside the unit, such as in tmux.
 # start and stop use sudo, which may ask for your password.
 #
 # Examples:
@@ -109,8 +109,20 @@ start)
     done
     exit 1
   fi
+  use_test_config=1
+  orrery_args=()
+  for arg in "$@"; do
+    case "$arg" in
+      --existing-config) use_test_config=0 ;;
+      -c | --config | -c=* | --config=*)
+        use_test_config=0
+        orrery_args+=("$arg")
+        ;;
+      *) orrery_args+=("$arg") ;;
+    esac
+  done
   args=()
-  if [ -f "$dir/orrery.toml" ]; then
+  if [ "$use_test_config" = 1 ] && [ -f "$dir/orrery.toml" ]; then
     args+=(--config "$dir/orrery.toml")
   fi
   # orrery-admin comes from sudo orrery setup, moonraker-admin from Moonraker'"'"'s installer.
@@ -129,7 +141,7 @@ start)
   fi
   sudo systemd-run --quiet --unit="$unit" --uid="$(id -u)" --gid="$(id -g)" "${groups[@]}" \
     -p WorkingDirectory="$dir/bin" -p KillMode=mixed \
-    "$dir/bin/orrery" "${args[@]}" "$@"
+    "$dir/bin/orrery" "${args[@]}" "${orrery_args[@]}"
   sleep 2
   if systemctl is-active --quiet "$unit"; then
     echo "orrery-test is running. Follow its log with: scripts/printer-test.sh log <ssh host>"
