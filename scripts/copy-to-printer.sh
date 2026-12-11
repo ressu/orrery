@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build orrery, orrery-gpio, orrery-import, orrery-lighting, orrery-spoolman, and orrery-updater for a printer's CPU, and copy
+# Build orrery, orrery-gpio, orrery-import, orrery-lighting, orrery-processor-estimator, orrery-spoolman, and orrery-updater for a printer's CPU, and copy
 # them there.
 #
 # Usage:
@@ -63,7 +63,7 @@ if [ "$disconnect" = 1 ]; then
 fi
 
 # One call gets the CPU and the checksums of the binaries that are on the printer now.
-binaries=(orrery orrery-gpio orrery-import orrery-lighting orrery-spoolman orrery-updater)
+binaries=(orrery orrery-gpio orrery-import orrery-lighting orrery-processor-estimator orrery-spoolman orrery-updater)
 # shellcheck disable=SC2029 # The variables are meant to expand here, on this computer.
 info=$(ssh "$host" "mkdir -p $test_dir/bin && uname -m && cd $test_dir/bin && { sha256sum ${binaries[*]} 2>/dev/null || true; }")
 arch=$(sed -n 1p <<<"$info")
