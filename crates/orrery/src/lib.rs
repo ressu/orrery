@@ -19,7 +19,7 @@ pub mod config_upgrade;
 mod data_store;
 pub mod database;
 mod extensions;
-mod files;
+pub mod files;
 pub mod history;
 pub mod import;
 pub mod job_queue;

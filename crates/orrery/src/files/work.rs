@@ -194,6 +194,30 @@ pub async fn low_priority<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'sta
     rx.await.ok()
 }
 
+/// If `program` is a bare executable name (no directory separator), look beside the current
+/// executable (or one level up from Cargo's `deps/` test directory) before falling back to `PATH`.
+fn resolve_sibling_program(program: PathBuf) -> PathBuf {
+    if program.parent().is_none_or(|p| !p.as_os_str().is_empty()) {
+        return program;
+    }
+    let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) else {
+        return program;
+    };
+    let beside = exe_dir.join(&program);
+    if beside.is_file() {
+        return beside;
+    }
+    if exe_dir.file_name().is_some_and(|n| n == "deps")
+        && let Some(parent_dir) = exe_dir.parent()
+    {
+        let in_target = parent_dir.join(&program);
+        if in_target.is_file() {
+            return in_target;
+        }
+    }
+    program
+}
+
 /// Runs an external tool command (`<command...> <input> <work_dir>`) at low CPU and I/O priority,
 /// serialized by the global heavy-tool semaphore. `label` is e.g. `"[reader.ufp]"` or
 /// `"[processor.klipper_estimator]"`.
@@ -207,6 +231,7 @@ pub async fn run_command(
 ) -> Result<Output, String> {
     let _permit = TOOL_SEMAPHORE.acquire().await.map_err(|_| format!("{label} interrupted"))?;
     let program = crate::expand_home(Path::new(&command[0])).map_err(|e| e.to_string())?;
+    let program = resolve_sibling_program(program);
     let mut cmd = tokio::process::Command::new(&program);
     cmd.args(&command[1..])
         .arg(input)

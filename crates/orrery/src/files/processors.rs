@@ -83,6 +83,42 @@ impl Processors {
             };
             list.push(Processor { name, command, timeout: Duration::from_secs_f64(timeout), priority, postprocess });
         }
+        // Moonraker `[analysis]` compat: synthesize `[processor.klipper_estimator]` if not
+        // explicitly configured (including `enabled = false`) and compat isn't disabled.
+        let compat_disabled = !config.section("moonraker_compat").get_bool("enabled", true)?;
+        let has_explicit_estimator =
+            config.section_names("processor ").iter().any(|s| s == "processor klipper_estimator");
+        if !compat_disabled && !has_explicit_estimator && config.section_json("analysis").is_some() {
+            let s = config.section("analysis");
+            let timeout = s.get_float("estimator_timeout", 600.0)?;
+            if !(timeout > 0.0 && timeout.is_finite()) {
+                bail!("[analysis] estimator_timeout: expected a number of seconds above 0, got {timeout}");
+            }
+            let auto = s.get_bool("enable_auto_analysis", false)?;
+            let postprocess = if auto { Postprocess::Upload } else { Postprocess::Manual };
+            let mut command = vec!["orrery-processor-estimator".to_owned()];
+            let platform = s.get_str("platform", "auto").to_ascii_lowercase();
+            match platform.as_str() {
+                "rpi" | "linux" | "osx" => {
+                    command.push("--platform".to_owned());
+                    command.push(platform);
+                }
+                "auto" | "" => {}
+                other => bail!("[analysis] platform: expected rpi, linux, osx, or auto, got {other:?}"),
+            }
+            let est_cfg = s.get_str("estimator_config", "");
+            if !est_cfg.is_empty() {
+                command.push("--config-file".to_owned());
+                command.push(est_cfg);
+            }
+            list.push(Processor {
+                name: "klipper_estimator".to_owned(),
+                command,
+                timeout: Duration::from_secs_f64(timeout),
+                priority: 0,
+                postprocess,
+            });
+        }
         // Lower priority runs first; ties are broken alphabetically by name.
         list.sort_by(|a, b| a.priority.cmp(&b.priority).then_with(|| a.name.cmp(&b.name)));
         Ok(Self { list })
@@ -188,6 +224,38 @@ postprocess = "never"
         assert!(err("[processor.x]\n").contains("command is missing"));
         assert!(err("[processor.x]\ncommand = \"x\"\ntimeout = 0\n").contains("above 0"));
         assert!(err("[processor.x]\ncommand = \"x\"\npostprocess = \"bogus\"\n").contains("postprocess"));
+    }
+
+    #[test]
+    fn moonraker_analysis_translates_to_processor_klipper_estimator() {
+        let mut c = Config::parse(
+            "[analysis]\nplatform: rpi\nenable_auto_analysis: True\nestimator_timeout: 420\nestimator_config: est.json\n",
+        )
+        .unwrap();
+        let p = Processors::new(&c).unwrap();
+        assert_eq!(p.list.len(), 1);
+        assert_eq!(p.list[0].name, "klipper_estimator");
+        assert_eq!(p.list[0].postprocess, Postprocess::Upload);
+        assert_eq!(p.list[0].timeout, Duration::from_secs(420));
+        assert_eq!(
+            p.list[0].command,
+            ["orrery-processor-estimator", "--platform", "rpi", "--config-file", "est.json"]
+        );
+
+        // Explicit [processor.klipper_estimator] enabled = false suppresses [analysis].
+        c.parse_toml("[processor.klipper_estimator]\nenabled = false\n", Path::new("orrery.toml")).unwrap();
+        let p = Processors::new(&c).unwrap();
+        assert!(p.is_empty());
+
+        // [moonraker_compat] enabled = false also suppresses [analysis].
+        let mut c2 = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
+        c2.parse_toml("[moonraker_compat]\nenabled = false\n", Path::new("orrery.toml")).unwrap();
+        let p2 = Processors::new(&c2).unwrap();
+        assert!(p2.is_empty());
+
+        let mut c3 = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
+        c3.parse_toml("[moonraker_compat]\nenabled = \"bogus\"\n", Path::new("orrery.toml")).unwrap();
+        assert!(Processors::new(&c3).is_err());
     }
 
     #[tokio::test]

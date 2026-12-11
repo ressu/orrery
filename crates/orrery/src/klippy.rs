@@ -651,11 +651,106 @@ async fn verify_requirements(app: &Arc<App>) {
     }
     let has_vsd = !missing.iter().any(|m| m == "virtual_sdcard");
     app.klippy.lock().missing_reqs = missing;
-    if has_vsd
-        && let Ok(res) = app.klippy.request("objects/query", json!({"objects": {"configfile": null}}), None).await
-        && let Some(path) = res["status"]["configfile"]["config"]["virtual_sdcard"]["path"].as_str()
+    let query_objs = if objects.contains(&"toolhead") {
+        json!({"objects": {"configfile": null, "toolhead": null}})
+    } else {
+        json!({"objects": {"configfile": null}})
+    };
+    if let Ok(res) = app.klippy.request("objects/query", query_objs, None).await {
+        let status = &res["status"];
+        if has_vsd && let Some(path) = status["configfile"]["config"]["virtual_sdcard"]["path"].as_str() {
+            app.klippy.lock().sdcard_path = Some(path.to_owned());
+        }
+        if let Some(cfg) = build_estimator_config(status) {
+            write_estimator_config(&app.paths.data, &cfg);
+        }
+    }
+}
+
+/// Builds a `klipper_estimator` JSON config from Klippy's `configfile.settings` and `toolhead`
+/// status, matching `klipper_estimator dump-config`'s schema without requiring HTTP access.
+pub fn build_estimator_config(status: &Value) -> Option<Value> {
+    let settings = &status["configfile"]["settings"];
+    let printer = &settings["printer"];
+    let toolhead = &status["toolhead"];
+
+    let max_velocity = toolhead["max_velocity"].as_f64().or_else(|| printer["max_velocity"].as_f64())?;
+    let max_acceleration = toolhead["max_accel"].as_f64().or_else(|| printer["max_accel"].as_f64())?;
+    let square_corner_velocity =
+        toolhead["square_corner_velocity"].as_f64().or_else(|| printer["square_corner_velocity"].as_f64()).unwrap_or(5.0);
+
+    let extruder_name = toolhead["extruder"].as_str().unwrap_or("extruder");
+    let extruder = &settings[extruder_name];
+    let instant_corner_velocity = extruder["instantaneous_corner_velocity"].as_f64().unwrap_or(1.0);
+    let mm_per_arc_segment = settings["gcode_arcs"]["resolution"].as_f64().unwrap_or(0.1);
+
+    let mut move_checkers = Vec::new();
+    let max_z_vel = printer["max_z_velocity"].as_f64();
+    let max_z_acc = printer["max_z_accel"].as_f64();
+    if max_z_vel.is_some() || max_z_acc.is_some() {
+        move_checkers.push(json!({
+            "axis_limiter": {
+                "axis": [0.0, 0.0, 1.0],
+                "max_velocity": max_z_vel.unwrap_or(max_velocity),
+                "max_accel": max_z_acc.unwrap_or(max_acceleration),
+            }
+        }));
+    }
+    let max_e_vel = extruder["max_extrude_only_velocity"].as_f64();
+    let max_e_acc = extruder["max_extrude_only_accel"].as_f64();
+    if max_e_vel.is_some() || max_e_acc.is_some() {
+        move_checkers.push(json!({
+            "extruder_limiter": {
+                "max_velocity": max_e_vel.unwrap_or(max_velocity),
+                "max_accel": max_e_acc.unwrap_or(max_acceleration),
+            }
+        }));
+    }
+
+    let mut cfg = Map::new();
+    cfg.insert("max_velocity".into(), json!(max_velocity));
+    cfg.insert("max_acceleration".into(), json!(max_acceleration));
+    if let Some(mcr) = toolhead["minimum_cruise_ratio"].as_f64().or_else(|| printer["minimum_cruise_ratio"].as_f64()) {
+        cfg.insert("minimum_cruise_ratio".into(), json!(mcr));
+    } else if let Some(matd) =
+        toolhead["max_accel_to_decel"].as_f64().or_else(|| printer["max_accel_to_decel"].as_f64())
     {
-        app.klippy.lock().sdcard_path = Some(path.to_owned());
+        cfg.insert("max_accel_to_decel".into(), json!(matd));
+    } else {
+        cfg.insert("minimum_cruise_ratio".into(), json!(0.5));
+    }
+    cfg.insert("square_corner_velocity".into(), json!(square_corner_velocity));
+    cfg.insert("instant_corner_velocity".into(), json!(instant_corner_velocity));
+    cfg.insert("mm_per_arc_segment".into(), json!(mm_per_arc_segment));
+    cfg.insert("move_checkers".into(), Value::Array(move_checkers));
+
+    if let Some(fw) = settings["firmware_retraction"].as_object() {
+        let mut fw_out = Map::new();
+        for key in ["retract_length", "retract_speed", "unretract_extra_length", "unretract_speed"] {
+            if let Some(v) = fw.get(key).and_then(Value::as_f64) {
+                fw_out.insert(key.to_owned(), json!(v));
+            }
+        }
+        if !fw_out.is_empty() {
+            cfg.insert("firmware_retraction".into(), Value::Object(fw_out));
+        }
+    }
+
+    Some(Value::Object(cfg))
+}
+
+fn write_estimator_config(data: &std::path::Path, cfg: &Value) {
+    let dir = data.join("tools/klipper_estimator");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!("Unable to create {}: {e}", dir.display());
+        return;
+    }
+    let dest = dir.join("default_estimator_cfg.json");
+    let tmp = dir.join(".default_estimator_cfg.json.tmp");
+    let Ok(bytes) = serde_json::to_vec_pretty(cfg) else { return };
+    if let Err(e) = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &dest)) {
+        tracing::warn!("Unable to write {}: {e}", dest.display());
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -862,5 +957,62 @@ mod tests {
             })
             .unwrap();
         assert_eq!(users, ["alice"]);
+    }
+
+    #[test]
+    fn builds_and_writes_estimator_config_from_klippy_status() {
+        let status = json!({
+            "configfile": {
+                "settings": {
+                    "printer": {
+                        "max_velocity": 300.0,
+                        "max_accel": 1500.0,
+                        "max_z_velocity": 15.0,
+                        "max_z_accel": 200.0,
+                        "minimum_cruise_ratio": 0.5,
+                        "square_corner_velocity": 5.0
+                    },
+                    "extruder": {
+                        "instantaneous_corner_velocity": 1.5,
+                        "max_extrude_only_velocity": 120.0,
+                        "max_extrude_only_accel": 1250.0
+                    },
+                    "gcode_arcs": {
+                        "resolution": 0.25
+                    },
+                    "firmware_retraction": {
+                        "retract_length": 0.8,
+                        "retract_speed": 35.0,
+                        "unretract_extra_length": 0.0,
+                        "unretract_speed": 30.0
+                    }
+                }
+            },
+            "toolhead": {
+                "extruder": "extruder",
+                "max_velocity": 350.0,
+                "max_accel": 2000.0,
+                "minimum_cruise_ratio": 0.4,
+                "square_corner_velocity": 6.0
+            }
+        });
+        let cfg = build_estimator_config(&status).unwrap();
+        assert_eq!(cfg["max_velocity"], json!(350.0));
+        assert_eq!(cfg["max_acceleration"], json!(2000.0));
+        assert_eq!(cfg["minimum_cruise_ratio"], json!(0.4));
+        assert_eq!(cfg["square_corner_velocity"], json!(6.0));
+        assert_eq!(cfg["instant_corner_velocity"], json!(1.5));
+        assert_eq!(cfg["mm_per_arc_segment"], json!(0.25));
+        assert_eq!(cfg["move_checkers"][0]["axis_limiter"]["max_velocity"], json!(15.0));
+        assert_eq!(cfg["move_checkers"][1]["extruder_limiter"]["max_accel"], json!(1250.0));
+        assert_eq!(cfg["firmware_retraction"]["retract_length"], json!(0.8));
+
+        let dir = tempfile::tempdir().unwrap();
+        write_estimator_config(dir.path(), &cfg);
+        let written: Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("tools/klipper_estimator/default_estimator_cfg.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written, cfg);
     }
 }

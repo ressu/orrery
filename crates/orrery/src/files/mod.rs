@@ -7,7 +7,7 @@
 
 mod bgcode;
 pub mod http;
-mod metadata;
+pub mod metadata;
 pub mod place;
 pub mod processors;
 pub mod readers;

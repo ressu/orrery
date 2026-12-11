@@ -851,6 +851,67 @@ fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(
         "octoprint_compat" => {
             ensure_table(root, "octoprint_compat");
         }
+        "analysis" => {
+            let mut cmd = vec![toml::Value::String("orrery-processor-estimator".into())];
+            let mut platform_asset: Option<String> = None;
+            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "platform") {
+                let p = raw.trim().to_ascii_lowercase();
+                match p.as_str() {
+                    "rpi" | "linux" | "osx" => {
+                        cmd.push(toml::Value::String("--platform".into()));
+                        cmd.push(toml::Value::String(p.clone()));
+                        platform_asset = Some(format!("klipper_estimator_{p}"));
+                    }
+                    "auto" | "" => {}
+                    _ => bail!("[analysis] platform: expected rpi, linux, osx, or auto, got {p:?}"),
+                }
+            }
+            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "estimator_config") {
+                let cfg = raw.trim();
+                if !cfg.is_empty() {
+                    cmd.push(toml::Value::String("--config-file".into()));
+                    cmd.push(toml::Value::String(cfg.to_owned()));
+                }
+            }
+            let proc_tbl = ensure_subtable(root, "processor", "klipper_estimator");
+            let command_val = if cmd.len() == 1 {
+                cmd.into_iter().next().unwrap()
+            } else {
+                toml::Value::Array(cmd)
+            };
+            proc_tbl.insert("command".into(), command_val);
+            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "estimator_timeout") {
+                let timeout = parse_moonraker_opt(section, "estimator_timeout", raw, MoonrakerOptKind::Float)?;
+                if let Some(secs) = timeout.as_float()
+                    && !(secs > 0.0 && secs.is_finite())
+                {
+                    bail!("[analysis] estimator_timeout: expected a number of seconds above 0, got {secs}");
+                }
+                proc_tbl.insert("timeout".into(), timeout);
+            }
+            let auto = match options.iter().find(|(k, _)| k == "enable_auto_analysis") {
+                Some((_, raw)) => parse_moonraker_bool(section, "enable_auto_analysis", raw)?,
+                None => false,
+            };
+            proc_tbl.insert(
+                "postprocess".into(),
+                toml::Value::String(if auto { "upload" } else { "manual" }.into()),
+            );
+
+            let updates_opt = match options.iter().find(|(k, _)| k == "enable_estimator_updates") {
+                Some((_, raw)) => Some(parse_moonraker_bool(section, "enable_estimator_updates", raw)?),
+                None => None,
+            };
+            if updates_opt.is_some() || platform_asset.is_some() {
+                let um_tbl = ensure_subtable(root, "update_manager", "klipper_estimator");
+                if let Some(enabled) = updates_opt {
+                    um_tbl.insert("enabled".into(), toml::Value::Boolean(enabled));
+                }
+                if let Some(asset) = platform_asset {
+                    um_tbl.insert("asset".into(), toml::Value::String(asset));
+                }
+            }
+        }
         s if s.starts_with("webcam ") => {
             let name = &s["webcam ".len()..];
             let t = ensure_subtable(root, "webcam", name);
@@ -1240,5 +1301,56 @@ sudo_password = "inline-password"
         assert!(!logged.contains("homeassistant"));
         assert!(!logged.contains("my-secret-password"));
         assert!(!logged.contains("inline-password"));
+    }
+
+    #[test]
+    fn analysis_converts_to_processor_and_update_manager_in_merged_toml() {
+        let mut c = Config::parse(
+            r#"
+[analysis]
+platform: rpi
+enable_auto_analysis: True
+enable_estimator_updates: True
+estimator_timeout: 450
+estimator_config: my_est.json
+"#,
+        )
+        .unwrap();
+        let merged = c.merged_toml().unwrap();
+        let proc = &merged["processor"]["klipper_estimator"];
+        assert_eq!(
+            proc["command"].as_array().unwrap(),
+            &[
+                toml::Value::String("orrery-processor-estimator".into()),
+                toml::Value::String("--platform".into()),
+                toml::Value::String("rpi".into()),
+                toml::Value::String("--config-file".into()),
+                toml::Value::String("my_est.json".into()),
+            ]
+        );
+        assert_eq!(proc["timeout"].as_float(), Some(450.0));
+        assert_eq!(proc["postprocess"].as_str(), Some("upload"));
+
+        let um = &merged["update_manager"]["klipper_estimator"];
+        assert_eq!(um["enabled"].as_bool(), Some(true));
+        assert_eq!(um["asset"].as_str(), Some("klipper_estimator_rpi"));
+
+        // orrery.toml overrides [analysis] options.
+        c.parse_toml(
+            r#"
+[processor.klipper_estimator]
+postprocess = "always"
+"#,
+            Path::new("orrery.toml"),
+        )
+        .unwrap();
+        let merged2 = c.merged_toml().unwrap();
+        assert_eq!(merged2["processor"]["klipper_estimator"]["postprocess"].as_str(), Some("always"));
+
+        let bad_plat = Config::parse("[analysis]\nplatform: bogus\n").unwrap();
+        assert!(bad_plat.merged_toml().is_err());
+
+        let bad_timeout = Config::parse("[analysis]\nestimator_timeout: -5\n").unwrap();
+        assert!(bad_timeout.merged_toml().is_err());
     }
 }
