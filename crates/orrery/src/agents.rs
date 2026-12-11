@@ -857,7 +857,11 @@ async fn agent_config(app: Arc<App>, req: Request) -> ApiResult {
     if agent == GPIO && (section == "button" || section.starts_with("button ")) {
         return Ok(button_config(&app, &section));
     }
-    let own = section == agent || section.starts_with(&format!("{agent} ")) || section == format!("agent {agent}");
+    let own = section == agent
+        || section.starts_with(&format!("{agent} "))
+        || section == format!("agent {agent}")
+        || (agent == "update_manager"
+            && (section == "analysis" || section == "moonraker_compat" || section.starts_with("processor ")));
     if !own {
         return Err(ApiError::bad_request(format!("Agent {agent} may not read the section [{section}]")));
     }

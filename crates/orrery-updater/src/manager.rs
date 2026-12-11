@@ -489,19 +489,19 @@ impl Manager {
             Ok(None) => {}
             Err(w) => warnings.push(w),
         }
-        for name in names {
-            if name == "orrery" {
+        for name in &names {
+            if name == "orrery" || name == config::KLIPPER_ESTIMATOR {
                 continue;
             }
             let map = agent.config(Some(&format!("{SECTION} {name}"))).await?.unwrap_or_default();
-            if config::is_klipper_section(&name) {
+            if config::is_klipper_section(name) {
                 let from_orrery_toml = agent.config_from_orrery_toml(Some(&format!("{SECTION} {name}"))).await?;
-                klipper_sections.push(config::KlipperSection { name, options: map, from_orrery_toml });
+                klipper_sections.push(config::KlipperSection { name: name.clone(), options: map, from_orrery_toml });
                 continue;
             }
             let section = format!("{SECTION} {name}");
             let from_orrery_toml = agent.config_from_orrery_toml(Some(&section)).await?;
-            let entry = config::entry(&name, &map, &global).and_then(|mut e| {
+            let entry = config::entry(name, &map, &global).and_then(|mut e| {
                 config::own_options(&section, &map, &from_orrery_toml, &mut e, &mut warnings)?;
                 Ok(e)
             });
@@ -513,6 +513,33 @@ impl Manager {
                 }
                 Err(w) => warnings.push(w),
             }
+        }
+        let est_section = format!("{SECTION} {}", config::KLIPPER_ESTIMATOR);
+        let (est_map, est_from_toml) = if names.iter().any(|n| n == config::KLIPPER_ESTIMATOR) {
+            (
+                agent.config(Some(&est_section)).await?.unwrap_or_default(),
+                agent.config_from_orrery_toml(Some(&est_section)).await?,
+            )
+        } else {
+            (Map::new(), Vec::new())
+        };
+        let proc_map = agent.config(Some("processor klipper_estimator")).await?;
+        let analysis_map = agent.config(Some("analysis")).await?;
+        let compat_map = agent.config(Some("moonraker_compat")).await?;
+        let data_dir = data_dir(agent).await;
+        let est_source = config::EstimatorSource {
+            processor: proc_map.as_ref(),
+            analysis: analysis_map.as_ref(),
+            compat: compat_map.as_ref(),
+        };
+        match config::klipper_estimator_entry(&data_dir, &est_source, &est_map, &est_from_toml, &global, &mut warnings) {
+            Ok(Some(e)) => {
+                warnings.extend(e.services_warning());
+                warnings.extend(e.channel_warning.clone());
+                entries.push(e);
+            }
+            Ok(None) => {}
+            Err(w) => warnings.push(w),
         }
         // The reply is `{namespace, key, value}`, with the whole namespace as the value. A
         // namespace that isn't there yet is an error.
@@ -1604,6 +1631,23 @@ The new files stay in place. Update again to run it again."
     }
 }
 
+/// Finds the printer data folder from `server.files.roots` (`config` root's parent),
+/// falling back to `~/printer_data`.
+async fn data_dir(agent: &Agent) -> std::path::PathBuf {
+    if let Ok(roots) = agent.call("server.files.roots", Value::Null).await
+        && let Some(path) = roots
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["name"] == "config")
+            .and_then(|r| r["path"].as_str())
+            .and_then(|p| std::path::Path::new(p).parent())
+    {
+        return path.to_path_buf();
+    }
+    config::expand_home("~/printer_data")
+}
+
 /// The service Klipper runs in, such as `klipper` or `klipper-1`, as Moonraker reads it from
 /// the Klippy connection.
 async fn klipper_unit(agent: &Agent) -> String {
@@ -2057,5 +2101,78 @@ mod tests {
         s.entry = make_entry("tool-b");
         m.read_repo(&mut s, true).await;
         assert!(s.stored.release.asset.as_ref().unwrap().url.ends_with("/dl/b"));
+    }
+
+    #[tokio::test]
+    async fn klipper_estimator_installs_and_writes_release_info() {
+        use std::collections::HashMap;
+        use std::os::unix::fs::PermissionsExt;
+
+        let asset_name = config::estimator_default_asset();
+        let asset_for_server = asset_name.clone();
+        let base = executable::tests::server(move |base| {
+            let release = json!({"tag_name": "v3.7.3", "assets": [
+                {"name": asset_for_server, "browser_download_url": format!("{base}dl/est"), "content_type": "application/octet-stream", "size": 10}]});
+            HashMap::from([
+                (
+                    format!("/repos/{}/releases/latest", config::KLIPPER_ESTIMATOR_REPO),
+                    release.to_string().into_bytes(),
+                ),
+                ("/dl/est".to_owned(), b"#!/bin/sh\n".to_vec()),
+            ])
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let est_dir = dir.path().join("tools/klipper_estimator");
+
+        let g = config::global(&Map::new(), &mut Vec::new());
+        let proc = json!({"command": ["orrery-processor-estimator"]});
+        let entry = config::klipper_estimator_entry(
+            dir.path(),
+            &config::EstimatorSource { processor: proc.as_object(), ..Default::default() },
+            &Map::new(),
+            &[],
+            &g,
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .unwrap();
+
+        let m = Manager::with_github(Github::with_api(&base));
+        let mut s = EntryState { entry, stored: Stored::default(), repo: None, installed: None };
+        let p = Progress { agent: None, application: "test".into(), proc_id: 1 };
+
+        // Before tools/klipper_estimator exists, it shows v0.0.0-missing and is valid to install.
+        m.read_repo(&mut s, true).await;
+        assert_eq!(s.stored.status["version"], executable::MISSING_VERSION);
+        assert_eq!(s.stored.status["is_valid"], true);
+        assert_eq!(s.stored.release.remote_version, "v3.7.3");
+
+        // Even if Klippy already wrote default_estimator_cfg.json before installation,
+        // missing release_info.json is still treated as a fresh install (v0.0.0-invalid, valid).
+        std::fs::create_dir_all(&est_dir).unwrap();
+        std::fs::write(est_dir.join("default_estimator_cfg.json"), "{}").unwrap();
+        m.read_repo(&mut s, true).await;
+        assert_eq!(s.stored.status["version"], executable::UNKNOWN_VERSION);
+        assert_eq!(s.stored.status["is_valid"], true);
+
+        assert!(m.update_entry(&mut s, &p).await.unwrap());
+        let bin_path = est_dir.join(&asset_name);
+        assert_eq!(std::fs::read(&bin_path).unwrap(), b"#!/bin/sh\n");
+        let mode = std::fs::metadata(&bin_path).unwrap().permissions().mode();
+        assert_ne!(mode & 0o110, 0, "installed estimator must be executable: {mode:#o}");
+        assert!(est_dir.join("default_estimator_cfg.json").is_file());
+
+        let info: Value = serde_json::from_str(&std::fs::read_to_string(est_dir.join("release_info.json")).unwrap()).unwrap();
+        assert_eq!(info["project_owner"], "Annex-Engineering");
+        assert_eq!(info["project_name"], "klipper_estimator");
+        assert_eq!(info["version"], "v3.7.3");
+        assert_eq!(info["asset_name"], asset_name);
+
+        m.read_repo(&mut s, true).await;
+        assert_eq!(s.stored.status["version"], "v3.7.3");
+        assert_eq!(s.stored.status["is_valid"], true);
+        assert!(!m.update_entry(&mut s, &p).await.unwrap());
     }
 }

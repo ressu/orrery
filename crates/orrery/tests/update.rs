@@ -240,3 +240,134 @@ repo: fluidd-core/fluidd
     .await;
     ws.rpc().expect_notification("notify_update_refreshed", json!([{"busy": false}]), WAIT).await;
 }
+
+#[tokio::test]
+async fn klipper_estimator_auto_exposed_and_release_info_compat() {
+    let updater = orrery_bin().with_file_name("orrery-updater");
+    assert!(updater.exists(), "{} not found; run `cargo build --workspace --bins`", updater.display());
+
+    // 1. [analysis] in moonraker.conf auto-exposes klipper_estimator and reads release_info.json.
+    let orrery = Orrery::new()
+        .moonraker_conf(
+            r#"
+[update_manager]
+enable_system_updates: False
+
+[analysis]
+platform: linux
+"#,
+        )
+        .start()
+        .await;
+    let est_dir = orrery.data_path().join("tools/klipper_estimator");
+    std::fs::create_dir_all(&est_dir).unwrap();
+    std::fs::write(est_dir.join("klipper_estimator_linux"), "#!/bin/sh\n").unwrap();
+    std::fs::write(
+        est_dir.join("release_info.json"),
+        serde_json::to_string(&json!({
+            "project_name": "klipper_estimator",
+            "project_owner": "Annex-Engineering",
+            "version": "v3.7.3",
+            "asset_name": "klipper_estimator_linux",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let ws = orrery.client(Transport::Ws).await;
+    // Wait for orrery-updater to register klipper_estimator, then refresh so it reads
+    // release_info.json from disk.
+    ws.call_until(
+        "machine.update.status",
+        json!(null),
+        json!({"busy": false, "version_info": {"klipper_estimator": {"name": "klipper_estimator"}}}),
+        Duration::from_secs(10),
+    )
+    .await;
+    ws.call_ok("machine.update.refresh", json!({"name": "klipper_estimator"})).await;
+    ws.call_until(
+        "machine.update.status",
+        json!(null),
+        json!({
+            "version_info": {
+                "klipper_estimator": {
+                    "name": "klipper_estimator",
+                    "configured_type": "executable",
+                    "channel": "stable",
+                    "is_valid": true,
+                    "owner": "Annex-Engineering",
+                    "repo_name": "klipper_estimator",
+                    "version": "v3.7.3",
+                },
+            },
+        }),
+        Duration::from_secs(10),
+    )
+    .await;
+
+    // 2. [processor.klipper_estimator] in orrery.toml + [update_manager.klipper_estimator] overrides
+    //    (fork origin + channel + install = true on fresh directory).
+    let orrery_fork = Orrery::new()
+        .orrery_toml(
+            r#"
+[update_manager]
+enable_system_updates = false
+
+[processor.klipper_estimator]
+command = ["orrery-processor-estimator"]
+
+[update_manager.klipper_estimator]
+origin = "https://github.com/someone/klipper_estimator"
+channel = "beta"
+"#,
+        )
+        .start()
+        .await;
+    let ws_fork = orrery_fork.client(Transport::Ws).await;
+    ws_fork
+        .call_until(
+            "machine.update.status",
+            json!(null),
+            json!({
+                "version_info": {
+                    "klipper_estimator": {
+                        "name": "klipper_estimator",
+                        "configured_type": "executable",
+                        "channel": "beta",
+                        "is_valid": true,
+                        "owner": "someone",
+                        "repo_name": "klipper_estimator",
+                        "version": "v0.0.0-missing",
+                    },
+                },
+            }),
+            Duration::from_secs(10),
+        )
+        .await;
+
+    // 3. [update_manager.klipper_estimator] enabled = false suppresses the entry.
+    let orrery_off = Orrery::new()
+        .orrery_toml(
+            r#"
+[update_manager]
+enable_system_updates = false
+
+[processor.klipper_estimator]
+command = ["orrery-processor-estimator"]
+
+[update_manager.klipper_estimator]
+enabled = false
+"#,
+        )
+        .start()
+        .await;
+    let ws_off = orrery_off.client(Transport::Ws).await;
+    ws_off
+        .call_until(
+            "machine.update.status",
+            json!(null),
+            json!({"version_info": {"$exact": true, "orrery": {"name": "orrery"}}}),
+            Duration::from_secs(10),
+        )
+        .await;
+}
