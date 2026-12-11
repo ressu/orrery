@@ -16,7 +16,7 @@ use anyhow::{Result, bail};
 use super::work::{DEFAULT_TIMEOUT, WorkDir};
 pub use super::work::{OUTPUT_VERSION, Output, Thumbnail};
 use crate::config::Config;
-use crate::presets::{PresetCommand, PresetProcessor, Presets};
+use crate::presets::{PresetProcessor, Presets};
 
 /// Maximum uncompressed bytes extracted from a single archive entry.
 const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
@@ -64,24 +64,12 @@ impl Postprocess {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Run {
+pub enum ProcessorCommand {
     Ufp,
     Sliced3mf,
     Bgcode,
     GcodeMetadata,
     Command(Vec<String>),
-}
-
-impl Run {
-    fn from_preset(cmd: &PresetCommand) -> Self {
-        match cmd {
-            PresetCommand::Ufp => Self::Ufp,
-            PresetCommand::Sliced3mf => Self::Sliced3mf,
-            PresetCommand::Bgcode => Self::Bgcode,
-            PresetCommand::GcodeMetadata => Self::GcodeMetadata,
-            PresetCommand::Words(w) => Self::Command(w.clone()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -91,7 +79,7 @@ pub struct Processor {
     /// `None` for G-code processors (which run on G-code files and on G-code produced by an
     /// earlier processor in the chain).
     pub extension: Option<String>,
-    run: Run,
+    run: ProcessorCommand,
     timeout: Duration,
     pub priority: i64,
     pub postprocess: Postprocess,
@@ -103,8 +91,7 @@ pub struct Processors {
 }
 
 impl Processors {
-    pub fn new(config: &Config) -> Result<Self> {
-        let presets = Presets::from_config(config)?;
+    pub fn new(config: &Config, presets: &Presets) -> Result<Self> {
         let preset_procs: Vec<(&'static str, &PresetProcessor)> = presets.processors().collect();
         let mut names: Vec<String> = preset_procs.iter().map(|(n, _)| (*n).to_owned()).collect();
         for section in config.section_names("processor ") {
@@ -127,7 +114,7 @@ impl Processors {
                     list.push(Processor {
                         name,
                         extension: p.extension.map(str::to_owned),
-                        run: Run::from_preset(&p.command),
+                        run: p.command.clone(),
                         timeout: Duration::from_secs_f64(p.timeout),
                         priority: p.priority,
                         postprocess: p.postprocess,
@@ -164,9 +151,9 @@ impl Processors {
                 None
             };
             let run = match super::work::parse_command(&format!("processor.{name}"), s.get_value("command"))? {
-                None if preset.is_some() => Run::from_preset(&preset.expect("preset").command),
+                None if preset.is_some() => preset.expect("preset").command.clone(),
                 None => bail!("[processor.{name}]: command is missing: the program that processes files"),
-                Some(w) => Run::Command(w),
+                Some(w) => ProcessorCommand::Command(w),
             };
             let timeout = s.get_float("timeout", preset.map_or(DEFAULT_TIMEOUT, |p| p.timeout))?;
             if !(timeout > 0.0 && timeout.is_finite()) {
@@ -239,33 +226,25 @@ impl Processors {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
-    }
-
     pub fn has_upload(&self) -> bool {
         self.list.iter().any(|p| p.postprocess.runs_on_upload())
-    }
-
-    pub fn has_print(&self) -> bool {
-        self.list.iter().any(|p| p.postprocess.runs_on_print())
     }
 }
 
 impl Processor {
     pub fn is_gcode_metadata(&self) -> bool {
-        matches!(self.run, Run::GcodeMetadata)
+        matches!(self.run, ProcessorCommand::GcodeMetadata)
     }
 
     /// Runs the processor on `file`, writing into `work`.
     pub async fn process(&self, file: &Path, work: &WorkDir, cwd: &Path) -> Result<Output, String> {
         let output = match &self.run {
-            Run::Ufp | Run::Sliced3mf | Run::Bgcode => {
+            ProcessorCommand::Ufp | ProcessorCommand::Sliced3mf | ProcessorCommand::Bgcode => {
                 let (file, dir, run) = (file.to_path_buf(), work.dir.clone(), self.run.clone());
                 let job = super::work::low_priority(move || {
                     let read = match run {
-                        Run::Ufp => read_ufp(&file, &dir),
-                        Run::Sliced3mf => read_sliced_3mf(&file, &dir),
+                        ProcessorCommand::Ufp => read_ufp(&file, &dir),
+                        ProcessorCommand::Sliced3mf => read_sliced_3mf(&file, &dir),
                         _ => read_bgcode(&file, &dir),
                     };
                     read.map_err(|e| format!("{e:#}"))
@@ -276,7 +255,7 @@ impl Processor {
                     Ok(Some(r)) => r?,
                 }
             }
-            Run::GcodeMetadata => {
+            ProcessorCommand::GcodeMetadata => {
                 let (file, dir) = (file.to_path_buf(), work.dir.clone());
                 let job = tokio::task::spawn_blocking(move || {
                     super::metadata::extract(&file, &dir).map_err(|e| format!("{e:#}"))
@@ -287,7 +266,7 @@ impl Processor {
                     Ok(Ok(r)) => r?,
                 }
             }
-            Run::Command(command) => {
+            ProcessorCommand::Command(command) => {
                 let ext = self.extension.as_deref().unwrap_or(".gcode");
                 let input = work
                     .link_input(file, ext)
@@ -469,6 +448,16 @@ mod tests {
         c
     }
 
+    fn processors_from(c: &Config) -> Result<Processors> {
+        let compat = crate::compat::MoonrakerCompat::new(c)?;
+        let presets = Presets::from_config(c, compat.enabled)?;
+        Processors::new(c, &presets)
+    }
+
+    fn processors(toml: &str) -> Result<Processors> {
+        processors_from(&config(toml))
+    }
+
     fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
         for (name, data) in entries {
@@ -486,44 +475,44 @@ mod tests {
 
     #[test]
     fn built_ins_are_enabled_and_tables_add_or_change_processors() {
-        let p = Processors::new(&config("")).unwrap();
+        let p = processors("").unwrap();
         let ufp = p.for_path("dir/Cube.UFP").unwrap();
-        assert_eq!(ufp.run, Run::Ufp);
+        assert_eq!(ufp.run, ProcessorCommand::Ufp);
         assert_eq!(ufp.timeout, Duration::from_secs(300));
         assert_eq!(ufp.priority, -100);
         assert_eq!(ufp.postprocess, Postprocess::Always);
         assert!(p.for_path("cube.gcode").is_none());
 
         let toml = "[processor.ufp]\ntimeout = 60\n\n[processor.bgcode]\nextension = \".BGCODE\"\ncommand = [\"~/bgcode\", \"-q\"]\n";
-        let p = Processors::new(&config(toml)).unwrap();
+        let p = processors(toml).unwrap();
         assert_eq!(p.for_path("a.ufp").unwrap().timeout, Duration::from_secs(60));
         assert_eq!(p.for_path("a.ufp").unwrap().priority, -100);
         assert_eq!(p.for_path("a.ufp").unwrap().postprocess, Postprocess::Always);
-        assert_eq!(p.for_path("a.bgcode").unwrap().run, Run::Command(vec!["~/bgcode".into(), "-q".into()]));
+        assert_eq!(p.for_path("a.bgcode").unwrap().run, ProcessorCommand::Command(vec!["~/bgcode".into(), "-q".into()]));
 
-        let off = Processors::new(&config("[processor.ufp]\nenabled = false\n")).unwrap();
+        let off = processors("[processor.ufp]\nenabled = false\n").unwrap();
         assert!(off.for_path("a.ufp").is_none());
 
         // The longest extension wins, and a 3MF project that isn't sliced has no processor.
-        let p = Processors::new(&config("[processor.project]\nextension = \".3mf\"\ncommand = \"x\"\n")).unwrap();
+        let p = processors("[processor.project]\nextension = \".3mf\"\ncommand = \"x\"\n").unwrap();
         assert_eq!(p.for_path("dir/Cube.GCODE.3MF").unwrap().name, "gcode_3mf");
         assert_eq!(p.for_path("cube.3mf").unwrap().name, "project");
-        assert!(Processors::new(&config("")).unwrap().for_path("cube.3mf").is_none());
-        assert!(Processors::new(&config("")).unwrap().for_path(".gcode.3mf").is_none());
+        assert!(processors("").unwrap().for_path("cube.3mf").is_none());
+        assert!(processors("").unwrap().for_path(".gcode.3mf").is_none());
     }
 
     #[test]
     fn extension_and_command_validation() {
-        let err = |t: &str| Processors::new(&config(t)).unwrap_err().to_string();
+        let err = |t: &str| processors(t).unwrap_err().to_string();
         assert!(err("[processor.x]\nextension = \".x\"\n").contains("command is missing"));
         assert!(err("[processor.x]\n").contains("command is missing"));
         assert!(err("[processor.x]\nextension = \"x\"\ncommand = \"x\"\n").contains("with its dot"));
         assert!(err("[processor.x]\nextension = \".tar..gz\"\ncommand = \"x\"\n").contains("expected a file extension"));
         // Explicit `.gcode` (or other G-code extensions) is normalized to a G-code processor (`extension: None`).
-        let gcode_proc = Processors::new(&config("[processor.x]\nextension = \".gcode\"\ncommand = \"x\"\n")).unwrap();
+        let gcode_proc = processors("[processor.x]\nextension = \".gcode\"\ncommand = \"x\"\n").unwrap();
         assert_eq!(gcode_proc.list.iter().find(|p| p.name == "x").unwrap().extension, None);
         // Multiple processors may share the same extension and chain in priority order.
-        let shared = Processors::new(&config("[processor.x]\nextension = \".ufp\"\ncommand = \"x\"\n")).unwrap();
+        let shared = processors("[processor.x]\nextension = \".ufp\"\ncommand = \"x\"\n").unwrap();
         let x = shared.list.iter().find(|p| p.name == "x").unwrap();
         assert!(shared.applies_to(x, "cube.ufp"));
         assert!(shared.applies_to(shared.for_path("cube.ufp").unwrap(), "cube.ufp"));
@@ -554,7 +543,7 @@ postprocess = "print"
 command = "o"
 enabled = false
 "#;
-        let p = Processors::new(&config(toml)).unwrap();
+        let p = processors(toml).unwrap();
         let names: Vec<&str> = p.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["bgcode", "gcode_3mf", "ufp", "gcode_metadata", "first", "alpha", "beta", "zeta"]);
         assert_eq!(p.list[4].postprocess, Postprocess::Print);
@@ -574,7 +563,7 @@ postprocess = "manual"
 command = "c"
 postprocess = "never"
 "#;
-        let p = Processors::new(&config(toml)).unwrap();
+        let p = processors(toml).unwrap();
         let by_name = |n: &str| p.iter().find(|x| x.name == n).unwrap();
         assert_eq!(by_name("a").postprocess, Postprocess::Always);
         assert!(by_name("a").postprocess.runs_on_upload());
@@ -591,14 +580,14 @@ postprocess = "never"
             "[analysis]\nplatform: rpi\nenable_auto_analysis: True\nestimator_timeout: 420\nestimator_config: est.json\n",
         )
         .unwrap();
-        let p = Processors::new(&c).unwrap();
+        let p = processors_from(&c).unwrap();
         let est = p.iter().find(|x| x.name == "klipper_estimator").unwrap();
         assert_eq!(est.postprocess, Postprocess::Upload);
         assert_eq!(est.timeout, Duration::from_secs(420));
         assert_eq!(est.extension, None);
         assert_eq!(
             est.run,
-            Run::Command(vec![
+            ProcessorCommand::Command(vec![
                 "orrery-processor-estimator".into(),
                 "--platform".into(),
                 "rpi".into(),
@@ -609,18 +598,18 @@ postprocess = "never"
 
         // Explicit [processor.klipper_estimator] enabled = false suppresses [analysis].
         c.parse_toml("[processor.klipper_estimator]\nenabled = false\n", Path::new("orrery.toml")).unwrap();
-        let p = Processors::new(&c).unwrap();
+        let p = processors_from(&c).unwrap();
         assert!(!p.iter().any(|x| x.name == "klipper_estimator"));
 
         // [moonraker_compat] enabled = false also suppresses [analysis].
         let mut c2 = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
         c2.parse_toml("[moonraker_compat]\nenabled = false\n", Path::new("orrery.toml")).unwrap();
-        let p2 = Processors::new(&c2).unwrap();
+        let p2 = processors_from(&c2).unwrap();
         assert!(!p2.iter().any(|x| x.name == "klipper_estimator"));
 
         let mut c3 = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
         c3.parse_toml("[moonraker_compat]\nenabled = \"bogus\"\n", Path::new("orrery.toml")).unwrap();
-        assert!(Processors::new(&c3).is_err());
+        assert!(processors_from(&c3).is_err());
     }
 
     #[test]
@@ -692,7 +681,7 @@ postprocess = "never"
         let format_proc = Processor {
             name: "x".into(),
             extension: Some(".x".into()),
-            run: Run::Command(vec![script.to_string_lossy().into_owned()]),
+            run: ProcessorCommand::Command(vec![script.to_string_lossy().into_owned()]),
             timeout: Duration::from_secs(5),
             priority: 0,
             postprocess: Postprocess::Always,
@@ -733,7 +722,7 @@ postprocess = "never"
 
     #[test]
     fn printed_names_map_back_to_their_files() {
-        let p = Processors::new(&config("")).unwrap();
+        let p = processors("").unwrap();
         assert_eq!(cache_name("sub/cube.ufp"), ".cache/sub/cube.ufp.gcode");
         assert_eq!(file_for_printed(".cache/sub/cube.ufp.gcode", &p).as_deref(), Some("sub/cube.ufp"));
         assert_eq!(
@@ -749,13 +738,13 @@ postprocess = "never"
         );
         assert_eq!(file_for_printed(".cache/cube.ufp", &p), None);
 
-        let off = Processors::new(&config("[processor.ufp]\nenabled = false\n")).unwrap();
+        let off = processors("[processor.ufp]\nenabled = false\n").unwrap();
         assert_eq!(file_for_printed(".cache/cube.ufp.gcode", &off), None);
     }
 
     #[tokio::test]
     async fn gcode_metadata_builtin_defaults_override_disable_and_extract() {
-        let p = Processors::new(&config("")).unwrap();
+        let p = processors("").unwrap();
         let md_proc = p.iter().find(|x| x.name == "gcode_metadata").unwrap();
         assert_eq!(md_proc.extension, None);
         assert_eq!(md_proc.priority, -50);
@@ -770,40 +759,40 @@ postprocess = "never"
         assert_eq!(output.metadata["slicer"], "PrusaSlicer");
         assert_eq!(output.metadata["estimated_time"], 120);
 
-        let custom = Processors::new(&config("[processor.gcode_metadata]\npriority = 10\npostprocess = \"print\"\n")).unwrap();
+        let custom = processors("[processor.gcode_metadata]\npriority = 10\npostprocess = \"print\"\n").unwrap();
         let md_custom = custom.iter().find(|x| x.name == "gcode_metadata").unwrap();
         assert_eq!(md_custom.priority, 10);
         assert_eq!(md_custom.postprocess, Postprocess::Print);
         assert!(md_custom.is_gcode_metadata());
 
-        let off = Processors::new(&config("[processor.gcode_metadata]\nenabled = false\n")).unwrap();
+        let off = processors("[processor.gcode_metadata]\nenabled = false\n").unwrap();
         assert!(!off.iter().any(|x| x.name == "gcode_metadata"));
     }
 
     #[test]
     fn presets_enable_disable_and_override_processors() {
         // Default: ufp, gcode_3mf, bgcode, gcode_metadata are enabled; klipper_estimator is off.
-        let p = Processors::new(&config("")).unwrap();
+        let p = processors("").unwrap();
         let names: Vec<&str> = p.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, vec!["bgcode", "gcode_3mf", "ufp", "gcode_metadata"]);
 
         // Disable built-in presets via [presets] and enable klipper_estimator.
-        let p2 = Processors::new(&config(
+        let p2 = processors(
             "[presets]\nufp = false\nbgcode = false\nklipper_estimator = true\n",
-        ))
+        )
         .unwrap();
         let names2: Vec<&str> = p2.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names2, vec!["gcode_3mf", "gcode_metadata", "klipper_estimator"]);
         let est = p2.iter().find(|x| x.name == "klipper_estimator").unwrap();
-        assert_eq!(est.run, Run::Command(vec!["orrery-processor-estimator".into()]));
+        assert_eq!(est.run, ProcessorCommand::Command(vec!["orrery-processor-estimator".into()]));
         assert_eq!(est.priority, 0);
         assert_eq!(est.postprocess, Postprocess::Always);
-        assert_eq!(est.timeout, Duration::from_secs(300));
+        assert_eq!(est.timeout, Duration::from_secs(600));
 
         // [processor.<name>] overrides fields of an enabled preset.
-        let p3 = Processors::new(&config(
+        let p3 = processors(
             "[presets]\nklipper_estimator = true\n[processor.klipper_estimator]\npriority = 5\npostprocess = \"upload\"\ntimeout = 120\n",
-        ))
+        )
         .unwrap();
         let est3 = p3.iter().find(|x| x.name == "klipper_estimator").unwrap();
         assert_eq!(est3.priority, 5);
@@ -811,10 +800,10 @@ postprocess = "never"
         assert_eq!(est3.timeout, Duration::from_secs(120));
 
         // Disabling a preset removes its built-in command; [processor.<name>] without command fails.
-        assert!(Processors::new(&config("[presets]\nufp = false\n[processor.ufp]\npriority = 10\n")).is_err());
+        assert!(processors("[presets]\nufp = false\n[processor.ufp]\npriority = 10\n").is_err());
 
         // Invalid [presets] entries are rejected.
-        assert!(Processors::new(&config("[presets]\nbogus = true\n")).is_err());
-        assert!(Processors::new(&config("[presets]\nufp = \"yes\"\n")).is_err());
+        assert!(processors("[presets]\nbogus = true\n").is_err());
+        assert!(processors("[presets]\nufp = \"yes\"\n").is_err());
     }
 }

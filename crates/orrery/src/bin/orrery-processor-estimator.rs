@@ -5,7 +5,6 @@
 //! Orrery's `Output` JSON (`version = 1`) on stdout.
 
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -13,8 +12,6 @@ use anyhow::{Context, Result, bail};
 use clap::Parser;
 use regex::Regex;
 use serde_json::{Map, json};
-
-const READ_SIZE: usize = 1024 * 1024;
 
 #[derive(Parser)]
 #[command(
@@ -64,31 +61,14 @@ fn infer_data_dir(cli_data: Option<&Path>, work_dir: &Path) -> Result<PathBuf> {
     orrery::expand_home(Path::new("~/printer_data"))
 }
 
-fn detect_platform_asset(platform: &str) -> Result<Option<&'static str>> {
-    match platform.to_ascii_lowercase().as_str() {
-        "rpi" => Ok(Some("klipper_estimator_rpi")),
-        "linux" => Ok(Some("klipper_estimator_linux")),
-        "osx" => Ok(Some("klipper_estimator_osx")),
-        "auto" | "" => {
-            if cfg!(target_os = "macos") {
-                Ok(Some("klipper_estimator_osx"))
-            } else if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
-                Ok(Some("klipper_estimator_rpi"))
-            } else if cfg!(target_arch = "x86_64") {
-                Ok(Some("klipper_estimator_linux"))
-            } else {
-                Ok(None)
-            }
-        }
-        other => bail!("invalid --platform {other:?}: expected rpi, linux, osx, or auto"),
-    }
-}
-
 fn resolve_estimator(cli: &Cli, data_dir: &Path) -> Result<PathBuf> {
     if let Some(est) = &cli.estimator {
         return orrery::expand_home(est);
     }
-    if let Some(asset) = detect_platform_asset(&cli.platform)? {
+    let asset = orrery::presets::parse_estimator_platform(&cli.platform)
+        .with_context(|| format!("invalid --platform {:?}", cli.platform))?
+        .or_else(|| orrery::presets::known_estimator_asset_for(std::env::consts::OS, std::env::consts::ARCH));
+    if let Some(asset) = asset {
         let bundled = data_dir.join("tools/klipper_estimator").join(asset);
         if bundled.is_file() {
             return Ok(bundled);
@@ -109,24 +89,6 @@ fn resolve_config_file(cli: &Cli, data_dir: &Path) -> Result<PathBuf> {
         return Ok(expanded);
     }
     Ok(data_dir.join("tools/klipper_estimator/default_estimator_cfg.json"))
-}
-
-fn read_head_and_tail(path: &Path) -> Result<String> {
-    let mut f = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let size = f.metadata()?.len() as usize;
-    let mut head = vec![0; READ_SIZE.min(size)];
-    f.read_exact(&mut head)?;
-    let mut data: String = head.utf8_chunks().map(|c| c.valid()).collect();
-    if size > READ_SIZE {
-        if size > READ_SIZE * 2 {
-            f.seek(SeekFrom::Start((size - READ_SIZE) as u64))?;
-        }
-        let mut rest = Vec::new();
-        f.read_to_end(&mut rest)?;
-        let tail: String = rest.utf8_chunks().map(|c| c.valid()).collect();
-        data.push_str(&tail);
-    }
-    Ok(data)
 }
 
 fn parse_estimate_stdout(stdout: &str) -> Option<f64> {
@@ -177,7 +139,7 @@ fn run_to_value(cli: &Cli) -> Result<serde_json::Value> {
         }
     }
 
-    let gcode_text = read_head_and_tail(&work_gcode)?;
+    let gcode_text = orrery::files::metadata::read_head_and_tail(&work_gcode)?;
     let mut estimated_time = orrery::files::metadata::extract_estimated_time_from_str(&gcode_text);
     if estimated_time.is_none() {
         let est_out = Command::new(&estimator)

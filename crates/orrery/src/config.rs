@@ -723,7 +723,7 @@ const UPDATE_MANAGER_ENTRY_OPTS: &[(&str, MoonrakerOptKind)] = &[
     ("report_anomalies", MoonrakerOptKind::Bool),
 ];
 
-fn parse_moonraker_bool(section: &str, key: &str, raw: &str) -> Result<bool> {
+pub(crate) fn parse_moonraker_bool(section: &str, key: &str, raw: &str) -> Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "true" | "yes" | "on" | "1" => Ok(true),
         "false" | "no" | "off" | "0" => Ok(false),
@@ -863,9 +863,7 @@ fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(
                     analysis.command().into_iter().map(toml::Value::String).collect();
                 proc_tbl.insert("command".into(), toml::Value::Array(cmd));
             }
-            if let Some(secs) = analysis.timeout {
-                proc_tbl.insert("timeout".into(), toml::Value::Float(secs));
-            }
+            proc_tbl.insert("timeout".into(), toml::Value::Float(analysis.timeout));
             proc_tbl.insert(
                 "postprocess".into(),
                 toml::Value::String(if analysis.auto_analysis { "upload" } else { "manual" }.into()),
@@ -1328,6 +1326,7 @@ postprocess = "always"
         let merged_min = minimal.merged_toml().unwrap();
         assert_eq!(merged_min["presets"]["klipper_estimator"].as_bool(), Some(true));
         assert!(merged_min["processor"]["klipper_estimator"].get("command").is_none());
+        assert_eq!(merged_min["processor"]["klipper_estimator"]["timeout"].as_float(), Some(600.0));
         assert_eq!(merged_min["processor"]["klipper_estimator"]["postprocess"].as_str(), Some("manual"));
         assert!(merged_min.get("update_manager").is_none());
 

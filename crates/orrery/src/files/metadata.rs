@@ -561,9 +561,9 @@ pub fn extract_estimated_time_from_str(data: &str) -> Option<Value> {
     parser.estimated_time()
 }
 
-/// Reads a gcode file's metadata, the gcode reader's part of a file's [`Output`]. Thumbnails
-/// are written to `out_dir`, and listed.
-pub fn extract(path: &Path, out_dir: &Path) -> Result<Output> {
+/// Reads up to the first and last `READ_SIZE` (1 MiB) of `path` as lossy UTF-8.
+/// Returns `(header, tail, metadata)`.
+fn read_head_tail_meta(path: &Path) -> Result<(String, String, fs::Metadata)> {
     let mut f = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let meta = f.metadata()?;
     let size = meta.len();
@@ -579,6 +579,20 @@ pub fn extract(path: &Path, out_dir: &Path) -> Result<Output> {
         f.read_to_end(&mut rest)?;
         tail = decode_lossy(&rest);
     }
+    Ok((header, tail, meta))
+}
+
+/// Reads up to the first and last 1 MiB of `path` as lossy UTF-8.
+pub fn read_head_and_tail(path: &Path) -> Result<String> {
+    let (header, tail, _) = read_head_tail_meta(path)?;
+    Ok(header + &tail)
+}
+
+/// Reads a gcode file's metadata, the gcode reader's part of a file's [`Output`]. Thumbnails
+/// are written to `out_dir`, and listed.
+pub fn extract(path: &Path, out_dir: &Path) -> Result<Output> {
+    let (header, tail, meta) = read_head_tail_meta(path)?;
+    let size = meta.len();
     let (kind, name, version) = identify(&header);
     let data = header + &tail;
     let header_end = first_chars(&data, READ_SIZE).len();

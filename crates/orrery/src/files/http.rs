@@ -439,10 +439,9 @@ async fn download(
         // The whole extension goes, so `cube.gcode.3mf` is `cube.gcode` too.
         // For a plain `.gcode` file that was processed into `.cache/<rel>.gcode`, keep its own
         // filename rather than `<name>.gcode`.
-        let download_name = if let Some(proc) = app.files.processors.for_path(&rel) {
+        let download_name = if let Some(ext) = app.files.processors.for_path(&rel).and_then(|p| p.extension.as_deref()) {
             let name = full.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let ext_len = proc.extension.as_deref().map_or(0, str::len);
-            let stem = name.get(..name.len().saturating_sub(ext_len)).unwrap_or(&name);
+            let stem = name.get(..name.len().saturating_sub(ext.len())).unwrap_or(&name);
             Some(format!("{stem}.gcode"))
         } else {
             full.file_name().map(|s| s.to_string_lossy().into_owned())

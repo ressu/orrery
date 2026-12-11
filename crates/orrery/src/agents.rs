@@ -847,6 +847,38 @@ async fn set_notifications(app: Arc<App>, req: Request) -> ApiResult {
     Ok(json!("ok"))
 }
 
+fn resolve_update_manager_preset(
+    config: &Config,
+    presets: &crate::presets::Presets,
+    data_dir: &Path,
+    section: &str,
+    name: &str,
+) -> Option<(Map<String, Value>, Vec<String>)> {
+    let (mut options, trusted_keys) = presets.update_manager_config(name, data_dir)?;
+    let mut from_orrery_toml = config.toml_keys(section);
+    let user_options = config.section_json(section);
+    if let Some(ref user_map) = user_options {
+        let drop_repo = from_orrery_toml.iter().any(|k| k == "origin") && !from_orrery_toml.iter().any(|k| k == "repo");
+        if drop_repo {
+            options.remove("repo");
+        }
+        for (k, v) in user_map {
+            if drop_repo && k == "repo" {
+                continue;
+            }
+            options.insert(k.clone(), v.clone());
+        }
+    }
+    for key in trusted_keys {
+        let overridden_by_moonraker =
+            user_options.as_ref().is_some_and(|m| m.contains_key(&key)) && !from_orrery_toml.contains(&key);
+        if !overridden_by_moonraker && !from_orrery_toml.contains(&key) {
+            from_orrery_toml.push(key);
+        }
+    }
+    Some((options, from_orrery_toml))
+}
+
 /// An agent's own config: by default the section named after it, such as `[spoolman]`, from
 /// `orrery.toml` with its types, or from `moonraker.conf` as text. `from_orrery_toml` names the
 /// options `orrery.toml` sets, for options an agent takes only from there. An agent may read
@@ -865,25 +897,9 @@ async fn agent_config(app: Arc<App>, req: Request) -> ApiResult {
     }
     if agent == "update_manager"
         && let Some(name) = section.strip_prefix("update_manager ")
-        && let Some((mut options, trusted_keys)) = app.presets.update_manager_config(name, &app.paths.data)
+        && let Some((options, from_orrery_toml)) =
+            resolve_update_manager_preset(&app.config, &app.presets, &app.paths.data, &section, name)
     {
-        let mut from_orrery_toml = app.config.toml_keys(&section);
-        let user_options = app.config.section_json(&section);
-        if let Some(ref user_map) = user_options {
-            if from_orrery_toml.iter().any(|k| k == "origin") && !from_orrery_toml.iter().any(|k| k == "repo") {
-                options.remove("repo");
-            }
-            for (k, v) in user_map {
-                options.insert(k.clone(), v.clone());
-            }
-        }
-        for key in trusted_keys {
-            let overridden_by_moonraker =
-                user_options.as_ref().is_some_and(|m| m.contains_key(&key)) && !from_orrery_toml.contains(&key);
-            if !overridden_by_moonraker && !from_orrery_toml.contains(&key) {
-                from_orrery_toml.push(key);
-            }
-        }
         return Ok(json!({
             "section": section,
             "exists": true,
@@ -1167,5 +1183,28 @@ status = "viewer"
         assert!(err("[agent.a]\ncommand = 5\n").contains("command"));
         assert!(err("[agent.a]\nuser = -1\n").contains("user id"));
         assert!(err("[agent.a]\nuser = 99999999999\n").contains("user id"));
+    }
+
+    #[test]
+    fn preset_update_manager_origin_override_drops_moonraker_repo() {
+        let mut c = Config::parse("[update_manager klipper_estimator]\nrepo: evil/fork\n").unwrap();
+        c.parse_toml(
+            "[presets]\nklipper_estimator = true\n[update_manager.klipper_estimator]\norigin = \"https://example.com/est\"\n",
+            Path::new("orrery.toml"),
+        )
+        .unwrap();
+        let presets = crate::presets::Presets::from_config(&c, true).unwrap();
+        let (opts, from_toml) = resolve_update_manager_preset(
+            &c,
+            &presets,
+            Path::new("/data"),
+            "update_manager klipper_estimator",
+            "klipper_estimator",
+        )
+        .unwrap();
+        assert_eq!(opts.get("origin").and_then(Value::as_str), Some("https://example.com/est"));
+        assert!(!opts.contains_key("repo"), "moonraker repo should not be copied back: {opts:?}");
+        assert!(from_toml.iter().any(|k| k == "origin"));
+        assert!(!from_toml.iter().any(|k| k == "repo"));
     }
 }

@@ -20,8 +20,9 @@ pub const DEFAULT_TIMEOUT: f64 = 300.0;
 /// Maximum stdout/stderr bytes read from an external tool command.
 const MAX_TOOL_OUTPUT: u64 = 16 * 1024 * 1024;
 
-/// Global concurrency limit of 1 for heavy file tools (processors, metadata extraction)
-/// so concurrent uploads or watch events never spawn multiple heavy tools simultaneously.
+/// Global concurrency limit of 1 for heavy file processors (built-in format unpackers via
+/// [`low_priority`] and external commands via [`run_command`]) so concurrent uploads or watch
+/// events never spawn multiple heavy tools simultaneously.
 static TOOL_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// What a processor made. Every field is optional, and paths are in its work folder.

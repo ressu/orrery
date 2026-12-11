@@ -100,7 +100,7 @@ Runs `orrery-processor-estimator` and adds `klipper_estimator` to [The update ma
 command = ["orrery-processor-estimator"]
 priority = 0
 postprocess = "always"
-timeout = 300
+timeout = 600
 enabled = true
 
 [update_manager.klipper_estimator]

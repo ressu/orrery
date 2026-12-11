@@ -251,8 +251,10 @@ impl App {
         let socket = server.get_str("klippy_uds_address", &paths.data.join("comms/klippy.sock").to_string_lossy());
         config.record_moonraker_options()?;
         let database = Database::open(&config, &paths)?;
-        let presets = crate::presets::Presets::from_config(&config)?;
-        let files = FileManager::new(&config, &paths)?;
+        let compat = crate::compat::MoonrakerCompat::new(&config)?;
+        compat.log_settings();
+        let presets = crate::presets::Presets::from_config(&config, compat.enabled)?;
+        let files = FileManager::new(&config, &paths, &presets)?;
         let machine = crate::machine::Machine::new(&config, &paths)?;
         let data_store = DataStore::new(&config)?;
         let metrics = crate::metrics::Metrics::new(&config)?;
@@ -276,8 +278,6 @@ impl App {
             tracing::warn!("{w}");
         }
         warnings.extend(action_warnings);
-        let compat = crate::compat::MoonrakerCompat::new(&config)?;
-        compat.log_settings();
         let (octoprint, octoprint_warnings) =
             crate::octoprint::OctoPrint::new(&config, files.processors.handles_extension(".ufp"))?;
         for w in &octoprint_warnings {
