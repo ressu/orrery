@@ -13,7 +13,7 @@ use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
 
-use super::readers::Thumbnail;
+use super::processors::Thumbnail;
 
 const MAGIC: &[u8; 4] = b"GCDE";
 const VERSION: u32 = 1;

@@ -8,7 +8,7 @@
 //!
 //! It differs from Moonraker's in three ways: the version says Orrery, `/api/currentuser` names
 //! the caller and its role, and there's no webcam. The UFP plugin is reported when Orrery
-//! reads UFP files ([`crate::files::readers`]), as any format follows its reader, so
+//! processes UFP files ([`crate::files::processors`]), as any format follows its processor, so
 //! Moonraker's `enable_ufp` does nothing (user, 2026-11-27).
 
 use std::sync::Arc;
@@ -59,11 +59,11 @@ impl OctoPrint {
         if section.has("enable_ufp") && enable_ufp != reads_ufp {
             warnings.push(if reads_ufp {
                 "[octoprint_compat] enable_ufp: ignored, so Cura still sends UFP files, which Orrery prints. UFP \
-                 files follow their reader: for gcode from Cura, turn the reader off with [reader.ufp] enabled = \
+                 files follow their processor: for gcode from Cura, turn it off with [processor.ufp] enabled = \
                  false in orrery.toml."
                     .to_owned()
             } else {
-                "[octoprint_compat] enable_ufp: ignored, since [reader.ufp] in orrery.toml has enabled = false, so \
+                "[octoprint_compat] enable_ufp: ignored, since [processor.ufp] in orrery.toml has enabled = false, so \
                  Orrery doesn't tell Cura that it takes UFP files. Cura uploads gcode instead."
                     .to_owned()
             });
@@ -376,10 +376,10 @@ mod tests {
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(warnings[0].contains("enable_ufp"));
         assert!(warnings[1].starts_with("[octoprint_compat] flip_h, stream_url:"), "{}", warnings[1]);
-        // enable_ufp is ignored: the reader decides, and setting it otherwise warns.
+        // enable_ufp is ignored: [processor.ufp] decides, and setting it otherwise warns.
         let (on, warnings) = OctoPrint::new(&config("[octoprint_compat]\nenable_ufp: False\n"), true).unwrap();
         assert_eq!(on, Some(OctoPrint { ufp: true }));
-        assert!(warnings[0].contains("[reader.ufp] enabled = false"), "{warnings:?}");
+        assert!(warnings[0].contains("[processor.ufp] enabled = false"), "{warnings:?}");
         assert_eq!(
             OctoPrint::new(&config("[octoprint_compat]\nenable_ufp: True\n"), true).unwrap(),
             (Some(OctoPrint { ufp: true }), vec![])

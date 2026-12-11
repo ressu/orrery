@@ -4,16 +4,16 @@ use orrery_testkit::{Orrery, assert_includes};
 use serde_json::json;
 
 /// A client checks capabilities instead of comparing versions (docs/capabilities.md).
-/// `file_formats` follows orrery.toml: a reader turned off isn't listed, and one added is.
+/// `file_formats` follows orrery.toml: a format processor turned off isn't listed, and one added is.
 #[tokio::test]
 async fn capabilities_list_the_file_formats_orrery_toml_turns_on() {
     let orrery = Orrery::new()
         .orrery_toml(
             r#"
-[reader.gcode_3mf]
+[processor.gcode_3mf]
 enabled = false
 
-[reader.gx]
+[processor.gx]
 extension = ".gx"
 command = ["/bin/false"]
 "#,
@@ -37,8 +37,8 @@ command = ["/bin/false"]
                 "version": 1,
                 "formats": [
                     {"name": "gcode", "extensions": [".gcode", ".g", ".gco", ".nc"]},
-                    {"name": "ufp", "extensions": [".ufp"]},
                     {"name": "bgcode", "extensions": [".bgcode"]},
+                    {"name": "ufp", "extensions": [".ufp"]},
                     {"name": "gx", "extensions": [".gx"]},
                 ],
             },

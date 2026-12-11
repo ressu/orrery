@@ -14,17 +14,17 @@ use tokio::io::AsyncReadExt as _;
 /// The version of the result a program prints.
 pub const OUTPUT_VERSION: u64 = 1;
 
-/// Default timeout in seconds for external tools (readers and processors).
+/// Default timeout in seconds for external tools (processors).
 pub const DEFAULT_TIMEOUT: f64 = 300.0;
 
 /// Maximum stdout/stderr bytes read from an external tool command.
 const MAX_TOOL_OUTPUT: u64 = 16 * 1024 * 1024;
 
-/// Global concurrency limit of 1 for heavy file tools (readers, metadata extraction, processors)
+/// Global concurrency limit of 1 for heavy file tools (processors, metadata extraction)
 /// so concurrent uploads or watch events never spawn multiple heavy tools simultaneously.
 static TOOL_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-/// What a reader or processor made. Every field is optional, and paths are in its work folder.
+/// What a processor made. Every field is optional, and paths are in its work folder.
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
@@ -183,7 +183,7 @@ pub fn parse_command(section: &str, value: Option<Value>) -> anyhow::Result<Opti
 pub async fn low_priority<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let _permit = TOOL_SEMAPHORE.acquire().await.ok()?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let spawned = std::thread::Builder::new().name("orrery-reader".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("orrery-processor".into()).spawn(move || {
         let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), TOOL_NICE);
         set_idle_ioprio();
         let _ = tx.send(f());
@@ -219,8 +219,7 @@ fn resolve_sibling_program(program: PathBuf) -> PathBuf {
 }
 
 /// Runs an external tool command (`<command...> <input> <work_dir>`) at low CPU and I/O priority,
-/// serialized by the global heavy-tool semaphore. `label` is e.g. `"[reader.ufp]"` or
-/// `"[processor.klipper_estimator]"`.
+/// serialized by the global heavy-tool semaphore. `label` is e.g. `"[processor.klipper_estimator]"`.
 pub async fn run_command(
     label: &str,
     command: &[String],

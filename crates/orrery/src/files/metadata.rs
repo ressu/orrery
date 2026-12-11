@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::readers::{Output, Thumbnail};
+use super::processors::{Output, Thumbnail};
 
 /// Moonraker reads the first and last MiB of a file.
 const READ_SIZE: usize = 1024 * 1024;
@@ -598,7 +598,7 @@ pub fn extract(path: &Path, out_dir: &Path) -> Result<Output> {
     out.insert("slicer_version".into(), json!(version));
     out.extend(parser.run());
     let thumbnails = parser.thumbnails();
-    Ok(Output { version: Some(super::readers::OUTPUT_VERSION), gcode: None, thumbnails, metadata: out })
+    Ok(Output { version: Some(super::processors::OUTPUT_VERSION), gcode: None, thumbnails, metadata: out })
 }
 
 #[cfg(test)]

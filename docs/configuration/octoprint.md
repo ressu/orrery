@@ -29,8 +29,8 @@ compatibility](moonraker-compat.md).
 Moonraker lets any client with access use every path. In Orrery, each path requires its role.
 
 Cura's plugin sees that OctoPrint's UFP plugin is available and sends UFP files, which Orrery
-prints with their thumbnail; see [Readers](readers.md). To make Cura send plain G-code instead,
-disable the UFP reader with `[reader.ufp] enabled = false` in `orrery.toml`.
+prints with their thumbnail; see [Processors](processors.md). To make Cura send plain G-code instead,
+disable the UFP processor with `[processor.ufp] enabled = false` in `orrery.toml`.
 
 ## How it differs from Moonraker
 

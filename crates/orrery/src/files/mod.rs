@@ -10,7 +10,6 @@ pub mod http;
 pub mod metadata;
 pub mod place;
 pub mod processors;
-pub mod readers;
 mod watch;
 pub mod work;
 
@@ -31,7 +30,7 @@ use crate::database::Database;
 use crate::klippy::KlippyState;
 use crate::server::{App, Paths};
 
-pub const VALID_GCODE_EXTS: &[&str] = &[".gcode", ".g", ".gco", ".ufp", ".nc"];
+pub const VALID_GCODE_EXTS: &[&str] = &[".gcode", ".g", ".gco", ".nc"];
 /// The store's internal namespace for gcode metadata. Clients can't reach it.
 const METADATA_NAMESPACE: &str = "gcode_metadata";
 
@@ -76,7 +75,7 @@ pub struct FileManager {
     metadata: Mutex<BTreeMap<String, StoredMetadata>>,
     /// Held during each file operation, as Moonraker's `sync_lock` is.
     op_lock: tokio::sync::Mutex<()>,
-    /// Metadata is parsed one file at a time per relative path, so slow readers don't block other files.
+    /// Metadata is parsed one file at a time per relative path, so slow processors don't block other files.
     parse_locks: PathLocks,
     pub max_upload_size: usize,
     /// Uploads that ask to print go into the job queue when the print can't start.
@@ -87,9 +86,7 @@ pub struct FileManager {
     /// Paths the API is changing, for the watcher to leave out.
     own_changes: Mutex<Vec<watch::OwnChange>>,
     next_own_change: AtomicU64,
-    /// `[reader.<name>]`: the formats other than gcode that Orrery prints.
-    pub readers: readers::Readers,
-    /// `[processor.<name>]`: external tools that transform gcode or enrich metadata.
+    /// `[processor.<name>]`: format converters, gcode transformers, and metadata enrichers.
     pub processors: processors::Processors,
     processor_tx: tokio::sync::mpsc::UnboundedSender<String>,
     processor_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
@@ -201,12 +198,11 @@ impl FileManager {
             ("secrets", paths.data.join("moonraker.secrets"), false),
             ("allowed_services", paths.data.join("moonraker.asvc"), false),
             // Klipper prints from it; clients reach its files only through the files they're for.
-            ("gcode_cache", paths.gcodes_dir().join(readers::CACHE_DIR), false),
+            ("gcode_cache", paths.gcodes_dir().join(processors::CACHE_DIR), false),
         ]
         .into_iter()
         .map(|(n, p, r)| (n.to_owned(), resolve(&p), r))
         .collect();
-        let readers = readers::Readers::new(config)?;
         let processors = processors::Processors::new(config)?;
         let (processor_tx, processor_rx) = tokio::sync::mpsc::unbounded_channel();
         work::clean(&paths.data);
@@ -222,7 +218,6 @@ impl FileManager {
             observer_warnings,
             own_changes: Mutex::new(Vec::new()),
             next_own_change: AtomicU64::new(0),
-            readers,
             processors,
             processor_tx,
             processor_rx: Mutex::new(Some(processor_rx)),
@@ -242,19 +237,21 @@ impl FileManager {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
-        if self.processors.iter().any(|p| p.postprocess.runs_on_upload() && !done.contains(&p.name.as_str())) {
+        if self.processors.iter().any(|p| {
+            self.processors.applies_to(p, rel) && p.postprocess.runs_on_upload() && !done.contains(&p.name.as_str())
+        }) {
             let _ = self.processor_tx.send(rel.to_owned());
         }
     }
 
-    /// Whether a file in the gcodes folder can be printed: gcode, or a format a reader reads.
+    /// Whether a file in the gcodes folder can be printed: gcode, or a format handled by a processor.
     pub fn is_printable(&self, name: &str) -> bool {
-        is_gcode(name) || self.readers.for_path(name).is_some()
+        is_gcode(name) || self.processors.for_path(name).is_some()
     }
 
-    /// Where the gcode a reader made for `rel` is kept, for Klipper to print.
+    /// Where the gcode a processor made for `rel` is kept, for Klipper to print.
     pub fn cache_path(&self, rel: &str) -> PathBuf {
-        self.gcodes_dir().join(readers::cache_name(rel))
+        self.gcodes_dir().join(processors::cache_name(rel))
     }
 
     pub fn root_names(&self) -> Vec<&str> {
@@ -424,11 +421,11 @@ impl FileManager {
     /// [`content_streams`](Self::content_streams) from stored metadata the caller has already
     /// read, so a listing reads each file's once.
     fn content_streams_with(&self, root: &str, rel: &str, stored: Option<&Map<String, Value>>) -> Streams {
-        // A reader first: `.ufp` is in Moonraker's gcode extensions, and is the ufp reader's.
+        // A format processor first: `.ufp` is in Moonraker's gcode extensions, and is the ufp processor's.
         let format = if root != "gcodes" {
             None
-        } else if let Some(r) = self.readers.for_path(rel) {
-            Some(r.name.clone())
+        } else if let Some(p) = self.processors.for_path(rel) {
+            Some(p.name.clone())
         } else {
             is_gcode(rel).then(|| "gcode".to_owned())
         };
@@ -630,8 +627,8 @@ impl FileManager {
                 })
                 .collect()
         };
-        let prev_cache = self.gcodes_dir().join(readers::CACHE_DIR).join(prev);
-        let new_cache = self.gcodes_dir().join(readers::CACHE_DIR).join(new);
+        let prev_cache = self.gcodes_dir().join(processors::CACHE_DIR).join(prev);
+        let new_cache = self.gcodes_dir().join(processors::CACHE_DIR).join(new);
         let _ = std::fs::remove_dir_all(&new_cache);
         if prev_cache.exists() {
             if let Some(parent) = new_cache.parent() {
@@ -919,10 +916,20 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     let result = read_and_place(app, full, &rel, &folder).await;
     app.metrics.metadata_reads.observe(started.elapsed());
     let outcome = match result {
-        Ok(found) => {
+        Ok((mut found, ran)) => {
+            let mut processors = ran;
+            if let Some(Value::Array(detected)) = found.remove("file_processors") {
+                for item in detected {
+                    if let Some(name) = item.as_str()
+                        && !processors.iter().any(|p| p == name)
+                    {
+                        processors.push(name.to_owned());
+                    }
+                }
+            }
             md.insert("uuid".into(), json!(uuid::Uuid::new_v4().to_string()));
-            md.insert("file_processors".into(), json!([]));
             md.extend(found);
+            md.insert("file_processors".into(), json!(processors));
             Ok(())
         }
         Err(e) => {
@@ -939,25 +946,32 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     outcome
 }
 
-/// Runs the file's reader, if it has one, and the gcode reader on the gcode, and places what
-/// they made. The reader's fields win, and its thumbnails, if it has any.
-async fn read_and_place(app: &Arc<App>, full: &Path, rel: &str, folder: &Path) -> Result<Map<String, Value>, String> {
+/// Runs the file's format processor, if it has one, and Orrery's metadata parser on the gcode,
+/// placing what they made. The format processor's fields and thumbnails win, if it has any.
+async fn read_and_place(
+    app: &Arc<App>,
+    full: &Path,
+    rel: &str,
+    folder: &Path,
+) -> Result<(Map<String, Value>, Vec<String>), String> {
     let fm = &app.files;
-    let reader = fm.readers.for_path(rel).cloned();
+    let format_proc = fm.processors.for_path(rel).cloned();
     let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // A gcode file's thumbnails are named as Moonraker names them, `cube-32x32.png`. Another
     // format's keep its extension, `cube.ufp-32x32.png`, so the two don't meet.
-    let base = if reader.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
+    let base = if format_proc.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
     let mut found = Map::new();
     let mut thumbnails = Vec::new();
-    let gcode = match &reader {
-        Some(r) => {
+    let mut ran = Vec::new();
+    let gcode = match &format_proc {
+        Some(p) => {
             let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
-            let output = r.read(full, &work, &app.paths.data).await?;
+            let output = p.process(full, &work, &app.paths.data).await?;
             let cache = fm.cache_path(rel);
             let placed = place::place(output, &work.dir, Some(&cache), folder, &base)?;
             found = placed.metadata;
             thumbnails = placed.thumbnails;
+            ran.push(p.name.clone());
             cache
         }
         None => full.to_path_buf(),
@@ -985,12 +999,12 @@ async fn read_and_place(app: &Arc<App>, full: &Path, rel: &str, folder: &Path) -
     if !thumbnails.is_empty() {
         found.insert("thumbnails".into(), Value::Array(thumbnails));
     }
-    Ok(found)
+    Ok((found, ran))
 }
 
-/// The gcode Klipper prints for a file in the gcodes folder: its cached gcode (from a reader
-/// or a processor) if present, or for a format a reader reads, its cached gcode made again if
-/// it's gone, or otherwise the file itself.
+/// The gcode Klipper prints for a file in the gcodes folder: its cached gcode (from a processor)
+/// if present, or for a format handled by a processor, its cached gcode made again if it's gone,
+/// or otherwise the file itself.
 pub async fn printable_gcode(app: &Arc<App>, rel: &str) -> Result<PathBuf, String> {
     let fm = &app.files;
     let cache = fm.cache_path(rel);
@@ -998,24 +1012,24 @@ pub async fn printable_gcode(app: &Arc<App>, rel: &str) -> Result<PathBuf, Strin
         return Ok(cache);
     }
     let full = fm.gcodes_dir().join(rel);
-    let Some(reader) = fm.readers.for_path(rel).cloned() else { return Ok(full) };
+    let Some(proc) = fm.processors.for_path(rel).cloned() else { return Ok(full) };
     let _guard = fm.parse_locks.lock(rel).await;
     if cache.is_file() {
         return Ok(cache);
     }
-    ensure_reader_cache(app, &reader, &full, rel, &cache).await?;
+    ensure_format_cache(app, &proc, &full, rel, &cache).await?;
     Ok(cache)
 }
 
-async fn ensure_reader_cache(
+async fn ensure_format_cache(
     app: &Arc<App>,
-    reader: &readers::Reader,
+    proc: &processors::Processor,
     full: &Path,
     rel: &str,
     cache: &Path,
 ) -> Result<(), String> {
     let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
-    let mut output = reader.read(full, &work, &app.paths.data).await?;
+    let mut output = proc.process(full, &work, &app.paths.data).await?;
     // The thumbnails and metadata are stored already.
     output.thumbnails.clear();
     output.metadata.clear();
@@ -1034,7 +1048,7 @@ fn is_printing(app: &App) -> bool {
 /// Runs processors with `postprocess = "print" | "always"` synchronously on `rel` if they have
 /// not yet run on the file. Called from `start_print_as` before starting the print in Klippy.
 pub async fn process_for_print(app: &Arc<App>, rel: &str) {
-    if !app.files.processors.has_print() {
+    if !app.files.processors.iter().any(|p| app.files.processors.applies_to(p, rel) && p.postprocess.runs_on_print()) {
         return;
     }
     if let Ok(true) = run_processors(app, rel, true, false).await {
@@ -1124,7 +1138,7 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         .iter()
         .filter(|p| {
             let matches_mode = if for_print { p.postprocess.runs_on_print() } else { p.postprocess.runs_on_upload() };
-            matches_mode && !done.iter().any(|d| d == &p.name)
+            fm.processors.applies_to(p, rel) && matches_mode && !done.iter().any(|d| d == &p.name)
         })
         .cloned()
         .collect();
@@ -1132,10 +1146,11 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         return Ok(false);
     }
     let cache = fm.cache_path(rel);
-    let reader = fm.readers.for_path(rel).cloned();
-    if let Some(ref r) = reader
+    let format_proc = fm.processors.for_path(rel).cloned();
+    if let Some(ref p) = format_proc
         && !cache.is_file()
-        && let Err(e) = ensure_reader_cache(app, r, &full, rel, &cache).await
+        && !to_run.iter().any(|r| r.name == p.name)
+        && let Err(e) = ensure_format_cache(app, p, &full, rel, &cache).await
     {
         tracing::warn!("Can't prepare cached gcode for {rel}: {e}");
         return Ok(false);
@@ -1144,7 +1159,7 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
     let thumbs = folder.join(".thumbs");
     let _own = fm.own_change(&[&thumbs]);
     let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let base = if reader.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
+    let base = if format_proc.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
     let mut changed = false;
     for proc in to_run {
         if defer_if_printing && is_printing(app) {
@@ -1154,7 +1169,7 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
             }
             return Err(());
         }
-        let current_input = if cache.is_file() { cache.clone() } else { full.clone() };
+        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.clone() };
         let work = match work::WorkDir::new(&app.paths.data) {
             Ok(w) => w,
             Err(e) => {

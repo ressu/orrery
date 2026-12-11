@@ -11,10 +11,16 @@ use crate::files::VALID_GCODE_EXTS;
 use crate::server::App;
 
 pub fn capabilities(app: &App) -> Value {
-    // A file a reader reads, such as `.ufp`, is that reader's format, not gcode.
-    let gcode: Vec<&str> = VALID_GCODE_EXTS.iter().copied().filter(|e| !app.files.readers.reads(e)).collect();
+    // A file handled by a format processor, such as `.ufp`, is that processor's format, not gcode.
+    let gcode: Vec<&str> =
+        VALID_GCODE_EXTS.iter().copied().filter(|e| !app.files.processors.handles_extension(e)).collect();
     let mut formats = vec![json!({"name": "gcode", "extensions": gcode})];
-    formats.extend(app.files.readers.iter().map(|r| json!({"name": r.name, "extensions": [r.extension]})));
+    formats.extend(
+        app.files
+            .processors
+            .format_processors()
+            .filter_map(|p| p.extension.as_deref().map(|ext| json!({"name": p.name, "extensions": [ext]}))),
+    );
     json!({
         "file_info": {"version": 1},
         "download_content": {"version": 1},

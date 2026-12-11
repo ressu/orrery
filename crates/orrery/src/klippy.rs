@@ -470,7 +470,8 @@ fn map_printed_names(app: &App, msg: &mut Value) {
     let Some(Value::Object(status)) = status else { return };
     for (object, field) in [("print_stats", "filename"), ("virtual_sdcard", "file_path")] {
         let Some(value) = status.get_mut(object).and_then(|o| o.get_mut(field)) else { continue };
-        if let Some(name) = value.as_str().and_then(|n| crate::files::readers::file_for_printed(n, &app.files.readers))
+        if let Some(name) =
+            value.as_str().and_then(|n| crate::files::processors::file_for_printed(n, &app.files.processors))
         {
             *value = Value::String(name);
         }
@@ -825,14 +826,14 @@ async fn start_print_as(app: &Arc<App>, filename: &str, user: &str) -> ApiResult
     let filename = filename.strip_prefix('/').unwrap_or(filename);
     // Run any on-print processors synchronously if they haven't run on this file yet.
     crate::files::process_for_print(app, filename).await;
-    // A file with a reader or a cached processed gcode is printed from `.cache/<filename>.gcode`,
-    // which Klipper reports under the file's own name (map_printed_names).
-    let printed = if app.files.readers.for_path(filename).is_some() || app.files.cache_path(filename).is_file() {
+    // A file handled by a format processor or a cached processed gcode is printed from
+    // `.cache/<filename>.gcode`, which Klipper reports under the file's own name (map_printed_names).
+    let printed = if app.files.processors.for_path(filename).is_some() || app.files.cache_path(filename).is_file() {
         let gcode = crate::files::printable_gcode(app, filename)
             .await
             .map_err(|e| ApiError::bad_request(format!("{filename} can't be printed: {e}")))?;
         if gcode == app.files.cache_path(filename) {
-            crate::files::readers::cache_name(filename)
+            crate::files::processors::cache_name(filename)
         } else {
             filename.to_owned()
         }

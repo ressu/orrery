@@ -1,60 +1,108 @@
 # Processors
 
-A processor runs on G-code files after upload, before a print starts, or both. It can rewrite the
-G-code (such as updating `M73` progress lines with `klipper_estimator`) and update file metadata
-(such as `estimated_time`), while keeping your original upload untouched.
+A processor converts non-G-code formats into G-code, transforms G-code (such as updating `M73`
+progress lines with `klipper_estimator`), or updates file metadata and thumbnails—while keeping
+your original upload untouched.
 
 ## Configuring `[processor.<name>]`
 
-Each `[processor.<name>]` table in `orrery.toml` configures one processor:
+Each `[processor.<name>]` table in `orrery.toml` configures one processor or overrides a built-in
+one:
 
 | Option | Default | What it does |
 |---|---|---|
+| `extension` | `".gcode"` | File extension with its dot (such as `.gx` or `.gcode.3mf`); `.gcode` matches all G-code files |
 | `command` | required | Program and initial arguments to run |
-| `postprocess` | `"upload"` | When the processor runs: `upload`, `print`, `always`, or `manual` |
+| `postprocess` | `"always"` | When the processor runs: `always`, `upload`, `print`, or `manual` |
 | `priority` | `0` | Order when chaining processors; lower numbers run first |
 | `timeout` | `300` | Seconds before Orrery aborts the processor |
 | `enabled` | `true` | `false` disables the processor |
+
+## Built-in processors
+
+Orrery comes with preset processor definitions for common non-G-code print formats (`priority = -100`
+so they run before default G-code processors):
+
+| Processor | Format | Preset |
+|---|---|---|
+| `ufp` | Cura's `.ufp` files | `extension = ".ufp"`, `enabled = true` |
+| `gcode_3mf` | Sliced plates exported as `.gcode.3mf` from OrcaSlicer or BambuStudio (plain `.3mf` projects aren't printable) | `extension = ".gcode.3mf"`, `enabled = true` |
+| `bgcode` | PrusaSlicer's binary `.bgcode` files | `extension = ".bgcode"`, `enabled = true` |
+
+To turn off a built-in processor so uploads of that format are refused, set `enabled = false`:
+
+```toml
+[processor.ufp]
+enabled = false
+
+[processor.gcode_3mf]
+enabled = false
+
+[processor.bgcode]
+enabled = false
+```
 
 ### When processors run (`postprocess`)
 
 - **`upload`**: Runs in the background after a file is uploaded or found on disk.
 - **`print`**: Runs right before a print starts if the file hasn't been processed by this processor
   yet or its cached output isn't found.
-- **`always`**: Runs in the background on upload, and also before a print starts for any file that
-  wasn't processed yet or whose cached output isn't found (including files uploaded before you
-  enabled the processor).
+- **`always`**: Runs on upload, and also before a print starts for any file that wasn't processed
+  yet or whose cached output isn't found (including files uploaded before you enabled the
+  processor).
 - **`manual`** (or **`never`**): Never runs automatically.
 
-Background processing waits while a print is active, and only one reader or processor runs at a
-time at low CPU and disk priority so prints aren't slowed down.
+Background processing waits while a print is active, and only one processor runs at a time at low
+CPU and disk priority so prints aren't slowed down.
 
-### Chaining readers and processors
+### Chaining processors
 
-If a file uses a [reader](readers.md) (`.ufp`, `.gcode.3mf`, or `.bgcode`), the reader extracts the
-G-code first. Enabled processors then run in `priority` order (alphabetical by name on ties). Each
-processor receives the latest G-code output from the previous step, and any G-code or metadata it
-produces replaces the previous step's output for printing and downloading.
+Processors run in `priority` order (alphabetical by name on ties).
+
+- A processor with a non-G-code `extension` runs only on files matching that extension (longest match
+  wins) and produces the G-code for Klipper to print.
+- A processor with `extension = ".gcode"` (or omitted) runs on G-code files, including the G-code
+  produced by an earlier processor in the chain (for example, `gcode_3mf` followed by
+  `klipper_estimator`).
+
+Each processor receives the latest G-code output from the previous step, and any G-code,
+thumbnails, or metadata it produces updates the cached output for printing and downloading.
 
 ## Writing a custom processor
 
-Orrery runs `command` with two extra arguments: the input G-code path and a work folder. The
-program writes any output files into the work folder and prints one JSON object to standard output:
+Orrery runs `command` with two extra arguments: the input file path and a work folder. The program
+writes any output files into the work folder and prints one JSON object to standard output:
 
 ```json
 {
   "version": 1,
   "gcode": "model.gcode",
-  "metadata": {"estimated_time": 930}
+  "thumbnails": [{"file": "small.png", "width": 32, "height": 32}],
+  "metadata": {"slicer": "PrusaSlicer", "estimated_time": 930}
 }
 ```
 
-- `gcode` is optional: the processed G-code file in the work folder for Klipper to print.
-- `metadata` is optional: fields from `server.files.metadata` to update or override.
+- `gcode` is required when `extension` is set, and optional when `extension` is omitted: the
+  processed G-code file in the work folder for Klipper to print.
+- `thumbnails` is optional: PNG, JPEG, or QOI files in the work folder with their pixel dimensions.
+- `metadata` is optional: fields from `server.files.metadata` to add or override.
 
-The program exits with `0` on success and must not modify the input file.
+The program exits with `0` on success and must not modify the input file. Any other exit code when
+processing an upload rejects the upload and surfaces the program's error output.
+
+Custom processors run as Orrery's user at low priority so they don't slow down a print.
 
 ## Examples
+
+### Custom file format
+
+Add a `[processor.<name>]` table with `extension` and `command` to support another file format:
+
+```toml
+[processor.gx]
+extension = ".gx"
+command = ["/opt/gx/gx-processor"]
+```
 
 ### `klipper_estimator`
 

@@ -13,8 +13,8 @@ const METADATA: Duration = Duration::from_secs(5);
 const WATCH: Duration = Duration::from_secs(10);
 
 /// PrusaSlicer's binary G-code is kept as it was, and printed as text G-code. Moonraker can't
-/// print a .bgcode file. Orrery keeps cube.bgcode, and its reader writes the G-code text
-/// PrusaSlicer's own conversion writes, which Klipper prints and the G-code reader reads the
+/// print a .bgcode file. Orrery keeps cube.bgcode, and its processor writes the G-code text
+/// PrusaSlicer's own conversion writes, which Klipper prints and Orrery reads the
 /// metadata and thumbnails from.
 #[tokio::test]
 async fn binary_gcode_is_kept_as_it_was_and_printed_as_text_gcode() {
@@ -110,7 +110,7 @@ async fn each_file_says_whether_orrery_prints_it_as_which_format_and_what_a_down
             "content": [{"name": "gcode", "url": "?content=gcode"}, {"name": "original"}],
         }}}),
     );
-    // A .ufp is in Moonraker's G-code extensions, but its format is the reader's.
+    // A .ufp is in Moonraker's G-code extensions, but its format is the ufp processor's.
     let ufp = orrery.upload("cube.ufp", &fixture("cura_cube.ufp"), json!({})).await;
     assert_includes(&ufp.unwrap(), json!({"item": {"file_info": {"printable": true, "format": "ufp"}}}));
     // A file Orrery can't print gives only itself, and content=gcode is refused.
@@ -416,7 +416,7 @@ async fn the_watcher_leaves_out_what_clients_dont_need() {
 }
 
 #[tokio::test]
-async fn reader_and_processors_chain_in_priority_order() {
+async fn processors_chain_in_priority_order() {
     let scripts = tempfile::tempdir().unwrap();
     let p_first = scripts.path().join("first");
     let p_second = scripts.path().join("second");
@@ -452,7 +452,7 @@ async fn reader_and_processors_chain_in_priority_order() {
         &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode.3mf"})).await,
         json!({
             "estimated_time": 200,
-            "file_processors": ["first", "second"],
+            "file_processors": ["gcode_3mf", "first", "second"],
         }),
     );
 
@@ -787,4 +787,87 @@ async fn estimator_wrapper_uses_klippy_config_and_skips_preprocessed_files() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     let runs_after = std::fs::read_to_string(&marker).unwrap().lines().count();
     assert_eq!(runs_before, runs_after);
+}
+
+#[tokio::test]
+async fn disabling_builtin_ufp_processor_refuses_ufp_uploads() {
+    let orrery = Orrery::new()
+        .orrery_toml("[processor.ufp]\nenabled = false\n")
+        .file("gcodes/existing.ufp", "not-gcode")
+        .start()
+        .await;
+    assert_error_like(
+        &orrery.upload("cube.ufp", &fixture("cura_cube.ufp"), json!({})).await,
+        400,
+        r"\[processor\.ufp\] in orrery\.toml has enabled = false",
+    );
+    let ws = orrery.ws().await;
+    let info = ws.call_ok("server.info", None).await;
+    assert_includes(
+        &info,
+        json!({
+            "capabilities": {
+                "file_formats": {
+                    "formats": [
+                        {"name": "gcode", "extensions": [".gcode", ".g", ".gco", ".nc"]},
+                        {"name": "bgcode", "extensions": [".bgcode"]},
+                        {"name": "gcode_3mf", "extensions": [".gcode.3mf"]},
+                    ],
+                },
+            },
+        }),
+    );
+    assert_eq!(ws.call_ok("server.files.list", Some(json!({"root": "gcodes"}))).await, json!([]));
+    assert_includes(
+        &ws.call_ok("server.files.get_directory", Some(json!({"path": "gcodes", "file_info": true}))).await,
+        json!({"files": [{"filename": "existing.ufp", "file_info": {"printable": false}}]}),
+    );
+}
+
+#[tokio::test]
+async fn custom_extension_processor_chains_with_gcode_processor() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_gx = scripts.path().join("gx");
+    let p_est = scripts.path().join("est");
+    orrery_testkit::write_executable(
+        &p_gx,
+        "#!/bin/sh\nsed 's/^GX:/; converted from gx\\n/' \"$1\" > \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"slicer\": \"FlashPrint\"}}'\n",
+        0o755,
+    );
+    orrery_testkit::write_executable(
+        &p_est,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; estimated' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 321}}'\n",
+        0o755,
+    );
+    let toml = format!(
+        "[processor.gx]\nextension = \".gx\"\ncommand = {:?}\npriority = -10\n\n[processor.est]\ncommand = {:?}\npriority = 0\npostprocess = \"upload\"\n",
+        p_gx.to_string_lossy(),
+        p_est.to_string_lossy(),
+    );
+    let orrery = Orrery::new().orrery_toml(&toml).klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    orrery.upload("part.gx", b"GX:G28\n", json!({})).await.unwrap();
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "part.gx"}}]),
+            METADATA,
+        )
+        .await;
+
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "part.gx"})).await,
+        json!({
+            "slicer": "FlashPrint",
+            "estimated_time": 321,
+            "file_processors": ["gx", "est"],
+        }),
+    );
+
+    let gcode = orrery.download("gcodes/part.gx").await;
+    assert_eq!(gcode.filename.as_deref(), Some("part.gcode"));
+    let body = String::from_utf8_lossy(&gcode.body);
+    assert!(body.contains("; converted from gx"), "{body}");
+    assert!(body.contains("; estimated"), "{body}");
 }

@@ -1,4 +1,4 @@
-//! Puts what a reader made in place: the gcode in the cache, thumbnails in `.thumbs`, and
+//! Puts what a processor made in place: the gcode in the cache, thumbnails in `.thumbs`, and
 //! metadata for the store (docs/design/2026-11-27-file-tools.md, "Placing the results").
 //!
 //! Nothing in a work folder is trusted. Only what the output lists is taken, at a path inside
@@ -9,9 +9,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::readers::{Output, Thumbnail};
+use super::processors::{Output, Thumbnail};
 
-/// Metadata fields a reader may give, with their types, as `server.files.metadata` answers
+/// Metadata fields a processor may give, with their types, as `server.files.metadata` answers
 /// them. Orrery sets `size`, `modified`, `uuid`, and `thumbnails` itself.
 const FIELDS: &[(&str, Kind)] = &[
     ("slicer", Kind::Text),
@@ -84,8 +84,8 @@ pub fn place(
             Some((_, kind)) if fits(*kind, &value) => {
                 placed.metadata.insert(key, value);
             }
-            Some(_) => tracing::info!("A reader gave {key} as {value}, which isn't its type; it's left out"),
-            None => tracing::debug!("A reader gave {key}, which Orrery doesn't know; it's left out"),
+            Some(_) => tracing::info!("A processor gave {key} as {value}, which isn't its type; it's left out"),
+            None => tracing::debug!("A processor gave {key}, which Orrery doesn't know; it's left out"),
         }
     }
     let thumbs = folder.join(".thumbs");

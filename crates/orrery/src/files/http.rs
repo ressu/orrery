@@ -200,12 +200,12 @@ async fn finalize_upload(
     if !dir_path.is_empty() {
         name = Path::new(&dir_path).join(&name).to_string_lossy().into_owned();
     }
-    // A file a reader reads, such as `cube.ufp`, is kept as it is.
-    let has_reader = root == "gcodes" && fm.readers.for_path(&name).is_some();
-    if root == "gcodes" && !has_reader && super::extension(&name) == ".ufp" {
+    // A file handled by a format processor, such as `cube.ufp`, is kept as it is.
+    let has_format_processor = root == "gcodes" && fm.processors.for_path(&name).is_some();
+    if root == "gcodes" && !has_format_processor && super::extension(&name) == ".ufp" {
         return Err(ApiError::bad_request(
-            "UFP files aren't supported on this printer: [reader.ufp] in orrery.toml has enabled = false. \
-             See docs/configuration/readers.md.",
+            "UFP files aren't supported on this printer: [processor.ufp] in orrery.toml has enabled = false. \
+             See docs/configuration/processors.md.",
         ));
     }
     let dest = super::normalize(&root_path.join(&name));
@@ -244,12 +244,12 @@ async fn finalize_upload(
     } else {
         dest.clone()
     };
-    // A file with a reader is read before it replaces anything. Fluidd's editor shows a
-    // `cube.gcode.3mf` as its gcode, and Save uploads that text under the same name: it must
-    // not take the 3MF file's place.
-    if has_reader && let Some(reader) = fm.readers.for_path(&name) {
+    // A file with a format processor is processed before it replaces anything. Fluidd's editor
+    // shows a `cube.gcode.3mf` as its gcode, and Save uploads that text under the same name: it
+    // must not take the 3MF file's place.
+    if has_format_processor && let Some(proc) = fm.processors.for_path(&name) {
         let checked = match super::work::WorkDir::new(&app.paths.data) {
-            Ok(work) => reader.read(temp, &work, &app.paths.data).await.map(|_| ()),
+            Ok(work) => proc.process(temp, &work, &app.paths.data).await.map(|_| ()),
             Err(e) => Err(format!("can't make a work folder: {e}")),
         };
         if let Err(e) = checked {
@@ -273,8 +273,8 @@ async fn finalize_upload(
     if !is_gcode_upload {
         return Ok(changed_event(app, "create_file", &root, &dest, None));
     }
-    if has_reader {
-        // A file its reader can't read isn't kept: it can't be printed.
+    if has_format_processor {
+        // A file its format processor can't read isn't kept: it can't be printed.
         if let Err(e) = super::read_file(app, &dest).await {
             tracing::info!("The upload {filename} can't be read: {e}");
             let _ = tokio::fs::remove_file(&target).await;
@@ -439,9 +439,10 @@ async fn download(
         // The whole extension goes, so `cube.gcode.3mf` is `cube.gcode` too.
         // For a plain `.gcode` file that was processed into `.cache/<rel>.gcode`, keep its own
         // filename rather than `<name>.gcode`.
-        let download_name = if let Some(reader) = app.files.readers.for_path(&rel) {
+        let download_name = if let Some(proc) = app.files.processors.for_path(&rel) {
             let name = full.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let stem = name.get(..name.len().saturating_sub(reader.extension.len())).unwrap_or(&name);
+            let ext_len = proc.extension.as_deref().map_or(0, str::len);
+            let stem = name.get(..name.len().saturating_sub(ext_len)).unwrap_or(&name);
             Some(format!("{stem}.gcode"))
         } else {
             full.file_name().map(|s| s.to_string_lossy().into_owned())

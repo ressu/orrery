@@ -64,8 +64,8 @@ what it can upload before there's a file to ask about, such as for its file pick
 
 - `formats`: each with its `name`, as `file_info`'s `format` names it, and its `extensions`,
   lowercase, with the dot. An extension can have more than one part, `.gcode.3mf`.
-- It follows `orrery.toml`: a reader that's turned off isn't listed, and one added under
-  `[reader.<name>]` is ([Readers](configuration/readers.md)).
+- It follows `orrery.toml`: a format processor that's turned off isn't listed, and one added under
+  `[processor.<name>]` with an `extension` is ([Processors](configuration/processors.md)).
 
 ## webcams
 

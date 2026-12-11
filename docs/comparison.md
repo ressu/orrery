@@ -20,7 +20,7 @@ purpose. What's missing here is also the list to build from.
 - **OctoPrint's API.** Slicers upload and print through it as before, but it reports no webcam.
 - **UFP files stay UFP files.** Cura's `cube.ufp` is listed and printed as `cube.ufp`, where
   Moonraker turns it into `cube.gcode`. A macro can't print it. See
-  [Readers](configuration/readers.md).
+  [Processors](configuration/processors.md).
   See [OctoPrint's API](configuration/octoprint.md).
 - **File roots.** No `config_examples` or `docs` roots; frontends work without them.
 - **Update manager entries.** No `web`, `zip`, or `python` entries, and no `moonraker` entry:
@@ -67,7 +67,7 @@ purpose. What's missing here is also the list to build from.
   changes.
 - **More file formats.** Sliced 3MF files from OrcaSlicer and BambuStudio, and PrusaSlicer's
   binary gcode, can be printed, with their thumbnails. See
-  [Readers](configuration/readers.md).
+  [Processors](configuration/processors.md).
 - **Each file says whether it can be printed.** Listings, metadata, and change announcements
   give each file a `file_info` block: whether Orrery prints it, its format, and URLs for its
   gcode, the file as uploaded, and each thumbnail. No client uses it yet.
