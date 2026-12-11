@@ -863,7 +863,7 @@ mod tests {
     #[tokio::test]
     async fn status_updates_go_to_each_subscriber_once_and_fill_the_cache() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let mut events = app.events.subscribe();
         let client = |_| {
@@ -904,7 +904,7 @@ mod tests {
     #[tokio::test]
     async fn failed_subscribe_keeps_previous_subscription() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let host_sub = json!({"webhooks": null}).as_object().cloned().unwrap();
         let conn_sub = json!({"extruder": null}).as_object().cloned().unwrap();
@@ -927,7 +927,7 @@ mod tests {
     #[tokio::test]
     async fn print_start_records_authenticated_user() {
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         crate::job_state::start(&app);
         crate::history::start(&app);

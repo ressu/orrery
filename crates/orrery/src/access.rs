@@ -619,6 +619,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("moonraker.conf"),
             log_file: None,
+            database: None,
         };
         let app = App::new(config, paths).unwrap();
         let (tx, _) = tokio::sync::mpsc::unbounded_channel();

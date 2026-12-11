@@ -429,6 +429,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("x.conf"),
             log_file: None,
+            database: None,
         };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         app.job_queue.state().pause_requested = false;

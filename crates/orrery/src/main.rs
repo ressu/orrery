@@ -27,6 +27,9 @@ struct Cli {
     /// data folder.
     #[arg(short = 'u', long = "socket", env = "ORRERY_SOCKET", value_name = "unix socket")]
     unix_socket: Option<PathBuf>,
+    /// The database folder. The default is database in the data folder, or [database] database_path.
+    #[arg(long = "database", env = "ORRERY_DATABASE_PATH", value_name = "database folder", global = true)]
+    database_path: Option<PathBuf>,
     /// Log only to the terminal.
     #[arg(short = 'n', long = "no-log", conflicts_with = "log_file")]
     no_log_file: bool,
@@ -209,7 +212,8 @@ fn resolve_paths(cli: &Cli) -> Result<Paths> {
         Some(path) => Some(expand_home(path)?),
         None => Some(data.join("logs/orrery.log")),
     };
-    Ok(Paths { data, config_file, log_file })
+    let database = cli.database_path.as_deref().map(expand_home).transpose()?;
+    Ok(Paths { data, config_file, log_file, database })
 }
 
 /// Logs to the terminal and, unless `-n` is given, to the log file. The returned guard flushes

@@ -94,7 +94,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("config")).unwrap();
         let config_file = dir.join("config/moonraker.conf");
         std::fs::write(&config_file, conf).unwrap();
-        Paths { data: dir.to_path_buf(), config_file, log_file: None }
+        Paths { data: dir.to_path_buf(), config_file, log_file: None, database: None }
     }
 
     #[test]
@@ -149,6 +149,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("config/moonraker.conf"),
             log_file: None,
+            database: None,
         };
         let toml = dir.path().join("config/orrery.toml");
 

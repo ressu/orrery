@@ -48,12 +48,15 @@ pub struct Database {
 /// redb's page cache, in bytes. Half of it may also hold a write transaction's pages.
 const CACHE_SIZE: usize = 1024 * 1024;
 
-/// Where the store is: `orrery.redb` in `[database] database_path`, or in the data folder's
-/// `database`.
+/// Where the store is: `orrery.redb` in `--database`, `[database] database_path`, or the data
+/// folder's `database`.
 pub fn file(config: &Config, paths: &Paths) -> std::path::PathBuf {
-    let dir = match config.section("database").get_opt_str("database_path") {
-        Some(p) => Path::new(&p).to_path_buf(),
-        None => paths.database_dir(),
+    let dir = match paths.database.as_ref() {
+        Some(p) => p.clone(),
+        None => match config.section("database").get_opt_str("database_path") {
+            Some(p) => Path::new(&p).to_path_buf(),
+            None => paths.database_dir(),
+        },
     };
     dir.join("orrery.redb")
 }
@@ -627,12 +630,30 @@ mod tests {
 
     fn open(dir: &Path) -> Database {
         let config = Config::parse("[server]\n").unwrap();
-        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None };
+        let paths =
+            Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
         Database::open(&config, &paths).unwrap()
     }
 
     fn keys(s: &str) -> Vec<String> {
         parse_key(&json!(s)).unwrap()
+    }
+
+    #[test]
+    fn file_path_precedence() {
+        use std::path::PathBuf;
+
+        let dir = Path::new("/data");
+        let default_paths =
+            Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
+        let empty = Config::parse("[server]\n").unwrap();
+        assert_eq!(file(&empty, &default_paths), PathBuf::from("/data/database/orrery.redb"));
+
+        let configured = Config::parse("[database]\ndatabase_path: /custom/db\n").unwrap();
+        assert_eq!(file(&configured, &default_paths), PathBuf::from("/custom/db/orrery.redb"));
+
+        let cli_paths = Paths { database: Some(PathBuf::from("/cli/db")), ..default_paths };
+        assert_eq!(file(&configured, &cli_paths), PathBuf::from("/cli/db/orrery.redb"));
     }
 
     #[test]

@@ -665,7 +665,7 @@ mod tests {
     fn setup(moonraker: &str, toml: &str, dir: &std::path::Path) -> (Users, Database) {
         let mut config = Config::parse(moonraker).unwrap();
         config.parse_toml(toml, std::path::Path::new("orrery.toml")).unwrap();
-        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None };
+        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
         let db = Database::open(&config, &paths).unwrap();
         let users = Users::new(&config, |n| n == "homeassistant", &db).unwrap();
         (users, db)
@@ -808,6 +808,7 @@ mod tests {
                 data: dir.path().to_path_buf(),
                 config_file: dir.path().join("moonraker.conf"),
                 log_file: None,
+                database: None,
             };
             let db = Database::open(&config, &paths).unwrap();
             assert!(Users::new(&config, |n| n == "homeassistant", &db).is_err(), "{toml}");

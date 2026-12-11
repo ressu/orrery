@@ -1847,7 +1847,7 @@ mod tests {
     fn request_paths() {
         let dir = tempfile::tempdir().unwrap();
         let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None, database: None };
         let cfg = Config::parse("").unwrap();
         let presets = crate::presets::Presets::from_config(&cfg, false).unwrap();
         let fm = FileManager::new(&cfg, &paths, &presets).unwrap();
@@ -1867,7 +1867,7 @@ mod tests {
     async fn listing_text_matches_listing_values() {
         use crate::server::App;
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let fm = &app.files;
         let gcodes = fm.gcodes_dir().to_path_buf();
@@ -1941,7 +1941,7 @@ mod tests {
 
         let count: usize = std::env::var("ORRERY_BENCH_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(750);
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join(".thumbs")).unwrap();
@@ -2006,7 +2006,7 @@ mod tests {
         use crate::server::App;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join("sub")).unwrap();
@@ -2037,7 +2037,7 @@ mod tests {
         use crate::server::App;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join("sub")).unwrap();

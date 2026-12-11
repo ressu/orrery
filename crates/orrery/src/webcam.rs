@@ -561,7 +561,7 @@ mod tests {
         use crate::server::{App, Paths};
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None };
+        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
 
         let post = |args: Value| Request {

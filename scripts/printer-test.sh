@@ -18,8 +18,10 @@
 #
 # systemd-run makes the unit; no unit file is written, and the unit is gone once it stops.
 # ~/orrery-test/orrery.toml is used when it exists, unless --existing-config or -c/--config is
-# passed. When layerlock is installed, start refuses while the printer prints or is paused. It also
-# refuses while another orrery runs outside the unit, such as in tmux.
+# passed. When a separate config is used, orrery-test uses a separate database in
+# ~/orrery-test/database (copied from ~/printer_data/database/orrery.redb) so test key changes
+# don't affect the main database. When layerlock is installed, start refuses while the printer
+# prints or is paused. It also refuses while another orrery runs outside the unit, such as in tmux.
 # start and stop use sudo, which may ask for your password.
 #
 # Examples:
@@ -73,13 +75,19 @@ start)
   # can'"'"'t ask, such as when no Moonraker or orrery is running; then there'"'"'s nothing to stop.
   if command -v layerlock >/dev/null; then
     state=0
-    layerlock 2>/dev/null || state=$?
+    layerlock_err=$(layerlock 2>&1 >/dev/null) || state=$?
     case "$state" in
       1 | 2)
         echo "The printer is printing or paused (layerlock), so orrery-test isn'"'"'t started." >&2
         exit 1
         ;;
-      255) echo "layerlock can'"'"'t tell whether the printer is busy; no API server answers." ;;
+      255)
+        if [ -n "$layerlock_err" ]; then
+          echo "layerlock can'"'"'t tell whether the printer is busy: $layerlock_err"
+        else
+          echo "layerlock can'"'"'t tell whether the printer is busy; no API server answers."
+        fi
+        ;;
     esac
   fi
   if [ ! -x "$dir/bin/orrery" ]; then
@@ -110,20 +118,64 @@ start)
     exit 1
   fi
   use_test_config=1
+  custom_config=0
+  custom_db=0
+  data_dir=$HOME/printer_data
   orrery_args=()
+  prev_flag=""
   for arg in "$@"; do
+    if [ -n "$prev_flag" ]; then
+      case "$prev_flag" in
+        -d | --data) data_dir=$arg ;;
+      esac
+      prev_flag=""
+      orrery_args+=("$arg")
+      continue
+    fi
     case "$arg" in
       --existing-config) use_test_config=0 ;;
       -c | --config | -c=* | --config=*)
         use_test_config=0
+        custom_config=1
+        orrery_args+=("$arg")
+        ;;
+      -d | --data)
+        prev_flag=$arg
+        orrery_args+=("$arg")
+        ;;
+      -d=* | --data=*)
+        data_dir=${arg#*=}
+        orrery_args+=("$arg")
+        ;;
+      --database | --database=*)
+        custom_db=1
         orrery_args+=("$arg")
         ;;
       *) orrery_args+=("$arg") ;;
     esac
   done
   args=()
+  separate_db=0
   if [ "$use_test_config" = 1 ] && [ -f "$dir/orrery.toml" ]; then
     args+=(--config "$dir/orrery.toml")
+    separate_db=1
+  elif [ "$custom_config" = 1 ]; then
+    separate_db=1
+  fi
+  if [ "$separate_db" = 1 ] && [ "$custom_db" = 0 ]; then
+    if "$dir/bin/orrery" --help 2>/dev/null | grep -q -- "--database"; then
+      test_db=$dir/database
+      mkdir -p "$test_db"
+      data_dir=${data_dir/#\~/$HOME}
+      prod_db=$data_dir/database/orrery.redb
+      if [ -f "$prod_db" ]; then
+        cp -f "$prod_db" "$test_db/orrery.redb"
+        echo "Copied $prod_db to $test_db/orrery.redb for the test config."
+      fi
+      args+=(--database "$test_db")
+    else
+      echo "$dir/bin/orrery doesn'"'"'t support --database yet; rebuild and run copy-to-printer to isolate the test DB." >&2
+    fi
   fi
   # orrery-admin comes from sudo orrery setup, moonraker-admin from Moonraker'"'"'s installer.
   # orrery-test gets each one that exists, so either polkit rule lets it manage services.

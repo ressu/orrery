@@ -525,6 +525,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("x.conf"),
             log_file: None,
+            database: None,
         };
         let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
         job_requested_with_ttl(&app, "alice", std::time::Duration::from_millis(20)).await;

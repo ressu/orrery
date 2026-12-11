@@ -410,7 +410,7 @@ mod tests {
     use tokio::net::UnixListener;
 
     fn test_paths(dir: &std::path::Path) -> Paths {
-        Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None }
+        Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None }
     }
 
     #[test]

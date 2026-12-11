@@ -513,6 +513,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("x.conf"),
             log_file: None,
+            database: None,
         };
         let app = App::new(crate::config::Config::parse("[server]\n").unwrap(), paths).unwrap();
         let outside = dir.path().join("secret.gcode");

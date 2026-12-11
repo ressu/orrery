@@ -24,13 +24,15 @@ use crate::klippy::Klippy;
 /// The API version orrery reports. It's Moonraker's, since orrery serves the same API.
 pub const API_VERSION: [u32; 3] = [1, 5, 0];
 
-/// Where orrery keeps its files, from `-d`, `-c`, and `-l`.
+/// Where orrery keeps its files, from `-d`, `-c`, `-l`, and `--database`.
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub data: PathBuf,
     pub config_file: PathBuf,
     /// orrery's own log file, or `None` with `-n`.
     pub log_file: Option<PathBuf>,
+    /// Database folder override from `--database`.
+    pub database: Option<PathBuf>,
 }
 
 impl Paths {
@@ -44,7 +46,7 @@ impl Paths {
         self.data.join("gcodes")
     }
     pub fn database_dir(&self) -> PathBuf {
-        self.data.join("database")
+        self.database.clone().unwrap_or_else(|| self.data.join("database"))
     }
     pub fn backup_dir(&self) -> PathBuf {
         self.data.join("backup/database")
@@ -964,8 +966,12 @@ mod tests {
     #[tokio::test]
     async fn connection_identify_preserves_user_with_api_key_and_trims_key() {
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let mut config = Config::parse("[server]\n").unwrap();
         config
             .parse_toml(
@@ -1007,8 +1013,12 @@ mod tests {
     #[test]
     fn bounded_client_queue_drops_when_full_without_blocking() {
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let (tx, mut rx) = mpsc::channel(2);
         let conn = app.add_client(tx, Peer::default(), Access::default());

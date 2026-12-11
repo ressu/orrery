@@ -897,6 +897,7 @@ mod tests {
             data: dir.path().to_path_buf(),
             config_file: dir.path().join("moonraker.conf"),
             log_file: None,
+            database: None,
         };
         let app = App::new(config, paths).unwrap();
         assert_eq!(app.machine.services.own_name(), NOT_A_SERVICE);
