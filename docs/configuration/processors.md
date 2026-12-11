@@ -20,9 +20,9 @@ one:
 
 ## Built-in processors
 
-Orrery comes with preset processor definitions for common non-G-code print formats (`priority = -100`
-so they run first) and G-code metadata extraction (`priority = -50` so it runs right after format
-conversion):
+Orrery enables presets for common non-G-code print formats (`priority = -100` so they run first)
+and G-code metadata extraction (`priority = -50` so it runs right after format conversion); see
+[Presets](presets.md) for the exact generated settings:
 
 | Processor | Format | Preset |
 |---|---|---|
@@ -32,17 +32,14 @@ conversion):
 | `gcode_metadata` | Reads slicer metadata and thumbnails from G-code | `extension = ".gcode"`, `priority = -50`, `enabled = true` |
 
 To turn off a built-in processor (for example, so uploads of a non-G-code format are refused, or to
-skip built-in metadata extraction), set `enabled = false`:
+skip built-in metadata extraction), disable it in `[presets]` or set `enabled = false` in
+`[processor.<name>]`:
 
 ```toml
-[processor.ufp]
-enabled = false
-
-[processor.gcode_3mf]
-enabled = false
-
-[processor.bgcode]
-enabled = false
+[presets]
+ufp = false
+gcode_3mf = false
+bgcode = false
 ```
 
 ### When processors run (`postprocess`)
@@ -116,16 +113,17 @@ command = ["/opt/gx/gx-processor"]
 
 ### `klipper_estimator`
 
-Orrery includes `orrery-processor-estimator` to run `klipper_estimator` as a processor:
+Orrery includes `orrery-processor-estimator` to run `klipper_estimator` as a processor. Turn on
+the `klipper_estimator` preset in `[presets]`; see [Presets](presets.md) for all generated settings:
 
 ```toml
-[processor.klipper_estimator]
-command = ["orrery-processor-estimator"]
-postprocess = "always"
+[presets]
+klipper_estimator = true
 ```
 
 When Klipper connects, Orrery writes a `klipper_estimator` config file automatically. You can also
-pass `--config-file <path>` or `--platform <rpi|linux|osx|auto>` in `command`.
+override `command` in `[processor.klipper_estimator]` to pass `--config-file <path>` or
+`--platform <rpi|linux|osx|auto>`.
 
 If you enable [The update manager](update-manager.md), Orrery lists `klipper_estimator` there
 automatically so you can install and update it from Fluidd or Mainsail. If you already use

@@ -150,6 +150,7 @@ pub struct App {
     pub config_edits: crate::config_edit::ConfigEdits,
     pub users: crate::users::Users,
     pub compat: crate::compat::MoonrakerCompat,
+    pub presets: crate::presets::Presets,
     /// `[octoprint_compat]`, when the config has it.
     pub octoprint: Option<crate::octoprint::OctoPrint>,
     /// `[avahi]` (or `[zeroconf]` in `moonraker.conf`), when enabled.
@@ -250,6 +251,7 @@ impl App {
         let socket = server.get_str("klippy_uds_address", &paths.data.join("comms/klippy.sock").to_string_lossy());
         config.record_moonraker_options()?;
         let database = Database::open(&config, &paths)?;
+        let presets = crate::presets::Presets::from_config(&config)?;
         let files = FileManager::new(&config, &paths)?;
         let machine = crate::machine::Machine::new(&config, &paths)?;
         let data_store = DataStore::new(&config)?;
@@ -320,6 +322,7 @@ impl App {
             config_edits,
             users,
             compat,
+            presets,
             octoprint,
             avahi,
             extensions: crate::extensions::Extensions::default(),

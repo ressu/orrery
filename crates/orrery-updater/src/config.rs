@@ -715,28 +715,6 @@ pub fn orrery_entry(
     }))
 }
 
-/// The name of the auto-exposed klipper_estimator entry.
-pub const KLIPPER_ESTIMATOR: &str = "klipper_estimator";
-/// Upstream repository for `klipper_estimator`.
-pub const KLIPPER_ESTIMATOR_REPO: &str = "Annex-Engineering/klipper_estimator";
-
-/// Maps `(os, arch)` to the release asset name for `klipper_estimator`.
-pub fn estimator_asset_for(os: &str, arch: &str) -> String {
-    if os == "macos" {
-        "klipper_estimator_osx".into()
-    } else {
-        match arch {
-            "aarch64" | "armv7l" | "arm" => "klipper_estimator_rpi".into(),
-            "x86_64" => "klipper_estimator_linux".into(),
-            other => format!("klipper_estimator_{other}"),
-        }
-    }
-}
-
-pub fn estimator_default_asset() -> String {
-    estimator_asset_for(std::env::consts::OS, &machine())
-}
-
 /// Parses either `owner/name` or a GitHub URL (`https://github.com/owner/name[.git]`) into
 /// `owner/name`.
 fn parse_github_repo(section: &str, key: &str, raw: &str) -> Result<String, String> {
@@ -752,136 +730,9 @@ fn parse_github_repo(section: &str, key: &str, raw: &str) -> Result<String, Stri
     Ok(stripped.to_owned())
 }
 
-/// Sections that determine whether `klipper_estimator` is active and how `[analysis]` configures it.
-#[derive(Debug, Default)]
-pub struct EstimatorSource<'a> {
-    pub processor: Option<&'a Map<String, Value>>,
-    pub analysis: Option<&'a Map<String, Value>>,
-    pub compat: Option<&'a Map<String, Value>>,
-}
-
-/// Auto-exposed `klipper_estimator` executable entry, when `[processor.klipper_estimator]` (in
-/// `orrery.toml`) or `[analysis]` (in `moonraker.conf` when compat applies) is configured.
-/// `[update_manager.klipper_estimator]` overrides fields (such as `origin`/`repo` for a fork,
-/// `asset`, `channel`, or `enabled = false`).
-pub fn klipper_estimator_entry(
-    data_dir: &Path,
-    source: &EstimatorSource<'_>,
-    map: &Map<String, Value>,
-    from_orrery_toml: &[String],
-    global: &Global,
-    warnings: &mut Vec<String>,
-) -> Result<Option<Entry>, String> {
-    let compat_enabled = match source.compat {
-        Some(c) => Options { section: "moonraker_compat".into(), map: c }.bool("enabled", true)?,
-        None => true,
-    };
-    let active = if let Some(proc) = source.processor {
-        Options { section: "processor klipper_estimator".into(), map: proc }.bool("enabled", true)?
-    } else {
-        compat_enabled && source.analysis.is_some()
-    };
-    if !active {
-        return Ok(None);
-    }
-
-    let mut analysis_updates_enabled = true;
-    let mut analysis_asset: Option<String> = None;
-    if compat_enabled
-        && let Some(analysis) = source.analysis
-    {
-        let a = Options { section: "analysis".into(), map: analysis };
-        analysis_updates_enabled = or_warn(a.bool("enable_estimator_updates", true), true, warnings);
-        if let Some(raw) = or_warn(a.text("platform"), None, warnings) {
-            let p = raw.trim().to_ascii_lowercase();
-            match p.as_str() {
-                "rpi" | "linux" | "osx" => analysis_asset = Some(format!("klipper_estimator_{p}")),
-                "auto" | "" => {}
-                _ => warnings.push(format!("[analysis] platform: expected rpi, linux, osx, or auto, got {p:?}")),
-            }
-        }
-    }
-
-    let o = Options { section: format!("{SECTION} {KLIPPER_ESTIMATOR}"), map };
-    if !o.bool("enabled", analysis_updates_enabled)? {
-        return Ok(None);
-    }
-
-    let from_toml = |key: &str| from_orrery_toml.iter().any(|k| k == key);
-    for key in ["repo", "origin", "path"] {
-        if map.contains_key(key) && !from_toml(key) {
-            warnings.push(ignored_options(&o.section, &[key], "it takes it only from orrery.toml"));
-        }
-    }
-
-    let mut repo_pinned = false;
-    let repo = if from_toml("repo")
-        && let Some(r) = o.repo("repo")?
-    {
-        repo_pinned = true;
-        r
-    } else if from_toml("origin")
-        && let Some(raw) = o.text("origin")?.filter(|s| !s.is_empty())
-    {
-        repo_pinned = true;
-        parse_github_repo(&o.section, "origin", &raw)?
-    } else {
-        KLIPPER_ESTIMATOR_REPO.to_owned()
-    };
-
-    let path = if from_toml("path")
-        && let Some(p) = o.text("path")?.filter(|s| !s.is_empty())
-    {
-        expand_home(&p)
-    } else {
-        data_dir.join("tools").join(KLIPPER_ESTIMATOR)
-    };
-
-    let (channel, channel_warning) = match o.channel()? {
-        Some(Channel::Dev) => (
-            Channel::Stable,
-            Some(format!(
-                "[{}]: Invalid value 'dev' for option 'channel'. Type 'executable' supports the following channels: ['stable', 'beta'].  Falling back to channel 'stable'",
-                o.section,
-            )),
-        ),
-        Some(c) => (c, None),
-        None => (global.channel.filter(|c| *c != Channel::Dev).unwrap_or(Channel::Stable), None),
-    };
-
-    let mut hashed = map.clone();
-    hashed.insert("_estimator".into(), serde_json::json!([data_dir, analysis_asset, repo_pinned]));
-
-    let mut entry = Entry {
-        name: KLIPPER_ESTIMATOR.to_owned(),
-        channel,
-        channel_warning,
-        refresh_interval: o.hours("refresh_interval")?.unwrap_or(global.refresh_interval),
-        managed_services: o.map.contains_key("managed_services").then(|| o.list("managed_services")).transpose()?,
-        is_system_service: o.bool("is_system_service", false)?,
-        info_tags: o.list("info_tags")?,
-        report_anomalies: o.bool("report_anomalies", true)?,
-        hash: hash(&hashed),
-        kind: Kind::Executable(ExecOptions {
-            path,
-            repo,
-            system_dependencies: o.text("system_dependencies")?,
-            programs: Vec::new(),
-            checksums: None,
-            repo_pinned: false,
-            asset: analysis_asset,
-            default_asset: estimator_default_asset(),
-        }),
-        klippy: None,
-        preflight: None,
-        install: Some(Install::Bare),
-        upgrade: None,
-    };
-    own_options(&o.section, map, from_orrery_toml, &mut entry, warnings)?;
-    if let Kind::Executable(opts) = &mut entry.kind {
-        opts.repo_pinned = repo_pinned;
-    }
-    Ok(Some(entry))
+/// Whether `[update_manager.<name>]` is enabled (defaults to `true`).
+pub fn is_enabled(name: &str, map: &Map<String, Value>) -> Result<bool, String> {
+    Options { section: format!("{SECTION} {name}"), map }.bool("enabled", true)
 }
 
 /// Applies the options orrery adds to Moonraker's entries. They run commands or change where
@@ -945,7 +796,7 @@ pub fn own_options(
     if from_toml("asset") {
         opts.asset = o.text("asset")?.filter(|a| !a.is_empty()).map(|a| a.replace("{arch}", &machine()));
     }
-    opts.repo_pinned = from_toml("repo");
+    opts.repo_pinned = from_toml("repo") || from_toml("origin");
     if let (false, Some(first)) = (opts.programs.is_empty(), entry.preflight.as_ref().and_then(Command::first_word))
         && !opts.programs.iter().any(|p| p == first)
     {
@@ -978,9 +829,14 @@ pub fn entry(name: &str, map: &Map<String, Value>, global: &Global) -> Result<En
         }),
         Some("executable") => Kind::Executable(ExecOptions {
             path: expand_home(&o.required("path")?),
-            repo: {
+            repo: if map.contains_key("repo") {
                 o.required("repo")?;
                 o.repo("repo")?.expect("required above")
+            } else if map.contains_key("origin") {
+                let raw = o.required("origin")?;
+                parse_github_repo(&o.section, "origin", &raw)?
+            } else {
+                return Err(format!("[{}] needs a repo option, such as owner/name", o.section));
             },
             system_dependencies: o.text("system_dependencies")?,
             programs: Vec::new(),
@@ -1480,187 +1336,47 @@ mod tests {
     }
 
     #[test]
-    fn estimator_platform_asset_mapping() {
-        assert_eq!(estimator_asset_for("linux", "aarch64"), "klipper_estimator_rpi");
-        assert_eq!(estimator_asset_for("linux", "armv7l"), "klipper_estimator_rpi");
-        assert_eq!(estimator_asset_for("linux", "arm"), "klipper_estimator_rpi");
-        assert_eq!(estimator_asset_for("linux", "x86_64"), "klipper_estimator_linux");
-        assert_eq!(estimator_asset_for("macos", "aarch64"), "klipper_estimator_osx");
-        assert_eq!(estimator_asset_for("macos", "x86_64"), "klipper_estimator_osx");
-    }
-
-    #[test]
-    fn klipper_estimator_auto_exposure_and_overrides() {
+    fn executable_enabled_and_origin_overrides() {
         let g = global(&Map::new(), &mut Vec::new());
-        let data = Path::new("/tmp/printer_data");
-        let empty = Map::new();
 
-        // Neither [processor.klipper_estimator] nor [analysis] -> not exposed.
+        assert!(is_enabled("tool", &map(json!({}))).unwrap());
+        assert!(!is_enabled("tool", &map(json!({"enabled": false}))).unwrap());
+        assert!(is_enabled("tool", &map(json!({"enabled": "bogus"}))).is_err());
+
+        // `origin` from orrery.toml works for executable entries and pins the repo.
         let mut w = Vec::new();
-        assert!(
-            klipper_estimator_entry(data, &EstimatorSource::default(), &empty, &[], &g, &mut w).unwrap().is_none()
-        );
-        assert!(w.is_empty());
-
-        // [processor.klipper_estimator] configured -> auto-exposed with defaults.
-        let proc = map(json!({"command": "orrery-processor-estimator"}));
-        let e = klipper_estimator_entry(
-            data,
-            &EstimatorSource { processor: Some(&proc), ..Default::default() },
-            &empty,
-            &[],
-            &g,
-            &mut w,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!((e.name.as_str(), e.channel, e.is_system_service), ("klipper_estimator", Channel::Stable, false));
-        assert!(e.services().is_empty());
-        assert_eq!(e.install, Some(Install::Bare));
-        let Kind::Executable(o) = &e.kind else { panic!("expected executable") };
-        assert_eq!(o.path, data.join("tools/klipper_estimator"));
-        assert_eq!(o.repo, KLIPPER_ESTIMATOR_REPO);
-        assert!(!o.repo_pinned);
-        assert_eq!(o.asset, None);
-        assert_eq!(o.default_asset, estimator_default_asset());
-        assert!(w.is_empty());
-
-        // [processor.klipper_estimator] enabled = false -> not exposed even if [analysis] is present.
-        let proc_off = map(json!({"enabled": false, "command": "orrery-processor-estimator"}));
-        let analysis = map(json!({"platform": "rpi"}));
-        assert!(
-            klipper_estimator_entry(
-                data,
-                &EstimatorSource { processor: Some(&proc_off), analysis: Some(&analysis), compat: None },
-                &empty,
-                &[],
-                &g,
-                &mut w,
-            )
-            .unwrap()
-            .is_none()
-        );
-
-        // [analysis] in moonraker.conf -> auto-exposed with platform asset.
-        let e = klipper_estimator_entry(
-            data,
-            &EstimatorSource { processor: None, analysis: Some(&analysis), compat: None },
-            &empty,
-            &[],
-            &g,
-            &mut w,
-        )
-        .unwrap()
-        .unwrap();
-        let Kind::Executable(o) = &e.kind else { panic!("expected executable") };
-        assert_eq!(o.asset.as_deref(), Some("klipper_estimator_rpi"));
-
-        // [moonraker_compat] enabled = false suppresses [analysis] auto-exposure.
-        let compat_off = map(json!({"enabled": false}));
-        assert!(
-            klipper_estimator_entry(
-                data,
-                &EstimatorSource { processor: None, analysis: Some(&analysis), compat: Some(&compat_off) },
-                &empty,
-                &[],
-                &g,
-                &mut w,
-            )
-            .unwrap()
-            .is_none()
-        );
-
-        // [analysis] enable_estimator_updates = False -> not exposed unless overridden.
-        let analysis_no_up = map(json!({"enable_estimator_updates": "False"}));
-        assert!(
-            klipper_estimator_entry(
-                data,
-                &EstimatorSource { processor: None, analysis: Some(&analysis_no_up), compat: None },
-                &empty,
-                &[],
-                &g,
-                &mut w,
-            )
-            .unwrap()
-            .is_none()
-        );
-
-        // [update_manager.klipper_estimator] in orrery.toml overrides origin, asset, channel.
-        let um = map(json!({
-            "origin": "https://github.com/someone/klipper_estimator.git",
-            "asset": "custom_est",
-            "channel": "beta",
+        let m = map(json!({
+            "type": "executable",
+            "path": "/tmp/tool",
+            "origin": "https://github.com/someone/tool.git",
+            "asset": "tool_linux",
+            "install": true,
+            "is_system_service": false,
         }));
-        let from_toml = ["origin", "asset", "channel"].map(str::to_owned);
-        let e = klipper_estimator_entry(
-            data,
-            &EstimatorSource { processor: Some(&proc), analysis: Some(&analysis), compat: None },
-            &um,
-            &from_toml,
-            &g,
-            &mut w,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(e.channel, Channel::Beta);
+        let from_toml = ["origin", "asset", "install"].map(str::to_owned);
+        let mut e = entry("tool", &m, &g).unwrap();
+        own_options("update_manager tool", &m, &from_toml, &mut e, &mut w).unwrap();
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(e.install, Some(Install::Bare));
+        assert!(!e.is_system_service);
         let Kind::Executable(o) = &e.kind else { panic!("expected executable") };
-        assert_eq!(o.repo, "someone/klipper_estimator");
+        assert_eq!(o.repo, "someone/tool");
         assert!(o.repo_pinned);
-        assert_eq!(o.asset.as_deref(), Some("custom_est"));
-        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(o.asset.as_deref(), Some("tool_linux"));
 
-        // enabled = false in [update_manager.klipper_estimator] disables it.
-        let off = map(json!({"enabled": false}));
-        assert!(
-            klipper_estimator_entry(
-                data,
-                &EstimatorSource { processor: Some(&proc), ..Default::default() },
-                &off,
-                &["enabled".into()],
-                &g,
-                &mut w,
-            )
-            .unwrap()
-            .is_none()
-        );
-
-        // origin/asset from moonraker.conf are ignored with warnings.
-        let e = klipper_estimator_entry(
-            data,
-            &EstimatorSource { processor: Some(&proc), ..Default::default() },
-            &um,
-            &[],
-            &g,
-            &mut w,
-        )
-        .unwrap()
-        .unwrap();
-        let Kind::Executable(o) = &e.kind else { panic!("expected executable") };
-        assert_eq!(o.repo, KLIPPER_ESTIMATOR_REPO);
-        assert!(!o.repo_pinned);
-        assert!(o.asset.is_none());
-        assert_eq!(w.len(), 2, "{w:?}");
-
-        // [moonraker_compat] enabled = false ignores [analysis] even when [processor.klipper_estimator] is set.
-        w.clear();
-        let compat_off = map(json!({"enabled": false}));
-        let analysis_off = map(json!({"enable_estimator_updates": false, "platform": "rpi"}));
-        let e = klipper_estimator_entry(
-            data,
-            &EstimatorSource {
-                processor: Some(&proc),
-                analysis: Some(&analysis_off),
-                compat: Some(&compat_off),
-            },
-            &Map::new(),
-            &[],
-            &g,
-            &mut w,
-        )
-        .unwrap()
-        .expect("processor.klipper_estimator should stay active when moonraker_compat is disabled");
-        let Kind::Executable(o) = &e.kind else { panic!("expected executable") };
-        assert!(o.asset.is_none(), "analysis platform must be ignored when compat is disabled");
-        assert!(w.is_empty(), "{w:?}");
+        // Without `repo` or `origin` in from_orrery_toml, repo_pinned stays false.
+        let m2 = map(json!({
+            "type": "executable",
+            "path": "/tmp/tool",
+            "repo": "Annex-Engineering/klipper_estimator",
+            "asset": "klipper_estimator_linux",
+            "install": true,
+        }));
+        let mut e2 = entry("klipper_estimator", &m2, &g).unwrap();
+        own_options("update_manager klipper_estimator", &m2, &["asset".into(), "install".into()], &mut e2, &mut w)
+            .unwrap();
+        let Kind::Executable(o2) = &e2.kind else { panic!("expected executable") };
+        assert!(!o2.repo_pinned);
+        assert_eq!(o2.asset.as_deref(), Some("klipper_estimator_linux"));
     }
 }

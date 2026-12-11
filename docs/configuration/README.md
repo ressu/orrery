@@ -145,6 +145,7 @@ Command-line flags (`--alias-moonraker` / `--no-alias-moonraker`, `--klipper-plu
 - [Moonraker compatibility](moonraker-compat.md): `[moonraker_compat]` and `moonraker.conf`
   translation
 - [OctoPrint's API](octoprint.md): `[octoprint_compat]`
+- [Presets](presets.md): `[presets]`
 - [Processors](processors.md): `[processor.<name>]`
 - [Spoolman](spoolman.md): `[spoolman]`
 - [The update manager](update-manager.md): `[update_manager]` and `[update_manager.<name>]`

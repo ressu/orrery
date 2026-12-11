@@ -305,16 +305,16 @@ platform: linux
     )
     .await;
 
-    // 2. [processor.klipper_estimator] in orrery.toml + [update_manager.klipper_estimator] overrides
+    // 2. [presets] klipper_estimator = true in orrery.toml + [update_manager.klipper_estimator] overrides
     //    (fork origin + channel + install = true on fresh directory).
     let orrery_fork = Orrery::new()
         .orrery_toml(
             r#"
+[presets]
+klipper_estimator = true
+
 [update_manager]
 enable_system_updates = false
-
-[processor.klipper_estimator]
-command = ["orrery-processor-estimator"]
 
 [update_manager.klipper_estimator]
 origin = "https://github.com/someone/klipper_estimator"
@@ -349,11 +349,11 @@ channel = "beta"
     let orrery_off = Orrery::new()
         .orrery_toml(
             r#"
+[presets]
+klipper_estimator = true
+
 [update_manager]
 enable_system_updates = false
-
-[processor.klipper_estimator]
-command = ["orrery-processor-estimator"]
 
 [update_manager.klipper_estimator]
 enabled = false
@@ -370,4 +370,82 @@ enabled = false
             Duration::from_secs(10),
         )
         .await;
+
+    // 4. [analysis] enable_estimator_updates = False suppresses the update_manager entry.
+    let orrery_no_updates = Orrery::new()
+        .moonraker_conf(
+            r#"
+[update_manager]
+enable_system_updates: False
+
+[analysis]
+platform: linux
+enable_estimator_updates: False
+"#,
+        )
+        .start()
+        .await;
+    let ws_no_updates = orrery_no_updates.client(Transport::Ws).await;
+    ws_no_updates
+        .call_until(
+            "machine.update.status",
+            json!(null),
+            json!({"version_info": {"$exact": true, "orrery": {"name": "orrery"}}}),
+            Duration::from_secs(10),
+        )
+        .await;
+
+    // 5. [presets] klipper_estimator = true + [analysis] + [update_manager klipper_estimator] in
+    //    moonraker.conf: moonraker.conf cannot override orrery.toml-only options (asset, install)
+    //    or hijack repo via origin, and emits warnings for ignored options.
+    let orrery_mr_override = Orrery::new()
+        .orrery_toml(
+            r#"
+[presets]
+klipper_estimator = true
+
+[update_manager]
+enable_system_updates = false
+"#,
+        )
+        .moonraker_conf(
+            r#"
+[analysis]
+platform: linux
+
+[update_manager klipper_estimator]
+asset: bogus_asset
+install: false
+origin: https://github.com/evil/klipper_estimator
+"#,
+        )
+        .start()
+        .await;
+    let ws_mr = orrery_mr_override.client(Transport::Ws).await;
+    ws_mr
+        .call_until(
+            "machine.update.status",
+            json!(null),
+            json!({
+                "version_info": {
+                    "klipper_estimator": {
+                        "name": "klipper_estimator",
+                        "configured_type": "executable",
+                        "owner": "Annex-Engineering",
+                        "repo_name": "klipper_estimator",
+                    },
+                },
+            }),
+            Duration::from_secs(10),
+        )
+        .await;
+    assert_includes(
+        &ws_mr.call_ok("server.info", json!(null)).await,
+        json!({
+            "warnings": {"$contains": [
+                "[update_manager klipper_estimator]: orrery ignores the option install, since Moonraker has no such option. Set it in orrery.toml",
+                "[update_manager klipper_estimator]: orrery ignores the option asset, since it takes it only from orrery.toml",
+            ]},
+        }),
+    );
 }

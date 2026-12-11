@@ -799,7 +799,7 @@ async fn disabling_builtin_ufp_processor_refuses_ufp_uploads() {
     assert_error_like(
         &orrery.upload("cube.ufp", &fixture("cura_cube.ufp"), json!({})).await,
         400,
-        r"\[processor\.ufp\] in orrery\.toml has enabled = false",
+        r"ufp processor is disabled in orrery\.toml",
     );
     let ws = orrery.ws().await;
     let info = ws.call_ok("server.info", None).await;

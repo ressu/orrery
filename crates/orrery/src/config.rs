@@ -852,62 +852,31 @@ fn convert_moonraker_section(root: &mut toml::Table, section: &str, options: &[(
             ensure_table(root, "octoprint_compat");
         }
         "analysis" => {
-            let mut cmd = vec![toml::Value::String("orrery-processor-estimator".into())];
-            let mut platform_asset: Option<String> = None;
-            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "platform") {
-                let p = raw.trim().to_ascii_lowercase();
-                match p.as_str() {
-                    "rpi" | "linux" | "osx" => {
-                        cmd.push(toml::Value::String("--platform".into()));
-                        cmd.push(toml::Value::String(p.clone()));
-                        platform_asset = Some(format!("klipper_estimator_{p}"));
-                    }
-                    "auto" | "" => {}
-                    _ => bail!("[analysis] platform: expected rpi, linux, osx, or auto, got {p:?}"),
-                }
-            }
-            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "estimator_config") {
-                let cfg = raw.trim();
-                if !cfg.is_empty() {
-                    cmd.push(toml::Value::String("--config-file".into()));
-                    cmd.push(toml::Value::String(cfg.to_owned()));
-                }
-            }
+            let analysis = crate::presets::parse_analysis_options(section, options)?;
+            let presets_tbl = ensure_table(root, "presets");
+            presets_tbl.insert("klipper_estimator".into(), toml::Value::Boolean(true));
+
             let proc_tbl = ensure_subtable(root, "processor", "klipper_estimator");
-            let command_val = if cmd.len() == 1 {
-                cmd.into_iter().next().unwrap()
-            } else {
-                toml::Value::Array(cmd)
-            };
-            proc_tbl.insert("command".into(), command_val);
-            if let Some((_, raw)) = options.iter().find(|(k, _)| k == "estimator_timeout") {
-                let timeout = parse_moonraker_opt(section, "estimator_timeout", raw, MoonrakerOptKind::Float)?;
-                if let Some(secs) = timeout.as_float()
-                    && !(secs > 0.0 && secs.is_finite())
-                {
-                    bail!("[analysis] estimator_timeout: expected a number of seconds above 0, got {secs}");
-                }
-                proc_tbl.insert("timeout".into(), timeout);
+            let extra_args = analysis.command_args();
+            if !extra_args.is_empty() {
+                let cmd: Vec<toml::Value> =
+                    analysis.command().into_iter().map(toml::Value::String).collect();
+                proc_tbl.insert("command".into(), toml::Value::Array(cmd));
             }
-            let auto = match options.iter().find(|(k, _)| k == "enable_auto_analysis") {
-                Some((_, raw)) => parse_moonraker_bool(section, "enable_auto_analysis", raw)?,
-                None => false,
-            };
+            if let Some(secs) = analysis.timeout {
+                proc_tbl.insert("timeout".into(), toml::Value::Float(secs));
+            }
             proc_tbl.insert(
                 "postprocess".into(),
-                toml::Value::String(if auto { "upload" } else { "manual" }.into()),
+                toml::Value::String(if analysis.auto_analysis { "upload" } else { "manual" }.into()),
             );
 
-            let updates_opt = match options.iter().find(|(k, _)| k == "enable_estimator_updates") {
-                Some((_, raw)) => Some(parse_moonraker_bool(section, "enable_estimator_updates", raw)?),
-                None => None,
-            };
-            if updates_opt.is_some() || platform_asset.is_some() {
+            if analysis.estimator_updates.is_some() || analysis.platform_asset.is_some() {
                 let um_tbl = ensure_subtable(root, "update_manager", "klipper_estimator");
-                if let Some(enabled) = updates_opt {
+                if let Some(enabled) = analysis.estimator_updates {
                     um_tbl.insert("enabled".into(), toml::Value::Boolean(enabled));
                 }
-                if let Some(asset) = platform_asset {
+                if let Some(asset) = analysis.platform_asset {
                     um_tbl.insert("asset".into(), toml::Value::String(asset));
                 }
             }
@@ -1317,6 +1286,7 @@ estimator_config: my_est.json
         )
         .unwrap();
         let merged = c.merged_toml().unwrap();
+        assert_eq!(merged["presets"]["klipper_estimator"].as_bool(), Some(true));
         let proc = &merged["processor"]["klipper_estimator"];
         assert_eq!(
             proc["command"].as_array().unwrap(),
@@ -1352,5 +1322,21 @@ postprocess = "always"
 
         let bad_timeout = Config::parse("[analysis]\nestimator_timeout: -5\n").unwrap();
         assert!(bad_timeout.merged_toml().is_err());
+
+        // Minimal [analysis] enables klipper_estimator preset without redundant command.
+        let minimal = Config::parse("[analysis]\n").unwrap();
+        let merged_min = minimal.merged_toml().unwrap();
+        assert_eq!(merged_min["presets"]["klipper_estimator"].as_bool(), Some(true));
+        assert!(merged_min["processor"]["klipper_estimator"].get("command").is_none());
+        assert_eq!(merged_min["processor"]["klipper_estimator"]["postprocess"].as_str(), Some("manual"));
+        assert!(merged_min.get("update_manager").is_none());
+
+        // Explicit [presets] klipper_estimator = false in orrery.toml overrides [analysis].
+        let mut override_off = Config::parse("[analysis]\nenable_auto_analysis: True\n").unwrap();
+        override_off
+            .parse_toml("[presets]\nklipper_estimator = false\n", Path::new("orrery.toml"))
+            .unwrap();
+        let merged_off = override_off.merged_toml().unwrap();
+        assert_eq!(merged_off["presets"]["klipper_estimator"].as_bool(), Some(false));
     }
 }

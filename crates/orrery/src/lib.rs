@@ -31,6 +31,7 @@ mod machine;
 pub mod metrics;
 mod octoprint;
 pub mod preflight;
+pub mod presets;
 mod proc_stats;
 pub mod server;
 mod services;

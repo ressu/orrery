@@ -204,8 +204,8 @@ async fn finalize_upload(
     let has_format_processor = root == "gcodes" && fm.processors.for_path(&name).is_some();
     if root == "gcodes" && !has_format_processor && super::extension(&name) == ".ufp" {
         return Err(ApiError::bad_request(
-            "UFP files aren't supported on this printer: [processor.ufp] in orrery.toml has enabled = false. \
-             See docs/configuration/processors.md.",
+            "UFP files aren't supported on this printer: the ufp processor is disabled in orrery.toml. \
+             See docs/configuration/presets.md.",
         ));
     }
     let dest = super::normalize(&root_path.join(&name));

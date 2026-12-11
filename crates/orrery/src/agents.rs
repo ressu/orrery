@@ -859,16 +859,50 @@ async fn agent_config(app: Arc<App>, req: Request) -> ApiResult {
     }
     let own = section == agent
         || section.starts_with(&format!("{agent} "))
-        || section == format!("agent {agent}")
-        || (agent == "update_manager"
-            && (section == "analysis" || section == "moonraker_compat" || section.starts_with("processor ")));
+        || section == format!("agent {agent}");
     if !own {
         return Err(ApiError::bad_request(format!("Agent {agent} may not read the section [{section}]")));
+    }
+    if agent == "update_manager"
+        && let Some(name) = section.strip_prefix("update_manager ")
+        && let Some((mut options, trusted_keys)) = app.presets.update_manager_config(name, &app.paths.data)
+    {
+        let mut from_orrery_toml = app.config.toml_keys(&section);
+        let user_options = app.config.section_json(&section);
+        if let Some(ref user_map) = user_options {
+            if from_orrery_toml.iter().any(|k| k == "origin") && !from_orrery_toml.iter().any(|k| k == "repo") {
+                options.remove("repo");
+            }
+            for (k, v) in user_map {
+                options.insert(k.clone(), v.clone());
+            }
+        }
+        for key in trusted_keys {
+            let overridden_by_moonraker =
+                user_options.as_ref().is_some_and(|m| m.contains_key(&key)) && !from_orrery_toml.contains(&key);
+            if !overridden_by_moonraker && !from_orrery_toml.contains(&key) {
+                from_orrery_toml.push(key);
+            }
+        }
+        return Ok(json!({
+            "section": section,
+            "exists": true,
+            "options": options,
+            "from_orrery_toml": from_orrery_toml,
+            "named": [],
+        }));
     }
     let options = app.config.section_json(&section);
     // The names of its named sections, such as `crowsnest` for `[update_manager crowsnest]`.
     let prefix = format!("{section} ");
-    let named: Vec<String> = app.config.section_names(&prefix).iter().map(|n| n[prefix.len()..].to_owned()).collect();
+    let mut named: Vec<String> = app.config.section_names(&prefix).iter().map(|n| n[prefix.len()..].to_owned()).collect();
+    if agent == "update_manager" && section == "update_manager" {
+        for name in app.presets.update_manager_names() {
+            if !named.iter().any(|n| n == name) {
+                named.push(name.to_owned());
+            }
+        }
+    }
     Ok(json!({
         "section": section,
         "exists": options.is_some(),

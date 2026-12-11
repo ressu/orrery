@@ -62,7 +62,7 @@ Unsupported options stay in `server.config` for clients that inspect them.
 | `[update_manager]` and `[update_manager <name>]` | `[update_manager]` and `[update_manager.<name>]` | `git_repo` and `executable` entries; see [The update manager](update-manager.md) | `archive` entries and Orrery-only options (`preflight`, `checksums`, `programs`, `asset`, `install`, `upgrade`) are ignored with a warning |
 | `[button <name>]` | `[button.<name>]` | Single-`call_method` Jinja templates with fixed arguments; see [Buttons](buttons.md) | Complex templates are skipped with a warning |
 | `[octoprint_compat]` | `[octoprint_compat]` | Section presence enables OctoPrint compatibility; see [OctoPrint's API](octoprint.md) | `enable_ufp` and webcam options (`flip_h`, `flip_v`, `rotate_90`, `stream_url`, `webcam_enabled`) are ignored with a warning |
-| `[analysis]` | `[processor.klipper_estimator]` and `[update_manager.klipper_estimator]` | `enable_auto_analysis`, `estimator_timeout`, `platform`, `estimator_config`, `enable_estimator_updates`; see [Processors](processors.md) | `auto_dump_default_config` (Orrery refreshes the cached config when Klipper connects) |
+| `[analysis]` | `[presets] klipper_estimator = true`, `[processor.klipper_estimator]`, and `[update_manager.klipper_estimator]` | `enable_auto_analysis`, `estimator_timeout`, `platform`, `estimator_config`, `enable_estimator_updates`; see [Presets](presets.md) | `auto_dump_default_config` (Orrery refreshes the cached config when Klipper connects) |
 
 ### Unsupported `moonraker.conf` sections
 

@@ -46,7 +46,7 @@ The update manager lists these entries by itself:
 - **Klipper or Kalico,** named after the one that runs.
 - **orrery.**
 - **The system's Debian packages,** named `system`.
-- **`klipper_estimator`,** when `[processor.klipper_estimator]` or `[analysis]` is configured (override defaults or disable it with `[update_manager.klipper_estimator]`).
+- **`klipper_estimator`,** when the `klipper_estimator` [preset](presets.md) or `[analysis]` is enabled (override defaults or disable it with `[update_manager.klipper_estimator]`).
 
 Each other program gets an `[update_manager.<name>]` section in
 `orrery.toml` (for entries added to `moonraker.conf` by third-party installers, see [Moonraker

@@ -16,25 +16,10 @@ use anyhow::{Result, bail};
 use super::work::{DEFAULT_TIMEOUT, WorkDir};
 pub use super::work::{OUTPUT_VERSION, Output, Thumbnail};
 use crate::config::Config;
+use crate::presets::{PresetCommand, PresetProcessor, Presets};
 
 /// Maximum uncompressed bytes extracted from a single archive entry.
 const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
-
-/// Default priority for built-in format processors so they run before `gcode_metadata` (`-50`)
-/// and default `priority = 0` G-code processors.
-const BUILT_IN_PRIORITY: i64 = -100;
-
-/// Default priority for `gcode_metadata` so it runs after format processors (`-100`) and
-/// synchronously on upload (`< 0`), before default `priority = 0` G-code processors.
-const METADATA_PRIORITY: i64 = -50;
-
-/// The processors Orrery has without a table: name, optional extension, what runs, and default priority.
-const BUILT_IN: &[(&str, Option<&str>, Run, i64)] = &[
-    ("ufp", Some(".ufp"), Run::Ufp, BUILT_IN_PRIORITY),
-    ("gcode_3mf", Some(".gcode.3mf"), Run::Sliced3mf, BUILT_IN_PRIORITY),
-    ("bgcode", Some(".bgcode"), Run::Bgcode, BUILT_IN_PRIORITY),
-    ("gcode_metadata", None, Run::GcodeMetadata, METADATA_PRIORITY),
-];
 
 /// Gcode is read by Orrery's own metadata code, never by a format-specific processor.
 const GCODE_EXTS: &[&str] = &[".gcode", ".g", ".gco", ".nc"];
@@ -67,6 +52,15 @@ impl Postprocess {
     pub fn runs_on_print(self) -> bool {
         matches!(self, Self::Print | Self::Always)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Print => "print",
+            Self::Always => "always",
+            Self::Manual => "manual",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -76,6 +70,18 @@ enum Run {
     Bgcode,
     GcodeMetadata,
     Command(Vec<String>),
+}
+
+impl Run {
+    fn from_preset(cmd: &PresetCommand) -> Self {
+        match cmd {
+            PresetCommand::Ufp => Self::Ufp,
+            PresetCommand::Sliced3mf => Self::Sliced3mf,
+            PresetCommand::Bgcode => Self::Bgcode,
+            PresetCommand::GcodeMetadata => Self::GcodeMetadata,
+            PresetCommand::Words(w) => Self::Command(w.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -98,7 +104,9 @@ pub struct Processors {
 
 impl Processors {
     pub fn new(config: &Config) -> Result<Self> {
-        let mut names: Vec<String> = BUILT_IN.iter().map(|(n, _, _, _)| (*n).to_owned()).collect();
+        let presets = Presets::from_config(config)?;
+        let preset_procs: Vec<(&'static str, &PresetProcessor)> = presets.processors().collect();
+        let mut names: Vec<String> = preset_procs.iter().map(|(n, _)| (*n).to_owned()).collect();
         for section in config.section_names("processor ") {
             let name = section["processor ".len()..].to_owned();
             if !names.contains(&name) {
@@ -111,18 +119,18 @@ impl Processors {
                 bail!("[processor.{name}]: a processor name may use letters, digits, '_' and '-'");
             }
             let section = format!("processor {name}");
-            let built_in = BUILT_IN.iter().find(|(n, _, _, _)| *n == name);
-            // A built-in processor without a table isn't read as a section, so that server.config
+            let preset = preset_procs.iter().find(|(n, _)| *n == name).map(|(_, p)| *p);
+            // A preset processor without a table isn't read as a section, so that server.config
             // shows only what the config has.
             if config.section_json(&section).is_none() {
-                if let Some((_, extension, run, priority)) = built_in {
+                if let Some(p) = preset {
                     list.push(Processor {
                         name,
-                        extension: extension.map(str::to_owned),
-                        run: run.clone(),
-                        timeout: Duration::from_secs_f64(DEFAULT_TIMEOUT),
-                        priority: *priority,
-                        postprocess: Postprocess::Always,
+                        extension: p.extension.map(str::to_owned),
+                        run: Run::from_preset(&p.command),
+                        timeout: Duration::from_secs_f64(p.timeout),
+                        priority: p.priority,
+                        postprocess: p.postprocess,
                     });
                 }
                 continue;
@@ -131,9 +139,9 @@ impl Processors {
             if !s.get_bool("enabled", true)? {
                 continue;
             }
-            let raw_ext = match (s.get_opt_str("extension"), built_in) {
+            let raw_ext = match (s.get_opt_str("extension"), preset) {
                 (Some(e), _) => Some(e),
-                (None, Some((_, e, _, _))) => e.map(str::to_owned),
+                (None, Some(p)) => p.extension.map(str::to_owned),
                 (None, None) => None,
             };
             let extension = if let Some(ext) = raw_ext {
@@ -156,17 +164,18 @@ impl Processors {
                 None
             };
             let run = match super::work::parse_command(&format!("processor.{name}"), s.get_value("command"))? {
-                None if built_in.is_some() => built_in.map(|(_, _, run, _)| run.clone()).expect("built in"),
+                None if preset.is_some() => Run::from_preset(&preset.expect("preset").command),
                 None => bail!("[processor.{name}]: command is missing: the program that processes files"),
                 Some(w) => Run::Command(w),
             };
-            let timeout = s.get_float("timeout", DEFAULT_TIMEOUT)?;
+            let timeout = s.get_float("timeout", preset.map_or(DEFAULT_TIMEOUT, |p| p.timeout))?;
             if !(timeout > 0.0 && timeout.is_finite()) {
                 bail!("[processor.{name}] timeout: expected a number of seconds above 0, got {timeout}");
             }
-            let default_priority = built_in.map_or(0, |(_, _, _, p)| *p);
+            let default_priority = preset.map_or(0, |p| p.priority);
             let priority = s.get_int("priority", default_priority)?;
-            let postprocess = match s.get_str("postprocess", "always").to_lowercase().as_str() {
+            let default_postprocess = preset.map_or(Postprocess::Always, |p| p.postprocess).as_str();
+            let postprocess = match s.get_str("postprocess", default_postprocess).to_lowercase().as_str() {
                 "upload" => Postprocess::Upload,
                 "print" => Postprocess::Print,
                 "always" => Postprocess::Always,
@@ -183,43 +192,6 @@ impl Processors {
                 run,
                 timeout: Duration::from_secs_f64(timeout),
                 priority,
-                postprocess,
-            });
-        }
-        // Moonraker `[analysis]` compat: synthesize `[processor.klipper_estimator]` if not
-        // explicitly configured (including `enabled = false`) and compat isn't disabled.
-        let compat_disabled = !config.section("moonraker_compat").get_bool("enabled", true)?;
-        let has_explicit_estimator =
-            config.section_names("processor ").iter().any(|s| s == "processor klipper_estimator");
-        if !compat_disabled && !has_explicit_estimator && config.section_json("analysis").is_some() {
-            let s = config.section("analysis");
-            let timeout = s.get_float("estimator_timeout", 600.0)?;
-            if !(timeout > 0.0 && timeout.is_finite()) {
-                bail!("[analysis] estimator_timeout: expected a number of seconds above 0, got {timeout}");
-            }
-            let auto = s.get_bool("enable_auto_analysis", false)?;
-            let postprocess = if auto { Postprocess::Upload } else { Postprocess::Manual };
-            let mut command = vec!["orrery-processor-estimator".to_owned()];
-            let platform = s.get_str("platform", "auto").to_ascii_lowercase();
-            match platform.as_str() {
-                "rpi" | "linux" | "osx" => {
-                    command.push("--platform".to_owned());
-                    command.push(platform);
-                }
-                "auto" | "" => {}
-                other => bail!("[analysis] platform: expected rpi, linux, osx, or auto, got {other:?}"),
-            }
-            let est_cfg = s.get_str("estimator_config", "");
-            if !est_cfg.is_empty() {
-                command.push("--config-file".to_owned());
-                command.push(est_cfg);
-            }
-            list.push(Processor {
-                name: "klipper_estimator".to_owned(),
-                extension: None,
-                run: Run::Command(command),
-                timeout: Duration::from_secs_f64(timeout),
-                priority: 0,
                 postprocess,
             });
         }
@@ -518,14 +490,14 @@ mod tests {
         let ufp = p.for_path("dir/Cube.UFP").unwrap();
         assert_eq!(ufp.run, Run::Ufp);
         assert_eq!(ufp.timeout, Duration::from_secs(300));
-        assert_eq!(ufp.priority, BUILT_IN_PRIORITY);
+        assert_eq!(ufp.priority, -100);
         assert_eq!(ufp.postprocess, Postprocess::Always);
         assert!(p.for_path("cube.gcode").is_none());
 
         let toml = "[processor.ufp]\ntimeout = 60\n\n[processor.bgcode]\nextension = \".BGCODE\"\ncommand = [\"~/bgcode\", \"-q\"]\n";
         let p = Processors::new(&config(toml)).unwrap();
         assert_eq!(p.for_path("a.ufp").unwrap().timeout, Duration::from_secs(60));
-        assert_eq!(p.for_path("a.ufp").unwrap().priority, BUILT_IN_PRIORITY);
+        assert_eq!(p.for_path("a.ufp").unwrap().priority, -100);
         assert_eq!(p.for_path("a.ufp").unwrap().postprocess, Postprocess::Always);
         assert_eq!(p.for_path("a.bgcode").unwrap().run, Run::Command(vec!["~/bgcode".into(), "-q".into()]));
 
@@ -786,7 +758,7 @@ postprocess = "never"
         let p = Processors::new(&config("")).unwrap();
         let md_proc = p.iter().find(|x| x.name == "gcode_metadata").unwrap();
         assert_eq!(md_proc.extension, None);
-        assert_eq!(md_proc.priority, METADATA_PRIORITY);
+        assert_eq!(md_proc.priority, -50);
         assert_eq!(md_proc.postprocess, Postprocess::Always);
         assert!(md_proc.is_gcode_metadata());
 
@@ -806,5 +778,43 @@ postprocess = "never"
 
         let off = Processors::new(&config("[processor.gcode_metadata]\nenabled = false\n")).unwrap();
         assert!(!off.iter().any(|x| x.name == "gcode_metadata"));
+    }
+
+    #[test]
+    fn presets_enable_disable_and_override_processors() {
+        // Default: ufp, gcode_3mf, bgcode, gcode_metadata are enabled; klipper_estimator is off.
+        let p = Processors::new(&config("")).unwrap();
+        let names: Vec<&str> = p.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, vec!["bgcode", "gcode_3mf", "ufp", "gcode_metadata"]);
+
+        // Disable built-in presets via [presets] and enable klipper_estimator.
+        let p2 = Processors::new(&config(
+            "[presets]\nufp = false\nbgcode = false\nklipper_estimator = true\n",
+        ))
+        .unwrap();
+        let names2: Vec<&str> = p2.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names2, vec!["gcode_3mf", "gcode_metadata", "klipper_estimator"]);
+        let est = p2.iter().find(|x| x.name == "klipper_estimator").unwrap();
+        assert_eq!(est.run, Run::Command(vec!["orrery-processor-estimator".into()]));
+        assert_eq!(est.priority, 0);
+        assert_eq!(est.postprocess, Postprocess::Always);
+        assert_eq!(est.timeout, Duration::from_secs(300));
+
+        // [processor.<name>] overrides fields of an enabled preset.
+        let p3 = Processors::new(&config(
+            "[presets]\nklipper_estimator = true\n[processor.klipper_estimator]\npriority = 5\npostprocess = \"upload\"\ntimeout = 120\n",
+        ))
+        .unwrap();
+        let est3 = p3.iter().find(|x| x.name == "klipper_estimator").unwrap();
+        assert_eq!(est3.priority, 5);
+        assert_eq!(est3.postprocess, Postprocess::Upload);
+        assert_eq!(est3.timeout, Duration::from_secs(120));
+
+        // Disabling a preset removes its built-in command; [processor.<name>] without command fails.
+        assert!(Processors::new(&config("[presets]\nufp = false\n[processor.ufp]\npriority = 10\n")).is_err());
+
+        // Invalid [presets] entries are rejected.
+        assert!(Processors::new(&config("[presets]\nbogus = true\n")).is_err());
+        assert!(Processors::new(&config("[presets]\nufp = \"yes\"\n")).is_err());
     }
 }
