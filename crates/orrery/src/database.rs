@@ -133,8 +133,16 @@ impl Database {
     pub fn open(config: &Config, paths: &Paths) -> Result<Self> {
         let section = config.section("database");
         section.get_bool("enable_database_debug", false)?;
-        let backup_interval = section.get_duration("backup_interval", DEFAULT_BACKUP_INTERVAL)?;
-        let backup_count_raw = section.get_int("backup_count", DEFAULT_BACKUP_COUNT)?;
+        let backup_interval = if section.has("backup_interval") {
+            section.get_duration("backup_interval", DEFAULT_BACKUP_INTERVAL)?
+        } else {
+            DEFAULT_BACKUP_INTERVAL
+        };
+        let backup_count_raw = if section.has("backup_count") {
+            section.get_int("backup_count", DEFAULT_BACKUP_COUNT)?
+        } else {
+            DEFAULT_BACKUP_COUNT
+        };
         let backup_count = usize::try_from(backup_count_raw).map_err(|_| {
             anyhow::anyhow!("[database] backup_count: expected a non-negative integer, got {backup_count_raw}")
         })?;
