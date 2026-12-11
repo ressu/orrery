@@ -37,11 +37,8 @@ pub fn run(toml_path: &Path, moonraker_conf: Option<&Path>, dry_run: bool) -> Re
         None => toml::Table::new(),
     };
 
-    let moonraker_disabled = old_table
-        .get("moonraker_compat")
-        .and_then(|t| t.get("enabled"))
-        .and_then(toml::Value::as_bool)
-        == Some(false);
+    let moonraker_disabled =
+        old_table.get("moonraker_compat").and_then(|t| t.get("enabled")).and_then(toml::Value::as_bool) == Some(false);
 
     let mut config = match moonraker_conf {
         Some(mc) if !moonraker_disabled => Config::load_optional(mc)?,
@@ -206,10 +203,9 @@ fn toml_value_to_edit_value(val: &toml::Value) -> Result<toml_edit::Value> {
         toml::Value::Integer(i) => Ok(toml_edit::Value::from(*i)),
         toml::Value::Float(f) => Ok(toml_edit::Value::from(*f)),
         toml::Value::Boolean(b) => Ok(toml_edit::Value::from(*b)),
-        toml::Value::Datetime(d) => d
-            .to_string()
-            .parse::<toml_edit::Value>()
-            .map_err(|e| anyhow::anyhow!("TOML datetime error: {e}")),
+        toml::Value::Datetime(d) => {
+            d.to_string().parse::<toml_edit::Value>().map_err(|e| anyhow::anyhow!("TOML datetime error: {e}"))
+        }
         toml::Value::Array(arr) => {
             let mut out = toml_edit::Array::new();
             for item in arr {

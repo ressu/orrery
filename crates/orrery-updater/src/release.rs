@@ -177,7 +177,12 @@ const RESTART: &str = "It takes effect when orrery restarts. If a print runs, wa
 /// orrery. `args` are orrery's options, for the preflight. `force` or an explicit `tag` also
 /// allows installing a release over a development build, and `force` reinstalls even when the
 /// latest version is already installed.
-pub async fn self_update(repo: Option<String>, tag: Option<String>, force: bool, args: &[String]) -> Result<(), String> {
+pub async fn self_update(
+    repo: Option<String>,
+    tag: Option<String>,
+    force: bool,
+    args: &[String],
+) -> Result<(), String> {
     let tag = tag.as_deref().map(normalize_tag);
     if !force
         && tag.is_none()

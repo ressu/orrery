@@ -889,9 +889,7 @@ async fn agent_config(app: Arc<App>, req: Request) -> ApiResult {
     if agent == GPIO && (section == "button" || section.starts_with("button ")) {
         return Ok(button_config(&app, &section));
     }
-    let own = section == agent
-        || section.starts_with(&format!("{agent} "))
-        || section == format!("agent {agent}");
+    let own = section == agent || section.starts_with(&format!("{agent} ")) || section == format!("agent {agent}");
     if !own {
         return Err(ApiError::bad_request(format!("Agent {agent} may not read the section [{section}]")));
     }
@@ -911,7 +909,8 @@ async fn agent_config(app: Arc<App>, req: Request) -> ApiResult {
     let options = app.config.section_json(&section);
     // The names of its named sections, such as `crowsnest` for `[update_manager crowsnest]`.
     let prefix = format!("{section} ");
-    let mut named: Vec<String> = app.config.section_names(&prefix).iter().map(|n| n[prefix.len()..].to_owned()).collect();
+    let mut named: Vec<String> =
+        app.config.section_names(&prefix).iter().map(|n| n[prefix.len()..].to_owned()).collect();
     if agent == "update_manager" && section == "update_manager" {
         for name in app.presets.update_manager_names() {
             if !named.iter().any(|n| n == name) {

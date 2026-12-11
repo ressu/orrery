@@ -372,7 +372,8 @@ mod tests {
     }
 
     fn store(dir: &Path) -> Database {
-        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
+        let paths =
+            Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
         Database::open(&Config::default(), &paths).unwrap()
     }
 

@@ -188,9 +188,7 @@ pub fn edit_section_file(path: &Path, section: &str, input: &str, merge: bool) -
     if let Some(text) = &old_text {
         let mut config = Config::default();
         config.parse_toml(text, path)?;
-        ConfigEdits::new(&config)?
-            .check_enabled()
-            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        ConfigEdits::new(&config)?.check_enabled().map_err(|e| anyhow::anyhow!("{}", e.message))?;
     }
 
     let section_table = parse_section_input(section, &segments, input)?;
@@ -214,7 +212,8 @@ pub fn edit_section_file(path: &Path, section: &str, input: &str, merge: bool) -
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent).map_err(|e| anyhow::anyhow!("Orrery can't create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| anyhow::anyhow!("Orrery can't create {}: {e}", parent.display()))?;
     }
     write_unchanged(path, known, &new_text).map_err(|e| anyhow::anyhow!("{}", e.message))?;
     Ok(true)
@@ -267,9 +266,8 @@ fn apply_section_edit(
     }
     let last = segments[segments.len() - 1];
     if merge && let Some(existing) = current.get_mut(last) {
-        let target = existing
-            .as_table_like_mut()
-            .ok_or_else(|| anyhow::anyhow!("orrery.toml's [{section}] isn't a table"))?;
+        let target =
+            existing.as_table_like_mut().ok_or_else(|| anyhow::anyhow!("orrery.toml's [{section}] isn't a table"))?;
         for (k, v) in new_table.iter() {
             target.insert(k, v.clone());
         }
@@ -678,13 +676,8 @@ mod tests {
         assert!(!changed_again);
 
         // Merge keeps existing keys and updates/adds new ones.
-        edit_section_file(
-            &path,
-            "update_manager.crowsnest",
-            "[update_manager.crowsnest]\nchannel = \"dev\"\n",
-            true,
-        )
-        .unwrap();
+        edit_section_file(&path, "update_manager.crowsnest", "[update_manager.crowsnest]\nchannel = \"dev\"\n", true)
+            .unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# Keep this comment."));
         let tbl: toml::Table = toml::from_str(&text).unwrap();
@@ -699,8 +692,13 @@ mod tests {
 
         // Rejects multi-section and wrong-section inputs.
         assert!(
-            edit_section_file(&path, "server", "[server]\nport = 7126\n[file_manager]\nqueue_gcode_uploads = true\n", false)
-                .is_err()
+            edit_section_file(
+                &path,
+                "server",
+                "[server]\nport = 7126\n[file_manager]\nqueue_gcode_uploads = true\n",
+                false
+            )
+            .is_err()
         );
         assert!(edit_section_file(&path, "server", "[file_manager]\nqueue_gcode_uploads = true\n", false).is_err());
         assert!(edit_section_file(&path, "", "port = 7126\n", false).is_err());

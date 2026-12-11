@@ -324,7 +324,8 @@ mod tests {
     fn setup(moonraker: &str, toml: &str, dir: &std::path::Path) -> (Config, Database) {
         let mut config = Config::parse(moonraker).unwrap();
         config.parse_toml(toml, std::path::Path::new("orrery.toml")).unwrap();
-        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
+        let paths =
+            Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
         let db = Database::open(&config, &paths).unwrap();
         (config, db)
     }

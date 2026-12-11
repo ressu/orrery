@@ -272,7 +272,8 @@ mod tests {
     use serde_json::Value;
 
     async fn app(dir: &Path) -> Arc<App> {
-        let paths = Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
+        let paths =
+            Paths { data: dir.to_path_buf(), config_file: dir.join("moonraker.conf"), log_file: None, database: None };
         App::new(Config::parse("[server]\n").unwrap(), paths).unwrap()
     }
 

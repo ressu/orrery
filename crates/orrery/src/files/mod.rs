@@ -694,7 +694,11 @@ impl FileManager {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Err(e) = move_path(&prev_cache, &new_cache) {
-                tracing::info!("Error moving cached gcode dir from {} to {}: {e}", prev_cache.display(), new_cache.display());
+                tracing::info!(
+                    "Error moving cached gcode dir from {} to {}: {e}",
+                    prev_cache.display(),
+                    new_cache.display()
+                );
             }
         }
         if !moved.is_empty() {
@@ -725,7 +729,11 @@ impl FileManager {
                 let _ = std::fs::create_dir_all(parent);
             }
             if let Err(e) = move_path(&prev_cache, &new_cache) {
-                tracing::info!("Error moving cached gcode from {} to {}: {e}", prev_cache.display(), new_cache.display());
+                tracing::info!(
+                    "Error moving cached gcode from {} to {}: {e}",
+                    prev_cache.display(),
+                    new_cache.display()
+                );
             }
         } else {
             let _ = std::fs::remove_file(&new_cache);
@@ -1059,7 +1067,8 @@ async fn read_and_place(
         if proc.extension.is_none() && format_proc.is_some() && !cache.is_file() {
             continue;
         }
-        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
+        let current_input =
+            if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
         let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
         let output = proc.process(&current_input, &work, &app.paths.data).await?;
         let placed = place::place(output, &work.dir, Some(&cache), folder, &base)?;
@@ -1383,12 +1392,10 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
             return Ok(ReprocessOutcome::Deferred);
         }
         if opts.track_active {
-            fm.set_active_processor(Some(ActiveProcessor {
-                filename: rel.to_owned(),
-                processor: proc.name.clone(),
-            }));
+            fm.set_active_processor(Some(ActiveProcessor { filename: rel.to_owned(), processor: proc.name.clone() }));
         }
-        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
+        let current_input =
+            if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
         let work = match work::WorkDir::new(&app.paths.data) {
             Ok(w) => w,
             Err(e) => {
@@ -1397,7 +1404,10 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
                         save_processor_state(&mut md, &done, &failures);
                         fm.store_metadata(&app.database, rel, md);
                     }
-                    return Err(ApiError::new(500, format!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name)));
+                    return Err(ApiError::new(
+                        500,
+                        format!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name),
+                    ));
                 }
                 tracing::warn!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name);
                 continue;
@@ -1585,7 +1595,12 @@ pub fn register_endpoints(app: &Arc<App>) {
         r.register("/server/files/move", &[RequestType::Post], Transports::All, handler(move_copy));
         r.register("/server/files/copy", &[RequestType::Post], Transports::All, handler(move_copy));
         r.register("/server/files/zip", &[RequestType::Post], Transports::All, handler(zip_files));
-        r.register("/server/files/delete_file", &[RequestType::Delete], Transports::WebsocketOnly, handler(delete_request));
+        r.register(
+            "/server/files/delete_file",
+            &[RequestType::Delete],
+            Transports::WebsocketOnly,
+            handler(delete_request),
+        );
     }
     analysis::register_endpoints(app);
 }
@@ -1748,16 +1763,9 @@ fn collect_printable_files(fm: &FileManager, start: &Path) -> Vec<String> {
 
 async fn process_files(app: Arc<App>, req: Request) -> ApiResult {
     let fm = &app.files;
-    let filename = if req.args.get("filename").is_some_and(|v| !v.is_null()) {
-        Some(req.args.str("filename")?)
-    } else {
-        None
-    };
-    let path = if req.args.get("path").is_some_and(|v| !v.is_null()) {
-        Some(req.args.str("path")?)
-    } else {
-        None
-    };
+    let filename =
+        if req.args.get("filename").is_some_and(|v| !v.is_null()) { Some(req.args.str("filename")?) } else { None };
+    let path = if req.args.get("path").is_some_and(|v| !v.is_null()) { Some(req.args.str("path")?) } else { None };
     let all = req.args.opt_bool("all")?.unwrap_or(false);
     let force = req.args.opt_bool("force")?.unwrap_or(true);
     let processors = req.args.opt_list("processors")?;
@@ -1811,9 +1819,7 @@ async fn process_files(app: Arc<App>, req: Request) -> ApiResult {
                 if !matches_any {
                     continue;
                 }
-                if !force
-                    && let Some(md) = fm.stored_metadata(&rel)
-                {
+                if !force && let Some(md) = fm.stored_metadata(&rel) {
                     let done: Vec<&str> = md
                         .get("file_processors")
                         .and_then(Value::as_array)
@@ -1831,12 +1837,7 @@ async fn process_files(app: Arc<App>, req: Request) -> ApiResult {
                         continue;
                     }
                 }
-                if fm.enqueue_process_job(ProcessJob {
-                    rel,
-                    explicit: true,
-                    force,
-                    processors: processors.clone(),
-                }) {
+                if fm.enqueue_process_job(ProcessJob { rel, explicit: true, force, processors: processors.clone() }) {
                     queued += 1;
                 }
             }
@@ -2260,8 +2261,12 @@ mod tests {
     #[test]
     fn request_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let cfg = Config::parse("").unwrap();
         let presets = crate::presets::Presets::from_config(&cfg, false).unwrap();
         let fm = FileManager::new(&cfg, &paths, &presets).unwrap();
@@ -2281,7 +2286,12 @@ mod tests {
     async fn listing_text_matches_listing_values() {
         use crate::server::App;
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let fm = &app.files;
         let gcodes = fm.gcodes_dir().to_path_buf();
@@ -2355,7 +2365,12 @@ mod tests {
 
         let count: usize = std::env::var("ORRERY_BENCH_FILES").ok().and_then(|n| n.parse().ok()).unwrap_or(750);
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join(".thumbs")).unwrap();
@@ -2420,7 +2435,12 @@ mod tests {
         use crate::server::App;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join("sub")).unwrap();
@@ -2451,7 +2471,12 @@ mod tests {
         use crate::server::App;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths = Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("x.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let gcodes = app.files.gcodes_dir().to_path_buf();
         std::fs::create_dir_all(gcodes.join("sub")).unwrap();

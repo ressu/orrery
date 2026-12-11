@@ -228,7 +228,9 @@ pub fn parse_command(section: &str, value: Option<Value>) -> anyhow::Result<Opti
             }
         }
         Some(other) => {
-            anyhow::bail!("[{section}] command: expected the program, or a list of the program and its arguments, got {other}")
+            anyhow::bail!(
+                "[{section}] command: expected the program, or a list of the program and its arguments, got {other}"
+            )
         }
     }
 }
@@ -340,13 +342,10 @@ pub async fn run_command(
     if !stderr.is_empty() {
         tracing::info!("{label}: {stderr}");
     }
-    let output: Output = serde_json::from_slice(&stdout)
-        .map_err(|e| format!("{label} printed no result Orrery can read: {e}"))?;
+    let output: Output =
+        serde_json::from_slice(&stdout).map_err(|e| format!("{label} printed no result Orrery can read: {e}"))?;
     if output.version.is_some_and(|v| v != OUTPUT_VERSION) {
-        return Err(format!(
-            "{label} gave a result of version {:?}; Orrery reads {OUTPUT_VERSION}",
-            output.version
-        ));
+        return Err(format!("{label} gave a result of version {:?}; Orrery reads {OUTPUT_VERSION}", output.version));
     }
     Ok(output)
 }

@@ -542,8 +542,12 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let app = App::new(Config::parse("[server]\n").unwrap(), paths).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -582,8 +586,12 @@ mod tests {
         use crate::server::Paths;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let mut config = Config::parse("[server]\n").unwrap();
         config.parse_toml("[authorization.users]\nadmin = [\"alice\"]\n", std::path::Path::new("orrery.toml")).unwrap();
         let app = App::new(config, paths).unwrap();
@@ -610,8 +618,12 @@ mod tests {
         use crate::server::Paths;
 
         let dir = tempfile::tempdir().unwrap();
-        let paths =
-            Paths { data: dir.path().to_path_buf(), config_file: dir.path().join("moonraker.conf"), log_file: None, database: None };
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
         let app =
             App::new(Config::parse("[server]\n[authorization]\ntrusted_clients: 127.0.0.1\n").unwrap(), paths).unwrap();
         let peer = SocketAddr::from(([127, 0, 0, 1], 12345));

@@ -90,9 +90,7 @@ pub fn known_estimator_asset_for(os: &str, arch: &str) -> Option<&'static str> {
 
 /// Maps `(os, arch)` to the release asset name for `klipper_estimator`.
 pub fn estimator_asset_for(os: &str, arch: &str) -> String {
-    known_estimator_asset_for(os, arch)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("klipper_estimator_{arch}"))
+    known_estimator_asset_for(os, arch).map(str::to_owned).unwrap_or_else(|| format!("klipper_estimator_{arch}"))
 }
 
 pub fn estimator_default_asset() -> String {
@@ -184,12 +182,12 @@ fn parse_analysis_section(config: &Config) -> Result<AnalysisCompat> {
     let (platform, platform_asset) = parse_analysis_platform("analysis", &s.get_str("platform", "auto"))?;
     let timeout = validate_analysis_timeout("analysis", s.get_float("estimator_timeout", ESTIMATOR_DEFAULT_TIMEOUT)?)?;
     let auto_analysis = s.get_bool("enable_auto_analysis", false)?;
-    let estimator_updates = if config.section_json("analysis").is_some_and(|m| m.contains_key("enable_estimator_updates"))
-    {
-        Some(s.get_bool("enable_estimator_updates", true)?)
-    } else {
-        None
-    };
+    let estimator_updates =
+        if config.section_json("analysis").is_some_and(|m| m.contains_key("enable_estimator_updates")) {
+            Some(s.get_bool("enable_estimator_updates", true)?)
+        } else {
+            None
+        };
     let estimator_config = {
         let cfg = s.get_str("estimator_config", "");
         if cfg.is_empty() { None } else { Some(cfg) }
@@ -284,10 +282,7 @@ impl Presets {
             let section = config.section("presets");
             for key in map.keys() {
                 let Some(preset) = list.iter_mut().find(|p| p.name == key) else {
-                    bail!(
-                        "[presets] {key}: unknown preset (available: {})",
-                        PRESET_NAMES.join(", ")
-                    );
+                    bail!("[presets] {key}: unknown preset (available: {})", PRESET_NAMES.join(", "));
                 };
                 preset.enabled = section.get_bool(key, preset.enabled)?;
                 if preset.name == "klipper_estimator" {
@@ -331,18 +326,12 @@ impl Presets {
 
     /// Active presets that define a `[processor.<name>]`.
     pub fn processors(&self) -> impl Iterator<Item = (&'static str, &PresetProcessor)> {
-        self.list
-            .iter()
-            .filter(|p| p.enabled)
-            .filter_map(|p| p.processor.as_ref().map(|proc| (p.name, proc)))
+        self.list.iter().filter(|p| p.enabled).filter_map(|p| p.processor.as_ref().map(|proc| (p.name, proc)))
     }
 
     /// Names of active presets that define an `[update_manager.<name>]`.
     pub fn update_manager_names(&self) -> impl Iterator<Item = &'static str> {
-        self.list
-            .iter()
-            .filter(|p| p.enabled && p.update_manager.is_some())
-            .map(|p| p.name)
+        self.list.iter().filter(|p| p.enabled && p.update_manager.is_some()).map(|p| p.name)
     }
 
     /// Generated `[update_manager.<name>]` options and trusted-key list for an active preset.
@@ -438,7 +427,8 @@ mod tests {
         assert!(!trusted.contains(&"repo".to_string()));
 
         // Explicit [presets] klipper_estimator = false in orrery.toml overrides [analysis].
-        let p_off = parse("[analysis]\nenable_auto_analysis: True\n", "[presets]\nklipper_estimator = false\n").unwrap();
+        let p_off =
+            parse("[analysis]\nenable_auto_analysis: True\n", "[presets]\nklipper_estimator = false\n").unwrap();
         assert!(!p_off.is_enabled("klipper_estimator"));
     }
 

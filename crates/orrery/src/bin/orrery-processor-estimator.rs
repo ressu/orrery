@@ -110,13 +110,9 @@ fn run_to_value(cli: &Cli) -> Result<serde_json::Value> {
         if cli.config_file.is_some() {
             bail!("klipper_estimator config file {} does not exist", config_file.display());
         }
-        bail!(
-            "klipper_estimator config file {} does not exist (waiting for Klippy Ready?)",
-            config_file.display()
-        );
+        bail!("klipper_estimator config file {} does not exist (waiting for Klippy Ready?)", config_file.display());
     }
-    fs::create_dir_all(&cli.work_dir)
-        .with_context(|| format!("creating work dir {}", cli.work_dir.display()))?;
+    fs::create_dir_all(&cli.work_dir).with_context(|| format!("creating work dir {}", cli.work_dir.display()))?;
 
     let output_name = "output.gcode";
     let work_gcode = cli.work_dir.join(output_name);
@@ -142,12 +138,8 @@ fn run_to_value(cli: &Cli) -> Result<serde_json::Value> {
     let gcode_text = orrery::files::metadata::read_head_and_tail(&work_gcode)?;
     let mut estimated_time = orrery::files::metadata::extract_estimated_time_from_str(&gcode_text);
     if estimated_time.is_none() {
-        let est_out = Command::new(&estimator)
-            .arg("--config_file")
-            .arg(&config_file)
-            .arg("estimate")
-            .arg(&work_gcode)
-            .output();
+        let est_out =
+            Command::new(&estimator).arg("--config_file").arg(&config_file).arg("estimate").arg(&work_gcode).output();
         if let Ok(out) = est_out
             && out.status.success()
         {
@@ -191,7 +183,8 @@ mod tests {
         let cli_bad = Cli::parse_from(["orrery-processor-estimator", "--platform", "bogus", "in.gcode", "work"]);
         assert!(resolve_estimator(&cli_bad, dir.path()).is_err());
 
-        let cli_cfg = Cli::parse_from(["orrery-processor-estimator", "--config-file", "custom.json", "in.gcode", "work"]);
+        let cli_cfg =
+            Cli::parse_from(["orrery-processor-estimator", "--config-file", "custom.json", "in.gcode", "work"]);
         assert_eq!(resolve_config_file(&cli_cfg, dir.path()).unwrap(), dir.path().join("config/custom.json"));
     }
 

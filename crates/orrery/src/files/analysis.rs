@@ -76,16 +76,11 @@ fn inspect_estimator(app: &App) -> EstimatorInfo {
         return EstimatorInfo { executable: None, config_path: default_cfg, using_default_config: true };
     };
     let cmd = proc.command_args().unwrap_or(&[]);
-    let is_wrapper = cmd
-        .first()
-        .and_then(|p| Path::new(p).file_name())
-        .is_some_and(|n| n == "orrery-processor-estimator");
+    let is_wrapper =
+        cmd.first().and_then(|p| Path::new(p).file_name()).is_some_and(|n| n == "orrery-processor-estimator");
 
     if !is_wrapper {
-        let exe = cmd
-            .first()
-            .and_then(|p| crate::expand_home(Path::new(p)).ok())
-            .and_then(|p| find_in_path(&p));
+        let exe = cmd.first().and_then(|p| crate::expand_home(Path::new(p)).ok()).and_then(|p| find_in_path(&p));
         let mut config_arg: Option<String> = None;
         let mut i = 1;
         while i < cmd.len() {

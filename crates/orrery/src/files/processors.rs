@@ -142,11 +142,7 @@ impl Processors {
                 if ext[1..].split('.').any(str::is_empty) {
                     bail!("[processor.{name}] extension: expected a file extension such as \".{name}\", got {ext:?}");
                 }
-                if GCODE_EXTS.contains(&ext.as_str()) {
-                    None
-                } else {
-                    Some(ext)
-                }
+                if GCODE_EXTS.contains(&ext.as_str()) { None } else { Some(ext) }
             } else {
                 None
             };
@@ -526,7 +522,10 @@ mod tests {
         assert_eq!(p.for_path("a.ufp").unwrap().timeout, Duration::from_secs(60));
         assert_eq!(p.for_path("a.ufp").unwrap().priority, -100);
         assert_eq!(p.for_path("a.ufp").unwrap().postprocess, Postprocess::Always);
-        assert_eq!(p.for_path("a.bgcode").unwrap().run, ProcessorCommand::Command(vec!["~/bgcode".into(), "-q".into()]));
+        assert_eq!(
+            p.for_path("a.bgcode").unwrap().run,
+            ProcessorCommand::Command(vec!["~/bgcode".into(), "-q".into()])
+        );
 
         let off = processors("[processor.ufp]\nenabled = false\n").unwrap();
         assert!(off.for_path("a.ufp").is_none());
@@ -545,7 +544,9 @@ mod tests {
         assert!(err("[processor.x]\nextension = \".x\"\n").contains("command is missing"));
         assert!(err("[processor.x]\n").contains("command is missing"));
         assert!(err("[processor.x]\nextension = \"x\"\ncommand = \"x\"\n").contains("with its dot"));
-        assert!(err("[processor.x]\nextension = \".tar..gz\"\ncommand = \"x\"\n").contains("expected a file extension"));
+        assert!(
+            err("[processor.x]\nextension = \".tar..gz\"\ncommand = \"x\"\n").contains("expected a file extension")
+        );
         // Explicit `.gcode` (or other G-code extensions) is normalized to a G-code processor (`extension: None`).
         let gcode_proc = processors("[processor.x]\nextension = \".gcode\"\ncommand = \"x\"\n").unwrap();
         assert_eq!(gcode_proc.list.iter().find(|p| p.name == "x").unwrap().extension, None);
@@ -815,10 +816,7 @@ postprocess = "never"
         assert_eq!(names, vec!["bgcode", "gcode_3mf", "ufp", "gcode_metadata"]);
 
         // Disable built-in presets via [presets] and enable klipper_estimator.
-        let p2 = processors(
-            "[presets]\nufp = false\nbgcode = false\nklipper_estimator = true\n",
-        )
-        .unwrap();
+        let p2 = processors("[presets]\nufp = false\nbgcode = false\nklipper_estimator = true\n").unwrap();
         let names2: Vec<&str> = p2.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names2, vec!["gcode_3mf", "gcode_metadata", "klipper_estimator"]);
         let est = p2.iter().find(|x| x.name == "klipper_estimator").unwrap();

@@ -2137,7 +2137,8 @@ mod tests {
         assert_ne!(mode & 0o110, 0, "installed estimator must be executable: {mode:#o}");
         assert!(est_dir.join("default_estimator_cfg.json").is_file());
 
-        let info: Value = serde_json::from_str(&std::fs::read_to_string(est_dir.join("release_info.json")).unwrap()).unwrap();
+        let info: Value =
+            serde_json::from_str(&std::fs::read_to_string(est_dir.join("release_info.json")).unwrap()).unwrap();
         assert_eq!(info["project_owner"], "Annex-Engineering");
         assert_eq!(info["project_name"], "klipper_estimator");
         assert_eq!(info["version"], "v3.7.3");

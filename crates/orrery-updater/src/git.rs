@@ -1068,7 +1068,10 @@ pub(crate) mod tests {
         links.unknown = vec!["klippy/extras/auto_tap.py".into(), "klippy/extras/notes.txt".into()];
         s.set_plugins("Kalico", &links);
         assert_eq!(s.anomalies, ["Unofficial remote url: x"]);
-        assert_eq!(s.warnings, ["klippy/extras/auto_tap.py isn't part of Kalico, and Orrery doesn't track updates for it."]);
+        assert_eq!(
+            s.warnings,
+            ["klippy/extras/auto_tap.py isn't part of Kalico, and Orrery doesn't track updates for it."]
+        );
         assert_eq!(s.untracked, ["klippy/extras/auto_tap.py"]);
         assert_eq!(s.plugin_links["led_effect"], ["klippy/extras/led_effect.py"]);
     }
