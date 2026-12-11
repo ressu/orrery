@@ -120,6 +120,12 @@ impl ServerProcess {
         format!("ws://127.0.0.1:{}/websocket", self.port)
     }
 
+    /// Stops the server process and waits for it to exit.
+    pub async fn stop(mut self) {
+        let _ = self.child.kill().await;
+        let _ = self.child.wait().await;
+    }
+
     async fn wait_listening(&mut self, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         let client = crate::http_client();

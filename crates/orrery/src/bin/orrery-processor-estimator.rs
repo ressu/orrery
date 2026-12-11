@@ -131,7 +131,7 @@ fn run_to_value(cli: &Cli) -> Result<serde_json::Value> {
         .output()
         .with_context(|| format!("running {}", estimator.display()))?;
     if !status.status.success() {
-        let stderr = String::from_utf8_lossy(&status.stderr).trim().to_owned();
+        let stderr = orrery::files::work::sanitize_stderr(&status.stderr);
         if stderr.is_empty() {
             bail!("{} failed with {}", estimator.display(), status.status);
         } else {
@@ -230,5 +230,40 @@ mod tests {
         assert_eq!(out["metadata"]["estimated_time"], json!(62.5));
         assert!(!fs::read_to_string(&input).unwrap().contains("klipper_estimator"));
         assert!(fs::read_to_string(work.join("output.gcode")).unwrap().contains("klipper_estimator"));
+    }
+
+    #[test]
+    fn sanitizes_and_caps_estimator_stderr_on_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let cfg_dir = data.join("config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(cfg_dir.join("est.json"), "{}").unwrap();
+
+        let mock = dir.path().join("mock_est_panic");
+        fs::write(
+            &mock,
+            "#!/bin/sh\nprintf '\\0\\0\\0\\0'\nhead -c 4096 /dev/zero\nprintf 'panic: '%s'\\n' \"$(printf 'x%.0s' $(seq 1 1000))\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let input = dir.path().join("broken.gcode");
+        fs::write(&input, "G28\n").unwrap();
+        let work = data.join(".orrery-work/tool-1-1");
+        let cli = Cli::parse_from([
+            "orrery-processor-estimator",
+            "--estimator",
+            mock.to_str().unwrap(),
+            "--config-file",
+            "est.json",
+            input.to_str().unwrap(),
+            work.to_str().unwrap(),
+        ]);
+        let err = run_to_value(&cli).unwrap_err().to_string();
+        assert!(!err.contains('\0'));
+        assert!(err.len() <= 512, "stderr error too long: {}", err.len());
+        assert!(err.ends_with("... (truncated)"));
     }
 }

@@ -85,7 +85,7 @@ impl Orrery {
                 panic!("{e:#}; its data folder is kept: {}", path.display());
             }
         };
-        let running = Running { server, klippy, data: Some(data) };
+        let running = Running { server: Some(server), klippy, data: Some(data) };
         if running.klippy.is_some() {
             running.wait_klippy_ready().await;
         }
@@ -96,15 +96,19 @@ impl Orrery {
 /// A running Orrery. Stopped when dropped. If the test failed, its data folder, with Orrery's
 /// log, is kept, and the test's output says where.
 pub struct Running {
-    server: ServerProcess,
+    server: Option<ServerProcess>,
     klippy: Option<FakeKlippy>,
     data: Option<DataDir>,
 }
 
 impl Running {
+    fn server(&self) -> &ServerProcess {
+        self.server.as_ref().expect("the server is running")
+    }
+
     /// A new websocket connection.
     pub async fn ws(&self) -> RpcClient {
-        RpcClient::connect(&self.server.ws_url()).await.expect("connecting to the websocket")
+        RpcClient::connect(&self.server().ws_url()).await.expect("connecting to the websocket")
     }
 
     /// A new connection to the unix socket, `comms/moonraker.sock`.
@@ -117,7 +121,39 @@ impl Running {
     /// An HTTP client. It calls methods by name with Moonraker's routes, from
     /// `conformance/http_routes.json`, and sends the requests a test spells out.
     pub fn http(&self) -> HttpClient {
-        HttpClient::new(self.server.base_url(), routes().unwrap_or_else(|e| panic!("{e:#}")))
+        HttpClient::new(self.server().base_url(), routes().unwrap_or_else(|e| panic!("{e:#}")))
+    }
+
+    /// Stops and restarts Orrery against the same data folder (and fake Klippy, if any).
+    pub async fn restart(mut self) -> Self {
+        let old = self.server.take().expect("the server is running");
+        let port = old.port;
+        old.stop().await;
+
+        let data = self.data.as_ref().expect("the data folder");
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data.path().join("logs/stdout.log"))
+            .expect("opening stdout.log");
+        let mut cmd = Command::new(orrery_bin());
+        cmd.arg("-d")
+            .arg(data.path())
+            .env("TMPDIR", data.path().join("tmp"))
+            .stdout(Stdio::from(log.try_clone().expect("copying the log handle")))
+            .stderr(Stdio::from(log));
+        let server = match ServerProcess::start(cmd, "orrery", port).await {
+            Ok(server) => server,
+            Err(e) => {
+                let path = self.data.take().expect("the data folder").dir.keep();
+                panic!("{e:#}; its data folder is kept: {}", path.display());
+            }
+        };
+        self.server = Some(server);
+        if self.klippy.is_some() {
+            self.wait_klippy_ready().await;
+        }
+        self
     }
 
     /// A test agent: a connection over the unix socket that identifies as the agent `name`,

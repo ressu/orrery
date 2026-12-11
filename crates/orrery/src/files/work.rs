@@ -20,6 +20,60 @@ pub const DEFAULT_TIMEOUT: f64 = 300.0;
 /// Maximum stdout/stderr bytes read from an external tool command.
 const MAX_TOOL_OUTPUT: u64 = 16 * 1024 * 1024;
 
+/// Maximum byte length of sanitized tool `stderr` output kept in error messages and logs.
+const MAX_STDERR_BYTES: usize = 512;
+const STDERR_TRUNCATED_SUFFIX: &str = "... (truncated)";
+
+/// Strips NUL bytes and non-printable control characters (keeping `\n` and `\t`), trims
+/// surrounding whitespace, and caps output at [`MAX_STDERR_BYTES`] bytes.
+pub fn sanitize_stderr(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    let mut started = false;
+
+    let mut push_char = |ch: char| -> bool {
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            return true;
+        }
+        if !started && ch.is_whitespace() {
+            return true;
+        }
+        started = true;
+        if out.len() + ch.len_utf8() > MAX_STDERR_BYTES {
+            truncated = true;
+            return false;
+        }
+        out.push(ch);
+        true
+    };
+
+    'outer: for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            if !push_char(ch) {
+                break 'outer;
+            }
+        }
+        if !chunk.invalid().is_empty() && !push_char('\u{FFFD}') {
+            break 'outer;
+        }
+    }
+
+    let trimmed_len = out.trim_end().len();
+    out.truncate(trimmed_len);
+    if truncated {
+        let cap = MAX_STDERR_BYTES - STDERR_TRUNCATED_SUFFIX.len();
+        let mut cut = out.len().min(cap);
+        while !out.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        out.truncate(cut);
+        let trimmed = out.trim_end().len();
+        out.truncate(trimmed);
+        out.push_str(STDERR_TRUNCATED_SUFFIX);
+    }
+    out
+}
+
 /// Global concurrency limit of 1 for heavy file processors (built-in format unpackers via
 /// [`low_priority`] and external commands via [`run_command`]) so concurrent uploads or watch
 /// events never spawn multiple heavy tools simultaneously.
@@ -278,7 +332,7 @@ pub async fn run_command(
     if stdout.len() as u64 > MAX_TOOL_OUTPUT {
         return Err(format!("{label} printed too much output"));
     }
-    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+    let stderr = sanitize_stderr(&stderr_bytes);
     if !status.success() {
         let status = status.code().map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"));
         return Err(if stderr.is_empty() { format!("{label} failed with {status}") } else { stderr });
@@ -356,5 +410,32 @@ mod tests {
         a.unwrap().unwrap();
         b.unwrap().unwrap();
         assert_eq!(max_active.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sanitize_stderr_strips_nul_and_control_chars() {
+        assert_eq!(sanitize_stderr(b""), "");
+        assert_eq!(sanitize_stderr(b"\0\0\x01\x02 \n\t\x1f\0"), "");
+        assert_eq!(sanitize_stderr(b"\0\0\x07error:\n\tbad\x1b[31m line\0\r\n"), "error:\n\tbad[31m line");
+        let mut nul_flood = vec![0u8; 64 * 1024];
+        nul_flood.extend_from_slice(b"panic: corrupted gcode\0\0");
+        assert_eq!(sanitize_stderr(&nul_flood), "panic: corrupted gcode");
+    }
+
+    #[test]
+    fn sanitize_stderr_caps_long_output_and_preserves_utf8_boundaries() {
+        let exact = vec![b'x'; MAX_STDERR_BYTES];
+        assert_eq!(sanitize_stderr(&exact).len(), MAX_STDERR_BYTES);
+
+        let multi_kb = vec![b'a'; 8192];
+        let sanitized = sanitize_stderr(&multi_kb);
+        assert!(sanitized.len() <= MAX_STDERR_BYTES);
+        assert!(sanitized.ends_with(STDERR_TRUNCATED_SUFFIX));
+
+        // Multi-byte UTF-8 characters ('é' is 2 bytes, '🦀' is 4 bytes) must not split mid-char.
+        let utf8_flood = "🦀".repeat(200);
+        let sanitized_utf8 = sanitize_stderr(utf8_flood.as_bytes());
+        assert!(sanitized_utf8.len() <= MAX_STDERR_BYTES);
+        assert!(sanitized_utf8.ends_with(STDERR_TRUNCATED_SUFFIX));
     }
 }

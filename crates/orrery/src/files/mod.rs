@@ -40,6 +40,11 @@ const METADATA_NAMESPACE: &str = "gcode_metadata";
 /// metadata; `file_info` says it as the `reason` the file can't be printed.
 const READ_ERROR: &str = "_read_error";
 
+/// The stored metadata's key for processors that failed on a file, keyed by processor name.
+/// Clients don't see it; automatic background/scan and `start_print` runs skip failed
+/// processors until `metascan`, `server.files.process`, or file replacement clears it.
+const PROCESSOR_FAILURES: &str = "_processor_failures";
+
 /// What a URL path segment keeps unescaped: RFC 3986's unreserved characters.
 const SEGMENT: &percent_encoding::AsciiSet =
     &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
@@ -281,11 +286,13 @@ impl FileManager {
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
+        let failed = md.get(PROCESSOR_FAILURES).and_then(Value::as_object);
         if self.processors.iter().any(|p| {
             self.processors.applies_to(p, rel)
                 && p.priority >= 0
                 && p.postprocess.runs_on_upload()
                 && !done.contains(&p.name.as_str())
+                && !failed.is_some_and(|f| f.contains_key(&p.name))
         }) {
             self.enqueue_process_job(ProcessJob {
                 rel: rel.to_owned(),
@@ -1240,6 +1247,15 @@ pub(crate) async fn reprocess_file_sync(
     Ok(md)
 }
 
+fn save_processor_state(md: &mut Map<String, Value>, done: &[String], failures: &Map<String, Value>) {
+    md.insert("file_processors".into(), json!(done));
+    if failures.is_empty() {
+        md.remove(PROCESSOR_FAILURES);
+    } else {
+        md.insert(PROCESSOR_FAILURES.into(), Value::Object(failures.clone()));
+    }
+}
+
 /// Runs eligible processors on `rel` in priority order.
 async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Result<ReprocessOutcome, ApiError> {
     let fm = &app.files;
@@ -1264,7 +1280,7 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
     let thumbs = folder.join(".thumbs");
     let _own = fm.own_change(&[&thumbs]);
 
-    let (mut md, mut done) = if opts.force {
+    let (mut md, mut done, mut failures) = if opts.force {
         fm.remove_file_metadata(&app.database, rel);
         let _ = std::fs::remove_file(fm.cache_path(rel));
         let info = fm.path_info(&full, "gcodes").map_err(|e| ApiError::new(500, e.to_string()))?;
@@ -1274,7 +1290,7 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
         md.insert("uuid".into(), json!(uuid::Uuid::new_v4().to_string()));
         md.insert("print_start_time".into(), Value::Null);
         md.insert("job_id".into(), Value::Null);
-        (md, Vec::new())
+        (md, Vec::new(), Map::new())
     } else {
         let Some(md) = fm.stored_metadata(rel) else { return Ok(ReprocessOutcome::Done(false)) };
         if let Some(err) = md.get(READ_ERROR).and_then(Value::as_str) {
@@ -1288,7 +1304,8 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
             .and_then(Value::as_array)
             .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
             .unwrap_or_default();
-        (md, done)
+        let failures = md.get(PROCESSOR_FAILURES).and_then(Value::as_object).cloned().unwrap_or_default();
+        (md, done, failures)
     };
 
     let format_proc = fm.processors.for_path(rel).cloned();
@@ -1300,6 +1317,9 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
                 return false;
             }
             if !opts.force && done.iter().any(|d| d == &p.name) {
+                return false;
+            }
+            if !opts.force && !opts.explicit && failures.contains_key(&p.name) {
                 return false;
             }
             if opts.explicit {
@@ -1348,12 +1368,13 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
     let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let base = if format_proc.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
     let mut changed = false;
+    let mut failures_changed = false;
     let sync_strict = opts.explicit && !opts.defer_if_printing;
 
     for proc in to_run {
         if opts.defer_if_printing && is_printing(app) {
-            if changed || opts.force {
-                md.insert("file_processors".into(), json!(done));
+            if changed || failures_changed || opts.force {
+                save_processor_state(&mut md, &done, &failures);
                 fm.store_metadata(&app.database, rel, md);
             }
             if opts.track_active {
@@ -1372,8 +1393,8 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
             Ok(w) => w,
             Err(e) => {
                 if sync_strict {
-                    if changed || opts.force {
-                        md.insert("file_processors".into(), json!(done));
+                    if changed || failures_changed || opts.force {
+                        save_processor_state(&mut md, &done, &failures);
                         fm.store_metadata(&app.database, rel, md);
                     }
                     return Err(ApiError::new(500, format!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name)));
@@ -1386,11 +1407,11 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
         let output = match proc.process_with_command(&current_input, &work, &app.paths.data, cmd_override).await {
             Ok(o) => o,
             Err(e) => {
+                failures.insert(proc.name.clone(), json!(e));
+                failures_changed = true;
                 if sync_strict {
-                    if changed || opts.force {
-                        md.insert("file_processors".into(), json!(done));
-                        fm.store_metadata(&app.database, rel, md);
-                    }
+                    save_processor_state(&mut md, &done, &failures);
+                    fm.store_metadata(&app.database, rel, md);
                     return Err(ApiError::new(500, e));
                 }
                 tracing::warn!("[processor.{}] failed on {rel}: {e}", proc.name);
@@ -1400,11 +1421,11 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
         let placed = match place::place(output, &work.dir, Some(&cache), &folder, &base) {
             Ok(p) => p,
             Err(e) => {
+                failures.insert(proc.name.clone(), json!(e));
+                failures_changed = true;
                 if sync_strict {
-                    if changed || opts.force {
-                        md.insert("file_processors".into(), json!(done));
-                        fm.store_metadata(&app.database, rel, md);
-                    }
+                    save_processor_state(&mut md, &done, &failures);
+                    fm.store_metadata(&app.database, rel, md);
                     return Err(ApiError::new(500, e));
                 }
                 tracing::warn!("[processor.{}] failed to place output for {rel}: {e}", proc.name);
@@ -1412,14 +1433,17 @@ async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Re
             }
         };
         merge_placed_output(&mut md, &mut done, &proc, placed);
+        if failures.remove(&proc.name).is_some() {
+            failures_changed = true;
+        }
         changed = true;
     }
 
     if opts.track_active {
         fm.set_active_processor(None);
     }
-    if changed || opts.force {
-        md.insert("file_processors".into(), json!(done));
+    if changed || failures_changed || opts.force {
+        save_processor_state(&mut md, &done, &failures);
         fm.store_metadata(&app.database, rel, md);
     }
     Ok(ReprocessOutcome::Done(changed || opts.force))
