@@ -9,11 +9,12 @@ mod bgcode;
 pub mod http;
 mod metadata;
 pub mod place;
+pub mod processors;
 pub mod readers;
 mod watch;
 pub mod work;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -88,6 +89,10 @@ pub struct FileManager {
     next_own_change: AtomicU64,
     /// `[reader.<name>]`: the formats other than gcode that Orrery prints.
     pub readers: readers::Readers,
+    /// `[processor.<name>]`: external tools that transform gcode or enrich metadata.
+    pub processors: processors::Processors,
+    processor_tx: tokio::sync::mpsc::UnboundedSender<String>,
+    processor_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
 
 #[derive(Default)]
@@ -202,6 +207,8 @@ impl FileManager {
         .map(|(n, p, r)| (n.to_owned(), resolve(&p), r))
         .collect();
         let readers = readers::Readers::new(config)?;
+        let processors = processors::Processors::new(config)?;
+        let (processor_tx, processor_rx) = tokio::sync::mpsc::unbounded_channel();
         work::clean(&paths.data);
         Ok(Self {
             roots,
@@ -216,7 +223,28 @@ impl FileManager {
             own_changes: Mutex::new(Vec::new()),
             next_own_change: AtomicU64::new(0),
             readers,
+            processors,
+            processor_tx,
+            processor_rx: Mutex::new(Some(processor_rx)),
         })
+    }
+
+    fn enqueue_upload_processors(&self, rel: &str) {
+        if !self.processors.has_upload() {
+            return;
+        }
+        let Some(md) = self.stored_metadata(rel) else { return };
+        if md.contains_key(READ_ERROR) {
+            return;
+        }
+        let done: Vec<&str> = md
+            .get("file_processors")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if self.processors.iter().any(|p| p.postprocess.runs_on_upload() && !done.contains(&p.name.as_str())) {
+            let _ = self.processor_tx.send(rel.to_owned());
+        }
     }
 
     /// Whether a file in the gcodes folder can be printed: gcode, or a format a reader reads.
@@ -554,9 +582,7 @@ impl FileManager {
     /// Removes what was made from each file: its thumbnails, and its cached gcode.
     fn remove_thumbs(&self, records: &[(String, Map<String, Value>)]) {
         for (rel, md) in records {
-            if self.readers.for_path(rel).is_some() {
-                let _ = std::fs::remove_file(self.cache_path(rel));
-            }
+            let _ = std::fs::remove_file(self.cache_path(rel));
             let dir = self.gcodes_dir().join(rel);
             let dir = dir.parent().unwrap_or(self.gcodes_dir());
             for thumb in md.get("thumbnails").and_then(Value::as_array).into_iter().flatten() {
@@ -604,8 +630,17 @@ impl FileManager {
                 })
                 .collect()
         };
-        // Cached gcode is made again when it's needed, under the new name.
-        let _ = std::fs::remove_dir_all(self.gcodes_dir().join(readers::CACHE_DIR).join(prev));
+        let prev_cache = self.gcodes_dir().join(readers::CACHE_DIR).join(prev);
+        let new_cache = self.gcodes_dir().join(readers::CACHE_DIR).join(new);
+        let _ = std::fs::remove_dir_all(&new_cache);
+        if prev_cache.exists() {
+            if let Some(parent) = new_cache.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = move_path(&prev_cache, &new_cache) {
+                tracing::info!("Error moving cached gcode dir from {} to {}: {e}", prev_cache.display(), new_cache.display());
+            }
+        }
         if !moved.is_empty() {
             self.forget_metadata(db, &moved.iter().map(|m| m.0.clone()).collect::<Vec<_>>());
             for (_, n, v) in moved {
@@ -623,11 +658,22 @@ impl FileManager {
             if self.metadata.lock().expect("metadata lock").remove(new).is_some() {
                 self.forget_metadata(db, &[new.to_owned()]);
             }
+            let _ = std::fs::remove_file(self.cache_path(new));
             return false;
         };
         self.forget_metadata(db, &[prev.to_owned()]);
-        // Cached gcode is made again when it's needed, under the new name.
-        let _ = std::fs::remove_file(self.cache_path(prev));
+        let prev_cache = self.cache_path(prev);
+        let new_cache = self.cache_path(new);
+        if prev_cache.is_file() {
+            if let Some(parent) = new_cache.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = move_path(&prev_cache, &new_cache) {
+                tracing::info!("Error moving cached gcode from {} to {}: {e}", prev_cache.display(), new_cache.display());
+            }
+        } else {
+            let _ = std::fs::remove_file(&new_cache);
+        }
         let gc = self.gcodes_dir();
         let prev_dir = gc.join(prev).parent().map(Path::to_path_buf).unwrap_or_else(|| gc.to_path_buf());
         let new_dir = gc.join(new).parent().map(Path::to_path_buf).unwrap_or_else(|| gc.to_path_buf());
@@ -822,7 +868,11 @@ pub fn start(app: &Arc<App>) {
         }
     }
     let app_for_watch = app.clone();
+    let app_for_proc = app.clone();
     let app = app.clone();
+    if let Some(rx) = fm.processor_rx.lock().expect("processor rx").take() {
+        tokio::spawn(processor_worker(app_for_proc, rx));
+    }
     tokio::spawn(async move {
         let dir = app.files.gcodes_dir().to_path_buf();
         let started = std::time::Instant::now();
@@ -852,8 +902,11 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     }
     let _guard = fm.parse_locks.lock(&rel).await;
     if fm.has_valid_metadata(&rel, &info) {
+        fm.enqueue_upload_processors(&rel);
         return Ok(());
     }
+    // Drop any stale cached/processed gcode from an earlier version of this file.
+    let _ = std::fs::remove_file(fm.cache_path(&rel));
     // The thumbnails go into `.thumbs` next to the file. Moonraker announces them too, but
     // clients hide that folder.
     let folder = full.parent().unwrap_or(full).to_path_buf();
@@ -880,6 +933,9 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     md.insert("print_start_time".into(), Value::Null);
     md.insert("job_id".into(), Value::Null);
     fm.store_metadata(&app.database, &rel, md);
+    if outcome.is_ok() {
+        fm.enqueue_upload_processors(&rel);
+    }
     outcome
 }
 
@@ -932,29 +988,208 @@ async fn read_and_place(app: &Arc<App>, full: &Path, rel: &str, folder: &Path) -
     Ok(found)
 }
 
-/// The gcode Klipper prints for a file in the gcodes folder: the file itself, or for a format
-/// a reader reads, its cached gcode, made again if it's gone.
+/// The gcode Klipper prints for a file in the gcodes folder: its cached gcode (from a reader
+/// or a processor) if present, or for a format a reader reads, its cached gcode made again if
+/// it's gone, or otherwise the file itself.
 pub async fn printable_gcode(app: &Arc<App>, rel: &str) -> Result<PathBuf, String> {
     let fm = &app.files;
-    let full = fm.gcodes_dir().join(rel);
-    let Some(reader) = fm.readers.for_path(rel).cloned() else { return Ok(full) };
     let cache = fm.cache_path(rel);
     if cache.is_file() {
         return Ok(cache);
     }
+    let full = fm.gcodes_dir().join(rel);
+    let Some(reader) = fm.readers.for_path(rel).cloned() else { return Ok(full) };
     let _guard = fm.parse_locks.lock(rel).await;
     if cache.is_file() {
         return Ok(cache);
     }
+    ensure_reader_cache(app, &reader, &full, rel, &cache).await?;
+    Ok(cache)
+}
+
+async fn ensure_reader_cache(
+    app: &Arc<App>,
+    reader: &readers::Reader,
+    full: &Path,
+    rel: &str,
+    cache: &Path,
+) -> Result<(), String> {
     let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
-    let mut output = reader.read(&full, &work, &app.paths.data).await?;
+    let mut output = reader.read(full, &work, &app.paths.data).await?;
     // The thumbnails and metadata are stored already.
     output.thumbnails.clear();
     output.metadata.clear();
-    let folder = full.parent().unwrap_or(&full).to_path_buf();
-    place::place(output, &work.dir, Some(&cache), &folder, "")?;
+    let folder = full.parent().unwrap_or(full).to_path_buf();
+    place::place(output, &work.dir, Some(cache), &folder, "")?;
     tracing::info!("Made the gcode for {rel} again");
-    Ok(cache)
+    Ok(())
+}
+
+fn is_printing(app: &App) -> bool {
+    let stats = app.job_state.last_stats();
+    let state = stats.get("state").and_then(Value::as_str).unwrap_or_default();
+    app.klippy.state().0 == KlippyState::Ready && matches!(state, "printing" | "paused")
+}
+
+/// Runs processors with `postprocess = "print" | "always"` synchronously on `rel` if they have
+/// not yet run on the file. Called from `start_print_as` before starting the print in Klippy.
+pub async fn process_for_print(app: &Arc<App>, rel: &str) {
+    if !app.files.processors.has_print() {
+        return;
+    }
+    if let Ok(true) = run_processors(app, rel, true, false).await {
+        let full = app.files.gcodes_dir().join(rel);
+        if full.is_file() {
+            changed_event(app, "modify_file", "gcodes", &full, None);
+        }
+    }
+}
+
+async fn processor_worker(app: Arc<App>, mut rx: tokio::sync::mpsc::UnboundedReceiver<String>) {
+    let mut pending = VecDeque::new();
+    let mut queued = HashSet::new();
+    let mut events = app.events.subscribe();
+
+    let enqueue = |rel: String, pending: &mut VecDeque<String>, queued: &mut HashSet<String>| {
+        if queued.insert(rel.clone()) {
+            pending.push_back(rel);
+        }
+    };
+
+    loop {
+        if pending.is_empty() {
+            let Some(rel) = rx.recv().await else { return };
+            enqueue(rel, &mut pending, &mut queued);
+            while let Ok(rel) = rx.try_recv() {
+                enqueue(rel, &mut pending, &mut queued);
+            }
+        }
+        while is_printing(&app) {
+            tokio::select! {
+                msg = rx.recv() => match msg {
+                    Some(rel) => enqueue(rel, &mut pending, &mut queued),
+                    None => return,
+                },
+                _ = events.recv() => {
+                    tokio::task::yield_now().await;
+                }
+                () = tokio::time::sleep(Duration::from_millis(200)) => {}
+            }
+        }
+        let Some(rel) = pending.pop_front() else { continue };
+        queued.remove(&rel);
+        match run_processors(&app, &rel, false, true).await {
+            Ok(true) => {
+                let full = app.files.gcodes_dir().join(&rel);
+                if full.is_file() {
+                    changed_event(&app, "modify_file", "gcodes", &full, None);
+                }
+            }
+            Ok(false) => {}
+            Err(()) => {
+                if queued.insert(rel.clone()) {
+                    pending.push_front(rel);
+                }
+            }
+        }
+    }
+}
+
+/// Runs eligible processors on `rel` in priority order. Returns `Err(())` if deferred because a
+/// print became active, or `Ok(true)` if at least one processor succeeded and updated metadata.
+async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_printing: bool) -> Result<bool, ()> {
+    let fm = &app.files;
+    let full = fm.gcodes_dir().join(rel);
+    if !full.is_file() || !fm.is_printable(rel) {
+        return Ok(false);
+    }
+    if for_print && fm.stored_metadata(rel).is_none() {
+        let _ = read_file(app, &full).await;
+    }
+    let _guard = fm.parse_locks.lock(rel).await;
+    if !full.is_file() {
+        return Ok(false);
+    }
+    let Some(mut md) = fm.stored_metadata(rel) else { return Ok(false) };
+    if md.contains_key(READ_ERROR) {
+        return Ok(false);
+    }
+    let mut done: Vec<String> = md
+        .get("file_processors")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let to_run: Vec<processors::Processor> = fm
+        .processors
+        .iter()
+        .filter(|p| {
+            let matches_mode = if for_print { p.postprocess.runs_on_print() } else { p.postprocess.runs_on_upload() };
+            matches_mode && !done.iter().any(|d| d == &p.name)
+        })
+        .cloned()
+        .collect();
+    if to_run.is_empty() {
+        return Ok(false);
+    }
+    let cache = fm.cache_path(rel);
+    let reader = fm.readers.for_path(rel).cloned();
+    if let Some(ref r) = reader
+        && !cache.is_file()
+        && let Err(e) = ensure_reader_cache(app, r, &full, rel, &cache).await
+    {
+        tracing::warn!("Can't prepare cached gcode for {rel}: {e}");
+        return Ok(false);
+    }
+    let folder = full.parent().unwrap_or(&full).to_path_buf();
+    let thumbs = folder.join(".thumbs");
+    let _own = fm.own_change(&[&thumbs]);
+    let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let base = if reader.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
+    let mut changed = false;
+    for proc in to_run {
+        if defer_if_printing && is_printing(app) {
+            if changed {
+                md.insert("file_processors".into(), json!(done));
+                fm.store_metadata(&app.database, rel, md);
+            }
+            return Err(());
+        }
+        let current_input = if cache.is_file() { cache.clone() } else { full.clone() };
+        let work = match work::WorkDir::new(&app.paths.data) {
+            Ok(w) => w,
+            Err(e) => {
+                tracing::warn!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name);
+                continue;
+            }
+        };
+        let output = match proc.process(&current_input, &work, &app.paths.data).await {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("[processor.{}] failed on {rel}: {e}", proc.name);
+                continue;
+            }
+        };
+        let placed = match place::place(output, &work.dir, Some(&cache), &folder, &base) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!("[processor.{}] failed to place output for {rel}: {e}", proc.name);
+                continue;
+            }
+        };
+        let mut placed_md = placed.metadata;
+        placed_md.remove("file_processors");
+        md.extend(placed_md);
+        if !placed.thumbnails.is_empty() {
+            md.insert("thumbnails".into(), Value::Array(placed.thumbnails));
+        }
+        done.push(proc.name);
+        changed = true;
+    }
+    if changed {
+        md.insert("file_processors".into(), json!(done));
+        fm.store_metadata(&app.database, rel, md);
+    }
+    Ok(changed)
 }
 
 /// Parses every gcode file below `start`. Returns how many it found.
@@ -1027,8 +1262,11 @@ async fn after_move(app: &Arc<App>, src_root: &str, dest_root: &str, src: &Path,
             if is_dir {
                 fm.move_directory_metadata(&app.database, &prev, &new);
                 false
+            } else if fm.move_file_metadata(&app.database, &prev, &new) {
+                fm.enqueue_upload_processors(&new);
+                false
             } else {
-                !fm.move_file_metadata(&app.database, &prev, &new)
+                true
             }
         } else {
             true

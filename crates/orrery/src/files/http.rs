@@ -433,16 +433,21 @@ async fn download(
     if let Some((path, ..)) = &stream.thumbnail {
         return send_file(path, None, headers, head_only).await;
     }
-    if stream.kind == "gcode"
-        && let Some(reader) = app.files.readers.for_path(&rel)
-    {
+    if stream.kind == "gcode" {
         // The gcode of `cube.ufp` is saved as `cube.gcode`, the name Moonraker would give it,
         // since programs go by the extension. The header wins over a link's `download` name.
         // The whole extension goes, so `cube.gcode.3mf` is `cube.gcode` too.
-        let name = full.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let stem = name.get(..name.len().saturating_sub(reader.extension.len())).unwrap_or(&name).to_owned();
+        // For a plain `.gcode` file that was processed into `.cache/<rel>.gcode`, keep its own
+        // filename rather than `<name>.gcode`.
+        let download_name = if let Some(reader) = app.files.readers.for_path(&rel) {
+            let name = full.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let stem = name.get(..name.len().saturating_sub(reader.extension.len())).unwrap_or(&name);
+            Some(format!("{stem}.gcode"))
+        } else {
+            full.file_name().map(|s| s.to_string_lossy().into_owned())
+        };
         return match super::printable_gcode(app, &rel).await {
-            Ok(gcode) => send_file(&gcode, Some(&format!("{stem}.gcode")), headers, head_only).await,
+            Ok(gcode) => send_file(&gcode, download_name.as_deref(), headers, head_only).await,
             Err(e) => error_response(400, &format!("{rel} can't be printed: {e}")),
         };
     }

@@ -42,6 +42,7 @@ const FIELDS: &[(&str, Kind)] = &[
     ("printer_model", Kind::Text),
     ("printer_variant", Kind::Text),
     ("profile_version", Kind::Text),
+    ("file_processors", Kind::List),
 ];
 
 #[derive(Clone, Copy)]

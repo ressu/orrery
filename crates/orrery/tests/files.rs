@@ -414,3 +414,312 @@ async fn the_watcher_leaves_out_what_clients_dont_need() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn reader_and_processors_chain_in_priority_order() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_first = scripts.path().join("first");
+    let p_second = scripts.path().join("second");
+    orrery_testkit::write_executable(
+        &p_first,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; proc-first' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 100}}'\n",
+        0o755,
+    );
+    orrery_testkit::write_executable(
+        &p_second,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; proc-second' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 200}}'\n",
+        0o755,
+    );
+    let toml = format!(
+        "[processor.second]\ncommand = {:?}\npriority = 20\npostprocess = \"upload\"\n\n[processor.first]\ncommand = {:?}\npriority = 10\npostprocess = \"upload\"\n",
+        p_second.to_string_lossy(),
+        p_first.to_string_lossy(),
+    );
+    let orrery = Orrery::new().orrery_toml(&toml).klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    let original = fixture("orca_cube.gcode.3mf");
+    orrery.upload("cube.gcode.3mf", &original, json!({})).await.unwrap();
+
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "cube.gcode.3mf"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode.3mf"})).await,
+        json!({
+            "estimated_time": 200,
+            "file_processors": ["first", "second"],
+        }),
+    );
+
+    let gcode = orrery.download("gcodes/cube.gcode.3mf").await;
+    let text = String::from_utf8_lossy(&gcode.body);
+    let first_idx = text.find("; proc-first").expect("first processor output missing");
+    let second_idx = text.find("; proc-second").expect("second processor output missing");
+    assert!(first_idx < second_idx, "processors ran out of order: {text}");
+    assert_eq!(orrery.download("gcodes/cube.gcode.3mf?content=original").await.body, original);
+
+    ws.call_ok("printer.print.start", json!({"filename": "cube.gcode.3mf"})).await;
+    orrery
+        .expect_klippy_request(
+            json!({"method": "gcode/script", "params": {"script": "SDCARD_PRINT_FILE FILENAME=\".cache/cube.gcode.3mf.gcode\""}}),
+            WAIT,
+        )
+        .await;
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": ".cache/cube.gcode.3mf.gcode"}}));
+    ws.call_until(
+        "printer.objects.query",
+        json!({"objects": {"print_stats": ["filename"]}}),
+        json!({"status": {"print_stats": {"filename": "cube.gcode.3mf"}}}),
+        WAIT,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn processed_gcode_routes_through_cache_and_cleans_up_on_delete() {
+    let scripts = tempfile::tempdir().unwrap();
+    let proc_script = scripts.path().join("est");
+    orrery_testkit::write_executable(
+        &proc_script,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; processed' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 777}}'\n",
+        0o755,
+    );
+    let toml = format!("[processor.est]\ncommand = {:?}\npostprocess = \"upload\"\n", proc_script.to_string_lossy());
+    let orrery = Orrery::new().orrery_toml(&toml).klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    let orig = b"; estimated_time = 100\nG28\n";
+    orrery.upload("cube.gcode", orig, json!({})).await.unwrap();
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "cube.gcode"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode"})).await,
+        json!({
+            "estimated_time": 777,
+            "file_processors": ["est"],
+        }),
+    );
+
+    let dl = orrery.download("gcodes/cube.gcode").await;
+    assert_eq!(dl.filename.as_deref(), Some("cube.gcode"));
+    assert!(String::from_utf8_lossy(&dl.body).contains("; processed"));
+
+    let orig_dl = orrery.download("gcodes/cube.gcode?content=original").await;
+    assert_eq!(orig_dl.body, orig);
+
+    ws.call_ok("printer.print.start", json!({"filename": "cube.gcode"})).await;
+    orrery
+        .expect_klippy_request(
+            json!({"method": "gcode/script", "params": {"script": "SDCARD_PRINT_FILE FILENAME=\".cache/cube.gcode.gcode\""}}),
+            WAIT,
+        )
+        .await;
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": ".cache/cube.gcode.gcode"}}));
+    ws.call_until(
+        "printer.objects.query",
+        json!({"objects": {"print_stats": ["filename"]}}),
+        json!({"status": {"print_stats": {"filename": "cube.gcode"}}}),
+        WAIT,
+    )
+    .await;
+
+    orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
+    // Wait until Orrery sees the print finish before deleting.
+    ws.rpc()
+        .expect_notification("notify_history_changed", json!([{"action": "finished", "job": {"filename": "cube.gcode"}}]), WAIT)
+        .await;
+
+    let cached_file = orrery.data_path().join("gcodes/.cache/cube.gcode.gcode");
+    assert!(cached_file.is_file());
+    ws.call_ok("server.files.delete_file", json!({"path": "gcodes/cube.gcode"})).await;
+    assert!(!cached_file.exists());
+}
+
+#[tokio::test]
+async fn postprocess_modes_print_always_manual_and_upload_with_print() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_print = scripts.path().join("on_print");
+    let p_always = scripts.path().join("always");
+    let p_manual = scripts.path().join("manual");
+    let marker = scripts.path().join("manual_ran");
+    orrery_testkit::write_executable(
+        &p_print,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; on_print' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 555}}'\n",
+        0o755,
+    );
+    orrery_testkit::write_executable(
+        &p_always,
+        "#!/bin/sh\necho '{\"version\": 1, \"metadata\": {\"slicer\": \"AlwaysProc\"}}'\n",
+        0o755,
+    );
+    orrery_testkit::write_executable(
+        &p_manual,
+        &format!("#!/bin/sh\ntouch {:?}\necho '{{\"version\": 1}}'\n", marker),
+        0o755,
+    );
+    let toml = format!(
+        "[processor.on_print]\ncommand = {:?}\npriority = 1\npostprocess = \"print\"\n\n[processor.always_p]\ncommand = {:?}\npriority = 2\npostprocess = \"always\"\n\n[processor.manual_only]\ncommand = {:?}\npriority = 3\npostprocess = \"manual\"\n",
+        p_print.to_string_lossy(),
+        p_always.to_string_lossy(),
+        p_manual.to_string_lossy(),
+    );
+    let orrery = Orrery::new().orrery_toml(&toml).klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    // Upload without print=true: `always_p` runs in background, `on_print` and `manual_only` do not.
+    orrery.upload("part.gcode", b"G28\n", json!({})).await.unwrap();
+    ws.call_until(
+        "server.files.metadata",
+        json!({"filename": "part.gcode"}),
+        json!({"file_processors": ["always_p"], "slicer": "AlwaysProc"}),
+        METADATA,
+    )
+    .await;
+    assert!(!orrery.data_path().join("gcodes/.cache/part.gcode.gcode").exists());
+    assert!(!marker.exists());
+
+    // Starting the print runs `on_print` synchronously before Klippy receives SDCARD_PRINT_FILE.
+    ws.call_ok("printer.print.start", json!({"filename": "part.gcode"})).await;
+    orrery
+        .expect_klippy_request(
+            json!({"method": "gcode/script", "params": {"script": "SDCARD_PRINT_FILE FILENAME=\".cache/part.gcode.gcode\""}}),
+            WAIT,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "part.gcode"})).await,
+        json!({
+            "estimated_time": 555,
+            "file_processors": ["always_p", "on_print"],
+        }),
+    );
+    assert!(!marker.exists());
+
+    // Finish the first print before uploading another file with print=true.
+    orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
+    ws.rpc()
+        .expect_notification("notify_history_changed", json!([{"action": "finished", "job": {"filename": "part.gcode"}}]), WAIT)
+        .await;
+
+    // Upload with print=true runs both `on_print` and `always_p` synchronously before starting print.
+    orrery.upload("auto.gcode", b"G28\n", json!({"print": "true"})).await.unwrap();
+    orrery
+        .expect_klippy_request(
+            json!({"method": "gcode/script", "params": {"script": "SDCARD_PRINT_FILE FILENAME=\".cache/auto.gcode.gcode\""}}),
+            WAIT,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "auto.gcode"})).await,
+        json!({
+            "estimated_time": 555,
+            "slicer": "AlwaysProc",
+            "file_processors": ["on_print", "always_p"],
+        }),
+    );
+    assert!(!marker.exists());
+}
+
+#[tokio::test]
+async fn background_processors_defer_while_printing_and_resume_after() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_bg = scripts.path().join("bg");
+    orrery_testkit::write_executable(
+        &p_bg,
+        "#!/bin/sh\necho '{\"version\": 1, \"metadata\": {\"estimated_time\": 888}}'\n",
+        0o755,
+    );
+    let toml = format!("[processor.bg]\ncommand = {:?}\npostprocess = \"upload\"\n", p_bg.to_string_lossy());
+    let orrery = Orrery::new().orrery_toml(&toml).file("gcodes/other.gcode", "G28\n").klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": "other.gcode"}}));
+    ws.rpc()
+        .expect_notification("notify_history_changed", json!([{"action": "added", "job": {"filename": "other.gcode"}}]), WAIT)
+        .await;
+
+    orrery.upload("deferred.gcode", b"G28\n", json!({})).await.unwrap();
+    ws.rpc()
+        .expect_no_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "deferred.gcode"}}]),
+            Duration::from_millis(700),
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "deferred.gcode"})).await,
+        json!({"file_processors": []}),
+    );
+
+    orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "deferred.gcode"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "deferred.gcode"})).await,
+        json!({"estimated_time": 888, "file_processors": ["bg"]}),
+    );
+}
+
+#[tokio::test]
+async fn moving_processed_file_and_directory_preserves_cached_gcode() {
+    let scripts = tempfile::tempdir().unwrap();
+    let proc_script = scripts.path().join("est");
+    orrery_testkit::write_executable(
+        &proc_script,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; moved-proc' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 321}}'\n",
+        0o755,
+    );
+    let toml = format!("[processor.est]\ncommand = {:?}\npostprocess = \"upload\"\n", proc_script.to_string_lossy());
+    let orrery = Orrery::new().orrery_toml(&toml).klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    orrery.upload("cube.gcode", b"G28\n", json!({"path": "dir_a"})).await.unwrap();
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "dir_a/cube.gcode"}}]),
+            METADATA,
+        )
+        .await;
+
+    // Move the file to a new path.
+    ws.call_ok("server.files.move", json!({"source": "gcodes/dir_a/cube.gcode", "dest": "gcodes/dir_a/renamed.gcode"})).await;
+    assert!(!orrery.data_path().join("gcodes/.cache/dir_a/cube.gcode.gcode").exists());
+    assert!(orrery.data_path().join("gcodes/.cache/dir_a/renamed.gcode.gcode").is_file());
+
+    // Move the directory to a new directory name.
+    ws.call_ok("server.files.move", json!({"source": "gcodes/dir_a", "dest": "gcodes/dir_b"})).await;
+    assert!(!orrery.data_path().join("gcodes/.cache/dir_a").exists());
+    assert!(orrery.data_path().join("gcodes/.cache/dir_b/renamed.gcode.gcode").is_file());
+
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "dir_b/renamed.gcode"})).await,
+        json!({"estimated_time": 321, "file_processors": ["est"]}),
+    );
+    let dl = orrery.download("gcodes/dir_b/renamed.gcode").await;
+    assert!(String::from_utf8_lossy(&dl.body).contains("; moved-proc"));
+    assert_eq!(orrery.download("gcodes/dir_b/renamed.gcode?content=original").await.body, b"G28\n");
+
+    ws.call_ok("printer.print.start", json!({"filename": "dir_b/renamed.gcode"})).await;
+    orrery
+        .expect_klippy_request(
+            json!({"method": "gcode/script", "params": {"script": "SDCARD_PRINT_FILE FILENAME=\".cache/dir_b/renamed.gcode.gcode\""}}),
+            WAIT,
+        )
+        .await;
+}

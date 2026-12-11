@@ -11,19 +11,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use serde::Deserialize;
-use serde_json::{Map, Value};
 
-use super::work::{TOOL_NICE, WorkDir};
+pub use super::work::{OUTPUT_VERSION, Output, Thumbnail};
+use super::work::{DEFAULT_TIMEOUT, WorkDir};
 use crate::config::Config;
 
-/// The version of the result a program prints.
-pub const OUTPUT_VERSION: u64 = 1;
-
-/// A UFP file can take a while, as in Moonraker, which gives it 300 seconds.
-const DEFAULT_TIMEOUT: f64 = 300.0;
-/// Maximum stdout/stderr bytes read from an external reader command.
-const MAX_READER_OUTPUT: u64 = 16 * 1024 * 1024;
 /// Maximum uncompressed bytes extracted from a single archive entry.
 const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
 
@@ -58,28 +50,6 @@ pub struct Reader {
 #[derive(Debug, Default)]
 pub struct Readers {
     list: Vec<Reader>,
-}
-
-/// What a reader made. Every field is optional, and paths are in its work folder.
-#[derive(Debug, Default, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Output {
-    #[serde(default)]
-    pub version: Option<u64>,
-    #[serde(default)]
-    pub gcode: Option<String>,
-    #[serde(default)]
-    pub thumbnails: Vec<Thumbnail>,
-    #[serde(default)]
-    pub metadata: Map<String, Value>,
-}
-
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Thumbnail {
-    pub file: String,
-    pub width: u32,
-    pub height: u32,
 }
 
 impl Readers {
@@ -132,22 +102,10 @@ impl Readers {
             if let Some(other) = list.iter().find(|c| c.extension == extension) {
                 bail!("[reader.{name}] extension: [reader.{}] reads {extension} files already", other.name);
             }
-            let run = match s.get_value("command") {
+            let run = match super::work::parse_command(&section.replace(' ', "."), s.get_value("command"))? {
                 None if built_in.is_some() => built_in.map(|(_, _, run)| run.clone()).expect("built in"),
                 None => bail!("[reader.{name}]: command is missing: the program that reads {extension} files"),
-                Some(Value::String(p)) if !p.is_empty() => Run::Command(vec![p]),
-                Some(Value::Array(items)) if !items.is_empty() => {
-                    let words: Option<Vec<String>> = items.iter().map(|i| i.as_str().map(str::to_owned)).collect();
-                    match words.filter(|w| !w[0].is_empty()) {
-                        Some(w) => Run::Command(w),
-                        None => bail!("[reader.{name}] command: expected a list of strings, starting with the program"),
-                    }
-                }
-                Some(other) => {
-                    bail!(
-                        "[reader.{name}] command: expected the program, or a list of the program and its arguments, got {other}"
-                    )
-                }
+                Some(w) => Run::Command(w),
             };
             let timeout = s.get_float("timeout", DEFAULT_TIMEOUT)?;
             if !(timeout > 0.0 && timeout.is_finite()) {
@@ -204,7 +162,15 @@ impl Reader {
                 let input = work
                     .link_input(file, &self.extension)
                     .map_err(|e| format!("can't give the reader {}: {e}", file.display()))?;
-                self.run_command(command, &input, &work.dir, cwd).await?
+                super::work::run_command(
+                    &format!("[reader.{}]", self.name),
+                    command,
+                    &input,
+                    &work.dir,
+                    cwd,
+                    self.timeout,
+                )
+                .await?
             }
         };
         if output.version.is_some_and(|v| v != OUTPUT_VERSION) {
@@ -221,71 +187,6 @@ impl Reader {
 
     fn too_long(&self) -> String {
         format!("[reader.{}] took longer than {}s", self.name, self.timeout.as_secs_f64())
-    }
-
-    async fn run_command(&self, command: &[String], input: &Path, dir: &Path, cwd: &Path) -> Result<Output, String> {
-        use tokio::io::AsyncReadExt as _;
-
-        let program = crate::expand_home(Path::new(&command[0])).map_err(|e| e.to_string())?;
-        let mut cmd = tokio::process::Command::new(&program);
-        cmd.args(&command[1..])
-            .arg(input)
-            .arg(dir)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        if cwd.is_dir() {
-            cmd.current_dir(cwd);
-        }
-        // SAFETY: the closure runs in the child between fork and exec, and makes only one system
-        // call, setpriority, which is async-signal-safe.
-        unsafe {
-            cmd.pre_exec(|| {
-                rustix::process::setpriority_process(None, TOOL_NICE)?;
-                Ok(())
-            });
-        }
-        let mut child = cmd.spawn().map_err(|e| format!("can't run {}: {e}", program.display()))?;
-        let stdout_pipe = child.stdout.take().expect("stdout piped");
-        let stderr_pipe = child.stderr.take().expect("stderr piped");
-        let read_capped = |pipe: tokio::process::ChildStdout| async move {
-            let mut buf = Vec::new();
-            pipe.take(MAX_READER_OUTPUT + 1).read_to_end(&mut buf).await?;
-            Ok::<_, std::io::Error>(buf)
-        };
-        let read_err = |pipe: tokio::process::ChildStderr| async move {
-            let mut buf = Vec::new();
-            pipe.take(MAX_READER_OUTPUT + 1).read_to_end(&mut buf).await?;
-            Ok::<_, std::io::Error>(buf)
-        };
-        let run = async {
-            let (out_res, err_res, status_res) =
-                tokio::join!(read_capped(stdout_pipe), read_err(stderr_pipe), child.wait());
-            Ok::<_, std::io::Error>((out_res?, err_res?, status_res?))
-        };
-        let (stdout, stderr_bytes, status) = match tokio::time::timeout(self.timeout, run).await {
-            Err(_) => return Err(self.too_long()),
-            Ok(Err(e)) => return Err(format!("can't run {}: {e}", program.display())),
-            Ok(Ok(res)) => res,
-        };
-        if stdout.len() as u64 > MAX_READER_OUTPUT {
-            return Err(format!("[reader.{}] printed too much output", self.name));
-        }
-        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
-        if !status.success() {
-            let status = status.code().map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"));
-            return Err(if stderr.is_empty() {
-                format!("[reader.{}] failed with {status}", self.name)
-            } else {
-                stderr
-            });
-        }
-        if !stderr.is_empty() {
-            tracing::info!("[reader.{}]: {stderr}", self.name);
-        }
-        serde_json::from_slice(&stdout)
-            .map_err(|e| format!("[reader.{}] printed no result Orrery can read: {e}", self.name))
     }
 }
 
@@ -416,7 +317,8 @@ pub fn cache_name(rel: &str) -> String {
 /// The cache, in the gcodes folder, where Klipper can print from it. Clients can't reach it.
 pub const CACHE_DIR: &str = ".cache";
 
-/// The file a name Klipper reports stands for: `.cache/cube.ufp.gcode` is `cube.ufp`, and
+/// The file a name Klipper reports stands for: `.cache/cube.ufp.gcode` is `cube.ufp`,
+/// `.cache/cube.gcode.gcode` is `cube.gcode`, and
 /// `/home/pi/printer_data/gcodes/.cache/cube.ufp.gcode` is `/home/pi/printer_data/gcodes/cube.ufp`.
 /// `None` for a name that isn't in the cache.
 pub fn file_for_printed(name: &str, readers: &Readers) -> Option<String> {
@@ -428,7 +330,7 @@ pub fn file_for_printed(name: &str, readers: &Readers) -> Option<String> {
         (&name[..=i], &name[i + marker.len()..])
     };
     let file = rest.strip_suffix(".gcode")?;
-    readers.for_path(file).map(|_| format!("{before}{file}"))
+    (readers.for_path(file).is_some() || super::is_gcode(file)).then(|| format!("{before}{file}"))
 }
 
 #[cfg(test)]
@@ -606,6 +508,11 @@ mod tests {
         );
         assert_eq!(file_for_printed("cube.gcode", &r), None);
         assert_eq!(file_for_printed(".cache/cube.gcode", &r), None);
+        assert_eq!(file_for_printed(".cache/cube.gcode.gcode", &r).as_deref(), Some("cube.gcode"));
+        assert_eq!(
+            file_for_printed("/home/pi/printer_data/gcodes/.cache/sub/cube.gcode.gcode", &r).as_deref(),
+            Some("/home/pi/printer_data/gcodes/sub/cube.gcode")
+        );
         assert_eq!(file_for_printed(".cache/cube.ufp", &r), None);
     }
 }

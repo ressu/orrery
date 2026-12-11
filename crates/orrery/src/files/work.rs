@@ -5,6 +5,46 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use tokio::io::AsyncReadExt as _;
+
+/// The version of the result a program prints.
+pub const OUTPUT_VERSION: u64 = 1;
+
+/// Default timeout in seconds for external tools (readers and processors).
+pub const DEFAULT_TIMEOUT: f64 = 300.0;
+
+/// Maximum stdout/stderr bytes read from an external tool command.
+const MAX_TOOL_OUTPUT: u64 = 16 * 1024 * 1024;
+
+/// Global concurrency limit of 1 for heavy file tools (readers, metadata extraction, processors)
+/// so concurrent uploads or watch events never spawn multiple heavy tools simultaneously.
+static TOOL_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// What a reader or processor made. Every field is optional, and paths are in its work folder.
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Output {
+    #[serde(default)]
+    pub version: Option<u64>,
+    #[serde(default)]
+    pub gcode: Option<String>,
+    #[serde(default)]
+    pub thumbnails: Vec<Thumbnail>,
+    #[serde(default)]
+    pub metadata: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Thumbnail {
+    pub file: String,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// The folder in the data folder that holds every work folder.
 const WORK_DIR: &str = ".orrery-work";
@@ -72,18 +112,164 @@ impl Drop for WorkDir {
     }
 }
 
-/// Runs `f` on a thread of its own at a low priority, which Linux allows a thread. Klipper's
-/// process isn't touched.
+/// Sets the calling thread's I/O scheduling class to idle (`IOPRIO_CLASS_IDLE`),
+/// best-effort so containers or kernels without an I/O scheduler don't fail.
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "arm",
+        target_arch = "x86"
+    )
+))]
+fn set_idle_ioprio() {
+    #[cfg(target_arch = "x86_64")]
+    const SYS_IOPRIO_SET: std::ffi::c_long = 251;
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    const SYS_IOPRIO_SET: std::ffi::c_long = 30;
+    #[cfg(target_arch = "arm")]
+    const SYS_IOPRIO_SET: std::ffi::c_long = 314;
+    #[cfg(target_arch = "x86")]
+    const SYS_IOPRIO_SET: std::ffi::c_long = 289;
+
+    const IOPRIO_WHO_PROCESS: std::ffi::c_int = 1;
+    const IOPRIO_CLASS_IDLE: std::ffi::c_int = 3;
+    const IOPRIO_CLASS_SHIFT: std::ffi::c_int = 13;
+    let ioprio = IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT;
+    unsafe extern "C" {
+        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
+    }
+    // SAFETY: ioprio_set(IOPRIO_WHO_PROCESS, 0, ioprio) sets the I/O priority of the
+    // calling thread/process; it is a single syscall and async-signal-safe.
+    unsafe {
+        syscall(SYS_IOPRIO_SET, IOPRIO_WHO_PROCESS, 0 as std::ffi::c_int, ioprio);
+    }
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "arm",
+        target_arch = "x86"
+    )
+)))]
+fn set_idle_ioprio() {}
+
+/// Parses a `command` config value (a string or non-empty list of strings) for a tool section.
+pub fn parse_command(section: &str, value: Option<Value>) -> anyhow::Result<Option<Vec<String>>> {
+    match value {
+        None => Ok(None),
+        Some(Value::String(p)) if !p.is_empty() => Ok(Some(vec![p])),
+        Some(Value::Array(items)) if !items.is_empty() => {
+            let words: Option<Vec<String>> = items.iter().map(|i| i.as_str().map(str::to_owned)).collect();
+            match words.filter(|w| !w[0].is_empty()) {
+                Some(w) => Ok(Some(w)),
+                None => anyhow::bail!("[{section}] command: expected a list of strings, starting with the program"),
+            }
+        }
+        Some(other) => {
+            anyhow::bail!("[{section}] command: expected the program, or a list of the program and its arguments, got {other}")
+        }
+    }
+}
+
+/// Runs `f` on a thread of its own at a low CPU and I/O priority, serialized by the global
+/// heavy-tool semaphore. Klipper's process isn't touched.
 pub async fn low_priority<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let _permit = TOOL_SEMAPHORE.acquire().await.ok()?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     let spawned = std::thread::Builder::new().name("orrery-reader".into()).spawn(move || {
         let _ = rustix::process::setpriority_process(Some(rustix::thread::gettid()), TOOL_NICE);
+        set_idle_ioprio();
         let _ = tx.send(f());
     });
     if spawned.is_err() {
         return None;
     }
     rx.await.ok()
+}
+
+/// Runs an external tool command (`<command...> <input> <work_dir>`) at low CPU and I/O priority,
+/// serialized by the global heavy-tool semaphore. `label` is e.g. `"[reader.ufp]"` or
+/// `"[processor.klipper_estimator]"`.
+pub async fn run_command(
+    label: &str,
+    command: &[String],
+    input: &Path,
+    dir: &Path,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let _permit = TOOL_SEMAPHORE.acquire().await.map_err(|_| format!("{label} interrupted"))?;
+    let program = crate::expand_home(Path::new(&command[0])).map_err(|e| e.to_string())?;
+    let mut cmd = tokio::process::Command::new(&program);
+    cmd.args(&command[1..])
+        .arg(input)
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if cwd.is_dir() {
+        cmd.current_dir(cwd);
+    }
+    // SAFETY: the closure runs in the child between fork and exec, and makes only
+    // async-signal-safe system calls (setpriority and ioprio_set).
+    unsafe {
+        cmd.pre_exec(|| {
+            rustix::process::setpriority_process(None, TOOL_NICE)?;
+            set_idle_ioprio();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("can't run {}: {e}", program.display()))?;
+    let stdout_pipe = child.stdout.take().expect("stdout piped");
+    let stderr_pipe = child.stderr.take().expect("stderr piped");
+    let read_capped = |pipe: tokio::process::ChildStdout| async move {
+        let mut buf = Vec::new();
+        pipe.take(MAX_TOOL_OUTPUT + 1).read_to_end(&mut buf).await?;
+        Ok::<_, std::io::Error>(buf)
+    };
+    let read_err = |pipe: tokio::process::ChildStderr| async move {
+        let mut buf = Vec::new();
+        pipe.take(MAX_TOOL_OUTPUT + 1).read_to_end(&mut buf).await?;
+        Ok::<_, std::io::Error>(buf)
+    };
+    let run = async {
+        let (out_res, err_res, status_res) =
+            tokio::join!(read_capped(stdout_pipe), read_err(stderr_pipe), child.wait());
+        Ok::<_, std::io::Error>((out_res?, err_res?, status_res?))
+    };
+    let (stdout, stderr_bytes, status) = match tokio::time::timeout(timeout, run).await {
+        Err(_) => return Err(format!("{label} took longer than {}s", timeout.as_secs_f64())),
+        Ok(Err(e)) => return Err(format!("can't run {}: {e}", program.display())),
+        Ok(Ok(res)) => res,
+    };
+    if stdout.len() as u64 > MAX_TOOL_OUTPUT {
+        return Err(format!("{label} printed too much output"));
+    }
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+    if !status.success() {
+        let status = status.code().map_or_else(|| "a signal".to_owned(), |c| format!("code {c}"));
+        return Err(if stderr.is_empty() { format!("{label} failed with {status}") } else { stderr });
+    }
+    if !stderr.is_empty() {
+        tracing::info!("{label}: {stderr}");
+    }
+    let output: Output = serde_json::from_slice(&stdout)
+        .map_err(|e| format!("{label} printed no result Orrery can read: {e}"))?;
+    if output.version.is_some_and(|v| v != OUTPUT_VERSION) {
+        return Err(format!(
+            "{label} gave a result of version {:?}; Orrery reads {OUTPUT_VERSION}",
+            output.version
+        ));
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -119,5 +305,31 @@ mod tests {
     async fn low_priority_work_runs_niced() {
         let nice = low_priority(|| rustix::process::getpriority_process(Some(rustix::thread::gettid())).unwrap()).await;
         assert_eq!(nice, Some(TOOL_NICE));
+    }
+
+    #[tokio::test]
+    async fn tool_semaphore_serializes_concurrent_runs() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let run_one = || {
+            let active = active.clone();
+            let max_active = max_active.clone();
+            tokio::spawn(async move {
+                low_priority(move || {
+                    let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(cur, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(60));
+                    active.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            })
+        };
+        let (a, b) = tokio::join!(run_one(), run_one());
+        a.unwrap().unwrap();
+        b.unwrap().unwrap();
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
     }
 }

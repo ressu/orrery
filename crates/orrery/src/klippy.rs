@@ -728,13 +728,19 @@ pub async fn start_print(app: &Arc<App>, filename: &str) -> ApiResult {
 
 async fn start_print_as(app: &Arc<App>, filename: &str, user: &str) -> ApiResult {
     let filename = filename.strip_prefix('/').unwrap_or(filename);
-    // A format a reader reads is printed from its cached gcode, which Klipper reports under
-    // the file's own name (map_printed_names).
-    let printed = if app.files.readers.for_path(filename).is_some() {
-        crate::files::printable_gcode(app, filename)
+    // Run any on-print processors synchronously if they haven't run on this file yet.
+    crate::files::process_for_print(app, filename).await;
+    // A file with a reader or a cached processed gcode is printed from `.cache/<filename>.gcode`,
+    // which Klipper reports under the file's own name (map_printed_names).
+    let printed = if app.files.readers.for_path(filename).is_some() || app.files.cache_path(filename).is_file() {
+        let gcode = crate::files::printable_gcode(app, filename)
             .await
             .map_err(|e| ApiError::bad_request(format!("{filename} can't be printed: {e}")))?;
-        crate::files::readers::cache_name(filename)
+        if gcode == app.files.cache_path(filename) {
+            crate::files::readers::cache_name(filename)
+        } else {
+            filename.to_owned()
+        }
     } else {
         filename.to_owned()
     };
