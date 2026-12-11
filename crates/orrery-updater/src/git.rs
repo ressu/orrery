@@ -191,7 +191,7 @@ impl RepoState {
         self.anomalies.retain(|a| !a.starts_with(UNTRACKED));
         self.untracked.clear();
         for file in links.unknown.iter().filter(|f| SOURCE_ENDINGS.iter().any(|e| f.ends_with(e))) {
-            self.warnings.push(format!("{file} isn't {project}'s, and no update entry has it."));
+            self.warnings.push(format!("{file} isn't part of {project}, and Orrery doesn't track updates for it."));
             self.untracked.push(file.clone());
         }
         self.plugin_links.clone_from(&links.by_entry);
@@ -1068,7 +1068,7 @@ pub(crate) mod tests {
         links.unknown = vec!["klippy/extras/auto_tap.py".into(), "klippy/extras/notes.txt".into()];
         s.set_plugins("Kalico", &links);
         assert_eq!(s.anomalies, ["Unofficial remote url: x"]);
-        assert_eq!(s.warnings, ["klippy/extras/auto_tap.py isn't Kalico's, and no update entry has it."]);
+        assert_eq!(s.warnings, ["klippy/extras/auto_tap.py isn't part of Kalico, and Orrery doesn't track updates for it."]);
         assert_eq!(s.untracked, ["klippy/extras/auto_tap.py"]);
         assert_eq!(s.plugin_links["led_effect"], ["klippy/extras/led_effect.py"]);
     }
