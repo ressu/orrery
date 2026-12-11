@@ -21,15 +21,18 @@ one:
 ## Built-in processors
 
 Orrery comes with preset processor definitions for common non-G-code print formats (`priority = -100`
-so they run before default G-code processors):
+so they run first) and G-code metadata extraction (`priority = -50` so it runs right after format
+conversion):
 
 | Processor | Format | Preset |
 |---|---|---|
-| `ufp` | Cura's `.ufp` files | `extension = ".ufp"`, `enabled = true` |
-| `gcode_3mf` | Sliced plates exported as `.gcode.3mf` from OrcaSlicer or BambuStudio (plain `.3mf` projects aren't printable) | `extension = ".gcode.3mf"`, `enabled = true` |
-| `bgcode` | PrusaSlicer's binary `.bgcode` files | `extension = ".bgcode"`, `enabled = true` |
+| `ufp` | Cura's `.ufp` files | `extension = ".ufp"`, `priority = -100`, `enabled = true` |
+| `gcode_3mf` | Sliced plates exported as `.gcode.3mf` from OrcaSlicer or BambuStudio (plain `.3mf` projects aren't printable) | `extension = ".gcode.3mf"`, `priority = -100`, `enabled = true` |
+| `bgcode` | PrusaSlicer's binary `.bgcode` files | `extension = ".bgcode"`, `priority = -100`, `enabled = true` |
+| `gcode_metadata` | Reads slicer metadata and thumbnails from G-code | `extension = ".gcode"`, `priority = -50`, `enabled = true` |
 
-To turn off a built-in processor so uploads of that format are refused, set `enabled = false`:
+To turn off a built-in processor (for example, so uploads of a non-G-code format are refused, or to
+skip built-in metadata extraction), set `enabled = false`:
 
 ```toml
 [processor.ufp]
@@ -44,7 +47,7 @@ enabled = false
 
 ### When processors run (`postprocess`)
 
-- **`upload`**: Runs in the background after a file is uploaded or found on disk.
+- **`upload`**: Runs after a file is uploaded or found on disk.
 - **`print`**: Runs right before a print starts if the file hasn't been processed by this processor
   yet or its cached output isn't found.
 - **`always`**: Runs on upload, and also before a print starts for any file that wasn't processed
@@ -52,8 +55,15 @@ enabled = false
   processor).
 - **`manual`** (or **`never`**): Never runs automatically.
 
-Background processing waits while a print is active, and only one processor runs at a time at low
-CPU and disk priority so prints aren't slowed down.
+Whether an upload processor runs immediately or in the background depends on its `priority`:
+
+- **`priority < 0`**: Runs synchronously during upload before the upload finishes.
+- **`priority >= 0`**: Runs asynchronously in the background after the upload finishes, waiting
+  while a print is active. Only one background processor runs at a time at low CPU and disk
+  priority so prints aren't slowed down.
+
+When a print starts, any pending processors with `postprocess = "print"` or `"always"` (regardless
+of `priority`) run to completion before the print begins.
 
 ### Chaining processors
 

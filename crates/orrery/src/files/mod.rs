@@ -238,7 +238,10 @@ impl FileManager {
             .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         if self.processors.iter().any(|p| {
-            self.processors.applies_to(p, rel) && p.postprocess.runs_on_upload() && !done.contains(&p.name.as_str())
+            self.processors.applies_to(p, rel)
+                && p.priority >= 0
+                && p.postprocess.runs_on_upload()
+                && !done.contains(&p.name.as_str())
         }) {
             let _ = self.processor_tx.send(rel.to_owned());
         }
@@ -916,20 +919,10 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     let result = read_and_place(app, full, &rel, &folder).await;
     app.metrics.metadata_reads.observe(started.elapsed());
     let outcome = match result {
-        Ok((mut found, ran)) => {
-            let mut processors = ran;
-            if let Some(Value::Array(detected)) = found.remove("file_processors") {
-                for item in detected {
-                    if let Some(name) = item.as_str()
-                        && !processors.iter().any(|p| p == name)
-                    {
-                        processors.push(name.to_owned());
-                    }
-                }
-            }
+        Ok((found, ran)) => {
             md.insert("uuid".into(), json!(uuid::Uuid::new_v4().to_string()));
             md.extend(found);
-            md.insert("file_processors".into(), json!(processors));
+            md.insert("file_processors".into(), json!(ran));
             Ok(())
         }
         Err(e) => {
@@ -946,8 +939,9 @@ pub(crate) async fn read_file(app: &Arc<App>, full: &Path) -> Result<(), String>
     outcome
 }
 
-/// Runs the file's format processor, if it has one, and Orrery's metadata parser on the gcode,
-/// placing what they made. The format processor's fields and thumbnails win, if it has any.
+/// Runs all synchronous (`priority < 0`) upload processors for `rel` in priority order, placing
+/// what they made. Format processors run before G-code processors, and `gcode_metadata` fills in
+/// any fields or thumbnails not already provided by an earlier processor.
 async fn read_and_place(
     app: &Arc<App>,
     full: &Path,
@@ -960,42 +954,58 @@ async fn read_and_place(
     // A gcode file's thumbnails are named as Moonraker names them, `cube-32x32.png`. Another
     // format's keep its extension, `cube.ufp-32x32.png`, so the two don't meet.
     let base = if format_proc.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
+    let cache = fm.cache_path(rel);
+    let mut to_run: Vec<processors::Processor> = fm
+        .processors
+        .iter()
+        .filter(|p| fm.processors.applies_to(p, rel) && p.priority < 0 && p.postprocess.runs_on_upload())
+        .cloned()
+        .collect();
+    // Format processors must run before G-code processors so `.cache/<rel>.gcode` exists.
+    to_run.sort_by_key(|p| p.extension.is_none());
+
     let mut found = Map::new();
     let mut thumbnails = Vec::new();
     let mut ran = Vec::new();
-    let gcode = match &format_proc {
-        Some(p) => {
-            let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
-            let output = p.process(full, &work, &app.paths.data).await?;
-            let cache = fm.cache_path(rel);
-            let placed = place::place(output, &work.dir, Some(&cache), folder, &base)?;
-            found = placed.metadata;
-            thumbnails = placed.thumbnails;
-            ran.push(p.name.clone());
-            cache
+    for proc in to_run {
+        if proc.extension.is_none() && format_proc.is_some() && !cache.is_file() {
+            continue;
         }
-        None => full.to_path_buf(),
-    };
-    let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
-    let mut result = Err("not run".to_owned());
-    for _ in 0..3 {
-        let (g, dir) = (gcode.clone(), work.dir.clone());
-        result = work::low_priority(move || metadata::extract(&g, &dir).map_err(|e| format!("{e:#}")))
-            .await
-            .unwrap_or_else(|| Err("the metadata reader stopped".into()));
-        if result.is_ok() {
-            break;
+        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
+        let work = work::WorkDir::new(&app.paths.data).map_err(|e| format!("can't make a work folder: {e}"))?;
+        let output = proc.process(&current_input, &work, &app.paths.data).await?;
+        let mut placed = place::place(output, &work.dir, Some(&cache), folder, &base)?;
+        if proc.is_gcode_metadata() {
+            let detected = placed.metadata.remove("file_processors");
+            for (k, v) in placed.metadata {
+                found.entry(k).or_insert(v);
+            }
+            if thumbnails.is_empty() {
+                thumbnails = placed.thumbnails;
+            }
+            if !ran.iter().any(|p| p == &proc.name) {
+                ran.push(proc.name);
+            }
+            if let Some(Value::Array(items)) = detected {
+                for item in items {
+                    if let Some(name) = item.as_str()
+                        && !ran.iter().any(|p| p == name)
+                    {
+                        ran.push(name.to_owned());
+                    }
+                }
+            }
+        } else {
+            placed.metadata.remove("file_processors");
+            found.extend(placed.metadata);
+            if !placed.thumbnails.is_empty() {
+                thumbnails = placed.thumbnails;
+            }
+            if !ran.iter().any(|p| p == &proc.name) {
+                ran.push(proc.name);
+            }
         }
     }
-    let mut output = result?;
-    if !thumbnails.is_empty() {
-        output.thumbnails.clear();
-    }
-    let placed = place::place(output, &work.dir, None, folder, &base)?;
-    for (k, v) in placed.metadata {
-        found.entry(k).or_insert(v);
-    }
-    thumbnails.extend(placed.thumbnails);
     if !thumbnails.is_empty() {
         found.insert("thumbnails".into(), Value::Array(thumbnails));
     }
@@ -1133,11 +1143,19 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
-    let to_run: Vec<processors::Processor> = fm
+    let format_proc = fm.processors.for_path(rel).cloned();
+    let mut to_run: Vec<processors::Processor> = fm
         .processors
         .iter()
         .filter(|p| {
-            let matches_mode = if for_print { p.postprocess.runs_on_print() } else { p.postprocess.runs_on_upload() };
+            let matches_mode = if for_print {
+                p.postprocess.runs_on_print()
+            } else {
+                p.postprocess.runs_on_upload()
+                    && (p.priority >= 0
+                        || (p.extension.is_none()
+                            && format_proc.as_ref().is_some_and(|fp| fp.postprocess.runs_on_upload())))
+            };
             fm.processors.applies_to(p, rel) && matches_mode && !done.iter().any(|d| d == &p.name)
         })
         .cloned()
@@ -1145,8 +1163,8 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
     if to_run.is_empty() {
         return Ok(false);
     }
+    to_run.sort_by_key(|p| p.extension.is_none());
     let cache = fm.cache_path(rel);
-    let format_proc = fm.processors.for_path(rel).cloned();
     if let Some(ref p) = format_proc
         && !cache.is_file()
         && !to_run.iter().any(|r| r.name == p.name)
@@ -1169,7 +1187,7 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
             }
             return Err(());
         }
-        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.clone() };
+        let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
         let work = match work::WorkDir::new(&app.paths.data) {
             Ok(w) => w,
             Err(e) => {
@@ -1192,12 +1210,33 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
             }
         };
         let mut placed_md = placed.metadata;
-        placed_md.remove("file_processors");
-        md.extend(placed_md);
-        if !placed.thumbnails.is_empty() {
-            md.insert("thumbnails".into(), Value::Array(placed.thumbnails));
+        let detected = placed_md.remove("file_processors");
+        if proc.is_gcode_metadata() {
+            for (k, v) in placed_md {
+                md.entry(k).or_insert(v);
+            }
+            if !placed.thumbnails.is_empty() && !md.contains_key("thumbnails") {
+                md.insert("thumbnails".into(), Value::Array(placed.thumbnails));
+            }
+        } else {
+            md.extend(placed_md);
+            if !placed.thumbnails.is_empty() {
+                md.insert("thumbnails".into(), Value::Array(placed.thumbnails));
+            }
         }
-        done.push(proc.name);
+        let is_metadata = proc.is_gcode_metadata();
+        if !done.iter().any(|d| d == &proc.name) {
+            done.push(proc.name);
+        }
+        if is_metadata && let Some(Value::Array(items)) = detected {
+            for item in items {
+                if let Some(name) = item.as_str()
+                    && !done.iter().any(|d| d == name)
+                {
+                    done.push(name.to_owned());
+                }
+            }
+        }
         changed = true;
     }
     if changed {

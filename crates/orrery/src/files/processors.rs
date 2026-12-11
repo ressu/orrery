@@ -20,13 +20,21 @@ use crate::config::Config;
 /// Maximum uncompressed bytes extracted from a single archive entry.
 const MAX_ENTRY_SIZE: u64 = 512 * 1024 * 1024;
 
-/// Default priority for built-in format processors so they run before default `priority = 0`
-/// G-code processors.
+/// Default priority for built-in format processors so they run before `gcode_metadata` (`-50`)
+/// and default `priority = 0` G-code processors.
 const BUILT_IN_PRIORITY: i64 = -100;
 
-/// The processors Orrery has without a table: name, extension, and what runs.
-const BUILT_IN: &[(&str, &str, Run)] =
-    &[("ufp", ".ufp", Run::Ufp), ("gcode_3mf", ".gcode.3mf", Run::Sliced3mf), ("bgcode", ".bgcode", Run::Bgcode)];
+/// Default priority for `gcode_metadata` so it runs after format processors (`-100`) and
+/// synchronously on upload (`< 0`), before default `priority = 0` G-code processors.
+const METADATA_PRIORITY: i64 = -50;
+
+/// The processors Orrery has without a table: name, optional extension, what runs, and default priority.
+const BUILT_IN: &[(&str, Option<&str>, Run, i64)] = &[
+    ("ufp", Some(".ufp"), Run::Ufp, BUILT_IN_PRIORITY),
+    ("gcode_3mf", Some(".gcode.3mf"), Run::Sliced3mf, BUILT_IN_PRIORITY),
+    ("bgcode", Some(".bgcode"), Run::Bgcode, BUILT_IN_PRIORITY),
+    ("gcode_metadata", None, Run::GcodeMetadata, METADATA_PRIORITY),
+];
 
 /// Gcode is read by Orrery's own metadata code, never by a format-specific processor.
 const GCODE_EXTS: &[&str] = &[".gcode", ".g", ".gco", ".nc"];
@@ -41,11 +49,11 @@ pub const CACHE_DIR: &str = ".cache";
 /// When a processor runs automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Postprocess {
-    /// Run asynchronously in the background on upload / file watch / scan.
+    /// Run on upload / file watch / scan (synchronously if `priority < 0`, asynchronously if `priority >= 0`).
     Upload,
     /// Run synchronously on `start_print` if not yet processed.
     Print,
-    /// Run asynchronously on upload/watch, and synchronously on `start_print` if not yet processed.
+    /// Run on upload/watch, and synchronously on `start_print` if not yet processed.
     Always,
     /// Only run when explicitly triggered.
     Manual,
@@ -66,6 +74,7 @@ enum Run {
     Ufp,
     Sliced3mf,
     Bgcode,
+    GcodeMetadata,
     Command(Vec<String>),
 }
 
@@ -89,7 +98,7 @@ pub struct Processors {
 
 impl Processors {
     pub fn new(config: &Config) -> Result<Self> {
-        let mut names: Vec<String> = BUILT_IN.iter().map(|(n, _, _)| (*n).to_owned()).collect();
+        let mut names: Vec<String> = BUILT_IN.iter().map(|(n, _, _, _)| (*n).to_owned()).collect();
         for section in config.section_names("processor ") {
             let name = section["processor ".len()..].to_owned();
             if !names.contains(&name) {
@@ -102,17 +111,17 @@ impl Processors {
                 bail!("[processor.{name}]: a processor name may use letters, digits, '_' and '-'");
             }
             let section = format!("processor {name}");
-            let built_in = BUILT_IN.iter().find(|(n, _, _)| *n == name);
+            let built_in = BUILT_IN.iter().find(|(n, _, _, _)| *n == name);
             // A built-in processor without a table isn't read as a section, so that server.config
             // shows only what the config has.
             if config.section_json(&section).is_none() {
-                if let Some((_, extension, run)) = built_in {
+                if let Some((_, extension, run, priority)) = built_in {
                     list.push(Processor {
                         name,
-                        extension: Some((*extension).to_owned()),
+                        extension: extension.map(str::to_owned),
                         run: run.clone(),
                         timeout: Duration::from_secs_f64(DEFAULT_TIMEOUT),
-                        priority: BUILT_IN_PRIORITY,
+                        priority: *priority,
                         postprocess: Postprocess::Always,
                     });
                 }
@@ -124,7 +133,7 @@ impl Processors {
             }
             let raw_ext = match (s.get_opt_str("extension"), built_in) {
                 (Some(e), _) => Some(e),
-                (None, Some((_, e, _))) => Some((*e).to_owned()),
+                (None, Some((_, e, _, _))) => e.map(str::to_owned),
                 (None, None) => None,
             };
             let extension = if let Some(ext) = raw_ext {
@@ -147,7 +156,7 @@ impl Processors {
                 None
             };
             let run = match super::work::parse_command(&format!("processor.{name}"), s.get_value("command"))? {
-                None if built_in.is_some() => built_in.map(|(_, _, run)| run.clone()).expect("built in"),
+                None if built_in.is_some() => built_in.map(|(_, _, run, _)| run.clone()).expect("built in"),
                 None => bail!("[processor.{name}]: command is missing: the program that processes files"),
                 Some(w) => Run::Command(w),
             };
@@ -155,7 +164,7 @@ impl Processors {
             if !(timeout > 0.0 && timeout.is_finite()) {
                 bail!("[processor.{name}] timeout: expected a number of seconds above 0, got {timeout}");
             }
-            let default_priority = if built_in.is_some() { BUILT_IN_PRIORITY } else { 0 };
+            let default_priority = built_in.map_or(0, |(_, _, _, p)| *p);
             let priority = s.get_int("priority", default_priority)?;
             let postprocess = match s.get_str("postprocess", "always").to_lowercase().as_str() {
                 "upload" => Postprocess::Upload,
@@ -272,6 +281,10 @@ impl Processors {
 }
 
 impl Processor {
+    pub fn is_gcode_metadata(&self) -> bool {
+        matches!(self.run, Run::GcodeMetadata)
+    }
+
     /// Runs the processor on `file`, writing into `work`.
     pub async fn process(&self, file: &Path, work: &WorkDir, cwd: &Path) -> Result<Output, String> {
         let output = match &self.run {
@@ -289,6 +302,17 @@ impl Processor {
                     Err(_) => return Err(self.too_long()),
                     Ok(None) => return Err("the processor stopped".into()),
                     Ok(Some(r)) => r?,
+                }
+            }
+            Run::GcodeMetadata => {
+                let (file, dir) = (file.to_path_buf(), work.dir.clone());
+                let job = tokio::task::spawn_blocking(move || {
+                    super::metadata::extract(&file, &dir).map_err(|e| format!("{e:#}"))
+                });
+                match tokio::time::timeout(self.timeout, job).await {
+                    Err(_) => return Err(self.too_long()),
+                    Ok(Err(e)) => return Err(format!("the metadata reader stopped: {e}")),
+                    Ok(Ok(r)) => r?,
                 }
             }
             Run::Command(command) => {
@@ -560,9 +584,9 @@ enabled = false
 "#;
         let p = Processors::new(&config(toml)).unwrap();
         let names: Vec<&str> = p.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["bgcode", "gcode_3mf", "ufp", "first", "alpha", "beta", "zeta"]);
-        assert_eq!(p.list[3].postprocess, Postprocess::Print);
-        assert_eq!(p.list[4].postprocess, Postprocess::Always);
+        assert_eq!(names, ["bgcode", "gcode_3mf", "ufp", "gcode_metadata", "first", "alpha", "beta", "zeta"]);
+        assert_eq!(p.list[4].postprocess, Postprocess::Print);
+        assert_eq!(p.list[5].postprocess, Postprocess::Always);
     }
 
     #[test]
@@ -755,5 +779,32 @@ postprocess = "never"
 
         let off = Processors::new(&config("[processor.ufp]\nenabled = false\n")).unwrap();
         assert_eq!(file_for_printed(".cache/cube.ufp.gcode", &off), None);
+    }
+
+    #[tokio::test]
+    async fn gcode_metadata_builtin_defaults_override_disable_and_extract() {
+        let p = Processors::new(&config("")).unwrap();
+        let md_proc = p.iter().find(|x| x.name == "gcode_metadata").unwrap();
+        assert_eq!(md_proc.extension, None);
+        assert_eq!(md_proc.priority, METADATA_PRIORITY);
+        assert_eq!(md_proc.postprocess, Postprocess::Always);
+        assert!(md_proc.is_gcode_metadata());
+
+        let dir = tempfile::tempdir().unwrap();
+        let gcode = dir.path().join("cube.gcode");
+        std::fs::write(&gcode, "; generated by PrusaSlicer 2.7.1 on 2026-01-01 at 10:00:00\nG28\n; estimated printing time (normal mode) = 2m 0s\n").unwrap();
+        let work = WorkDir::new(dir.path()).unwrap();
+        let output = md_proc.process(&gcode, &work, dir.path()).await.unwrap();
+        assert_eq!(output.metadata["slicer"], "PrusaSlicer");
+        assert_eq!(output.metadata["estimated_time"], 120);
+
+        let custom = Processors::new(&config("[processor.gcode_metadata]\npriority = 10\npostprocess = \"print\"\n")).unwrap();
+        let md_custom = custom.iter().find(|x| x.name == "gcode_metadata").unwrap();
+        assert_eq!(md_custom.priority, 10);
+        assert_eq!(md_custom.postprocess, Postprocess::Print);
+        assert!(md_custom.is_gcode_metadata());
+
+        let off = Processors::new(&config("[processor.gcode_metadata]\nenabled = false\n")).unwrap();
+        assert!(!off.iter().any(|x| x.name == "gcode_metadata"));
     }
 }

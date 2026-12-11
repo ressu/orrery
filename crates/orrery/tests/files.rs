@@ -452,7 +452,7 @@ async fn processors_chain_in_priority_order() {
         &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode.3mf"})).await,
         json!({
             "estimated_time": 200,
-            "file_processors": ["gcode_3mf", "first", "second"],
+            "file_processors": ["gcode_3mf", "gcode_metadata", "first", "second"],
         }),
     );
 
@@ -506,7 +506,7 @@ async fn processed_gcode_routes_through_cache_and_cleans_up_on_delete() {
         &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode"})).await,
         json!({
             "estimated_time": 777,
-            "file_processors": ["est"],
+            "file_processors": ["gcode_metadata", "est"],
         }),
     );
 
@@ -581,7 +581,7 @@ async fn postprocess_modes_print_always_manual_and_upload_with_print() {
     ws.call_until(
         "server.files.metadata",
         json!({"filename": "part.gcode"}),
-        json!({"file_processors": ["always_p"], "slicer": "AlwaysProc"}),
+        json!({"file_processors": ["gcode_metadata", "always_p"], "slicer": "AlwaysProc"}),
         METADATA,
     )
     .await;
@@ -600,7 +600,7 @@ async fn postprocess_modes_print_always_manual_and_upload_with_print() {
         &ws.call_ok("server.files.metadata", json!({"filename": "part.gcode"})).await,
         json!({
             "estimated_time": 555,
-            "file_processors": ["always_p", "on_print"],
+            "file_processors": ["gcode_metadata", "always_p", "on_print"],
         }),
     );
     assert!(!marker.exists());
@@ -624,7 +624,7 @@ async fn postprocess_modes_print_always_manual_and_upload_with_print() {
         json!({
             "estimated_time": 555,
             "slicer": "AlwaysProc",
-            "file_processors": ["on_print", "always_p"],
+            "file_processors": ["gcode_metadata", "on_print", "always_p"],
         }),
     );
     assert!(!marker.exists());
@@ -658,7 +658,7 @@ async fn background_processors_defer_while_printing_and_resume_after() {
         .await;
     assert_includes(
         &ws.call_ok("server.files.metadata", json!({"filename": "deferred.gcode"})).await,
-        json!({"file_processors": []}),
+        json!({"file_processors": ["gcode_metadata"]}),
     );
 
     orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
@@ -671,7 +671,7 @@ async fn background_processors_defer_while_printing_and_resume_after() {
         .await;
     assert_includes(
         &ws.call_ok("server.files.metadata", json!({"filename": "deferred.gcode"})).await,
-        json!({"estimated_time": 888, "file_processors": ["bg"]}),
+        json!({"estimated_time": 888, "file_processors": ["gcode_metadata", "bg"]}),
     );
 }
 
@@ -709,7 +709,7 @@ async fn moving_processed_file_and_directory_preserves_cached_gcode() {
 
     assert_includes(
         &ws.call_ok("server.files.metadata", json!({"filename": "dir_b/renamed.gcode"})).await,
-        json!({"estimated_time": 321, "file_processors": ["est"]}),
+        json!({"estimated_time": 321, "file_processors": ["gcode_metadata", "est"]}),
     );
     let dl = orrery.download("gcodes/dir_b/renamed.gcode").await;
     assert!(String::from_utf8_lossy(&dl.body).contains("; moved-proc"));
@@ -770,7 +770,7 @@ async fn estimator_wrapper_uses_klippy_config_and_skips_preprocessed_files() {
 
     assert_includes(
         &ws.call_ok("server.files.metadata", json!({"filename": "cube.gcode"})).await,
-        json!({"estimated_time": 605, "file_processors": ["klipper_estimator"]}),
+        json!({"estimated_time": 605, "file_processors": ["gcode_metadata", "klipper_estimator"]}),
     );
     let dl = orrery.download("gcodes/cube.gcode").await;
     assert!(String::from_utf8_lossy(&dl.body).contains("; Processed by klipper_estimator v3.7.3"));
@@ -782,7 +782,7 @@ async fn estimator_wrapper_uses_klippy_config_and_skips_preprocessed_files() {
     orrery.upload("pre.gcode", pre_gcode, json!({})).await.unwrap();
     assert_includes(
         &ws.call_ok("server.files.metadata", json!({"filename": "pre.gcode"})).await,
-        json!({"estimated_time": 120, "file_processors": ["klipper_estimator"]}),
+        json!({"estimated_time": 120, "file_processors": ["gcode_metadata", "klipper_estimator"]}),
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     let runs_after = std::fs::read_to_string(&marker).unwrap().lines().count();
@@ -861,7 +861,7 @@ async fn custom_extension_processor_chains_with_gcode_processor() {
         json!({
             "slicer": "FlashPrint",
             "estimated_time": 321,
-            "file_processors": ["gx", "est"],
+            "file_processors": ["gx", "gcode_metadata", "est"],
         }),
     );
 
@@ -870,4 +870,128 @@ async fn custom_extension_processor_chains_with_gcode_processor() {
     let body = String::from_utf8_lossy(&gcode.body);
     assert!(body.contains("; converted from gx"), "{body}");
     assert!(body.contains("; estimated"), "{body}");
+}
+
+#[tokio::test]
+async fn negative_priority_gcode_processor_runs_synchronously_on_upload() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_sync = scripts.path().join("sync_proc");
+    let p_async = scripts.path().join("async_proc");
+    orrery_testkit::write_executable(
+        &p_sync,
+        "#!/bin/sh\ncp \"$1\" \"$2/out.gcode\"\necho '; sync-ran' >> \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\", \"metadata\": {\"estimated_time\": 111}}'\n",
+        0o755,
+    );
+    orrery_testkit::write_executable(
+        &p_async,
+        "#!/bin/sh\necho '{\"version\": 1, \"metadata\": {\"estimated_time\": 222}}'\n",
+        0o755,
+    );
+    let toml = format!(
+        "[processor.sync_proc]\ncommand = {:?}\npriority = -10\npostprocess = \"upload\"\n\n[processor.async_proc]\ncommand = {:?}\npriority = 0\npostprocess = \"upload\"\n",
+        p_sync.to_string_lossy(),
+        p_async.to_string_lossy(),
+    );
+    let orrery = Orrery::new().orrery_toml(&toml).file("gcodes/other.gcode", "G28\n").klippy("ready").start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    // Even while printing, `priority < 0` runs synchronously on upload, while `priority >= 0` defers.
+    orrery.klippy_update(json!({"print_stats": {"state": "printing", "filename": "other.gcode"}}));
+    ws.rpc()
+        .expect_notification("notify_history_changed", json!([{"action": "added", "job": {"filename": "other.gcode"}}]), WAIT)
+        .await;
+
+    orrery.upload("sync.gcode", b"G28\n", json!({})).await.unwrap();
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "sync.gcode"})).await,
+        json!({
+            "estimated_time": 111,
+            "file_processors": ["gcode_metadata", "sync_proc"],
+        }),
+    );
+
+    orrery.klippy_update(json!({"print_stats": {"state": "complete", "print_duration": 1.0, "total_duration": 1.0}}));
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "sync.gcode"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "sync.gcode"})).await,
+        json!({
+            "estimated_time": 222,
+            "file_processors": ["gcode_metadata", "sync_proc", "async_proc"],
+        }),
+    );
+}
+
+#[tokio::test]
+async fn gcode_metadata_processor_can_be_disabled_or_overridden() {
+    let orrery_off = Orrery::new().orrery_toml("[processor.gcode_metadata]\nenabled = false\n").start().await;
+    let ws_off = orrery_off.client(Transport::Ws).await;
+    orrery_off
+        .upload("cube.gcode", b"; generated by PrusaSlicer 2.7.1 on 2026-01-01 at 10:00:00\nG28\n", json!({}))
+        .await
+        .unwrap();
+    let md_off = ws_off.call_ok("server.files.metadata", json!({"filename": "cube.gcode"})).await;
+    assert_eq!(md_off["file_processors"], json!([]));
+    assert!(md_off.get("slicer").is_none());
+
+    let orrery_async = Orrery::new().orrery_toml("[processor.gcode_metadata]\npriority = 10\n").start().await;
+    let ws_async = orrery_async.client(Transport::Ws).await;
+    orrery_async
+        .upload("cube.gcode", b"; generated by PrusaSlicer 2.7.1 on 2026-01-01 at 10:00:00\nG28\n", json!({}))
+        .await
+        .unwrap();
+    ws_async
+        .rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "cube.gcode"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws_async.call_ok("server.files.metadata", json!({"filename": "cube.gcode"})).await,
+        json!({
+            "slicer": "PrusaSlicer",
+            "file_processors": ["gcode_metadata"],
+        }),
+    );
+}
+
+#[tokio::test]
+async fn async_format_processor_runs_gcode_metadata_after_converting() {
+    let scripts = tempfile::tempdir().unwrap();
+    let p_gx = scripts.path().join("gx_proc");
+    orrery_testkit::write_executable(
+        &p_gx,
+        "#!/bin/sh\nprintf '; generated by PrusaSlicer 2.7.1 on 2026-01-01 at 10:00:00\\nG28\\n; estimated printing time (normal mode) = 2m 0s\\n' > \"$2/out.gcode\"\necho '{\"version\": 1, \"gcode\": \"out.gcode\"}'\n",
+        0o755,
+    );
+    let toml = format!(
+        "[processor.gx]\nextension = \".gx\"\ncommand = {:?}\npriority = 10\n",
+        p_gx.to_string_lossy(),
+    );
+    let orrery = Orrery::new().orrery_toml(&toml).start().await;
+    let ws = orrery.client(Transport::Ws).await;
+
+    orrery.upload("part.gx", b"GXDATA", json!({})).await.unwrap();
+    ws.rpc()
+        .expect_notification(
+            "notify_filelist_changed",
+            json!([{"action": "modify_file", "item": {"path": "part.gx"}}]),
+            METADATA,
+        )
+        .await;
+    assert_includes(
+        &ws.call_ok("server.files.metadata", json!({"filename": "part.gx"})).await,
+        json!({
+            "slicer": "PrusaSlicer",
+            "estimated_time": 120,
+            "file_processors": ["gx", "gcode_metadata"],
+        }),
+    );
 }
