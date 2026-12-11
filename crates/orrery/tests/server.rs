@@ -25,6 +25,7 @@ command = ["/bin/false"]
             "$exact": true,
             "file_info": {"$exact": true, "version": 1},
             "download_content": {"$exact": true, "version": 1},
+            "file_processing": {"$exact": true, "version": 1},
             "webcams": {"$exact": true, "version": 1},
             "orrery_api_keys": {
                 "$exact": true,
@@ -111,4 +112,34 @@ async fn a_moonraker_version_that_is_set_goes_to_every_client() {
         Orrery::new().orrery_toml("[moonraker_compat]\noverride_version = \"v0.11.0-0-gabcdef0\"\n").start().await;
     let info = orrery.ws().await.call_ok("server.info", None).await;
     assert_includes(&info, json!({"moonraker_version": "v0.11.0-0-gabcdef0"}));
+}
+
+#[tokio::test]
+async fn analysis_component_is_listed_only_when_compat_and_estimator_are_active() {
+    // Default: klipper_estimator is off -> no "analysis" component.
+    let orrery_off = Orrery::new().start().await;
+    let info_off = orrery_off.ws().await.call_ok("server.info", None).await;
+    let comps_off = info_off["components"].as_array().unwrap();
+    assert!(!comps_off.iter().any(|c| c == "analysis"), "unexpected analysis: {comps_off:?}");
+
+    // [presets] klipper_estimator = true + [moonraker_compat] -> "analysis" component present.
+    let orrery_on = Orrery::new()
+        .orrery_toml("[moonraker_compat]\nenabled = true\n[presets]\nklipper_estimator = true\n")
+        .start()
+        .await;
+    let info_on = orrery_on.ws().await.call_ok("server.info", None).await;
+    let comps_on = info_on["components"].as_array().unwrap();
+    assert!(comps_on.iter().any(|c| c == "analysis"), "missing analysis: {comps_on:?}");
+
+    // [moonraker_compat] enabled = false even with klipper_estimator -> no "analysis" component.
+    let orrery_no_compat = Orrery::new()
+        .orrery_toml("[moonraker_compat]\nenabled = false\n[presets]\nklipper_estimator = true\n")
+        .start()
+        .await;
+    let info_no_compat = orrery_no_compat.ws().await.call_ok("server.info", None).await;
+    let comps_no_compat = info_no_compat["components"].as_array().unwrap();
+    assert!(
+        !comps_no_compat.iter().any(|c| c == "analysis"),
+        "unexpected analysis when compat disabled: {comps_no_compat:?}"
+    );
 }

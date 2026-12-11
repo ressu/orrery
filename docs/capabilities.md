@@ -13,6 +13,7 @@ checks a capability instead of comparing `moonraker_version`:
     {"name": "gcode_3mf", "extensions": [".gcode.3mf"]},
     {"name": "bgcode", "extensions": [".bgcode"]}
   ]},
+  "file_processing": {"version": 1},
   "webcams": {"version": 1},
   "orrery_api_keys": {"version": 1, "roles": ["viewer", "operator", "admin"],
                       "methods": ["list", "get", "rotate", "create", "delete", "set_role"]}
@@ -66,6 +67,14 @@ what it can upload before there's a file to ask about, such as for its file pick
   lowercase, with the dot. An extension can have more than one part, `.gcode.3mf`.
 - It follows `orrery.toml`: a format processor that's turned off isn't listed, and one added under
   `[processor.<name>]` with an `extension` is ([Processors](configuration/processors.md)).
+
+## file_processing
+
+Reprocessing uploaded files on demand and checking the background queue
+([Processors](configuration/processors.md#reprocessing-files-serverfilesprocess)):
+
+- `server.files.process`: reprocess one file or queue a folder or all files in the background.
+- `server.files.process_status`: list enabled processors and the background queue's state.
 
 ## webcams
 

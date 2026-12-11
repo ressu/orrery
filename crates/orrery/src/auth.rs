@@ -314,6 +314,8 @@ fn action(app: &App, endpoint: &str, kind: RequestType, args: &Args) -> String {
             ("copy", _) => Some(format!("copy files from {} to {}", folder(&arg("source")), folder(&arg("dest")))),
             ("zip", _) => Some("make zip files".to_owned()),
             ("metascan", _) => Some("scan files for their metadata".to_owned()),
+            ("process", _) => Some("process gcode files".to_owned()),
+            ("process/status", _) => Some("check file processing status".to_owned()),
             ("klippy.log" | "moonraker.log", _) => Some("download logs".to_owned()),
             (_, _) if !rest.contains('/') && !rest.contains('.') => None,
             (path, Delete) => Some(format!("delete files in {}", folder(path))),
@@ -420,7 +422,8 @@ fn need(app: &App, endpoint: &str, kind: RequestType, args: &Args) -> Need {
         | "/server/history/totals"
         | "/server/job_queue/status"
         | "/server/webcams/list"
-        | "/server/database/list" => Viewer,
+        | "/server/database/list"
+        | "/server/analysis/status" => Viewer,
         "/access/user" if get => Viewer,
         "/server/history/job" | "/server/webcams/item" if get => Viewer,
         "/server/history/job"
@@ -433,7 +436,9 @@ fn need(app: &App, endpoint: &str, kind: RequestType, args: &Args) -> Need {
         | "/printer/print/resume"
         | "/printer/print/cancel"
         | "/printer/restart"
-        | "/printer/firmware_restart" => Operator,
+        | "/printer/firmware_restart"
+        | "/server/analysis/process"
+        | "/server/analysis/estimate" => Operator,
         e if e.starts_with("/server/job_queue/") => Operator,
         // OctoPrint's paths (docs/design/2026-11-27-octoprint-compat.md). Its upload is
         // `/server/files/upload`'s, with that path's role.
@@ -520,8 +525,8 @@ fn files_need(rest: &str, kind: RequestType, args: &Args) -> Need {
     let role = match rest {
         "roots" => Role::Viewer,
         "list" => read_role(&str_arg(args, "root").unwrap_or_else(|| "gcodes".into())),
-        "metadata" | "thumbnails" => Role::Viewer,
-        "metascan" => Role::Operator,
+        "metadata" | "thumbnails" | "process/status" => Role::Viewer,
+        "metascan" | "process" => Role::Operator,
         "upload" => write_role(&str_arg(args, "root").unwrap_or_else(|| "gcodes".into())),
         "directory" => {
             let root = root_of(&str_arg(args, "path").unwrap_or_else(|| "gcodes".into()));

@@ -5,6 +5,7 @@
 //! folders directly, with scp or by Klipper. It scans the gcodes folder for metadata when it
 //! starts.
 
+pub mod analysis;
 mod bgcode;
 pub mod http;
 pub mod metadata;
@@ -23,6 +24,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::Result;
 use serde_json::{Map, Value, json};
+use tokio::sync::broadcast;
 
 use crate::api::{ApiError, ApiResult, Request, RequestType, Transports, handler, json_handler};
 use crate::config::Config;
@@ -88,8 +90,28 @@ pub struct FileManager {
     next_own_change: AtomicU64,
     /// `[processor.<name>]`: format converters, gcode transformers, and metadata enrichers.
     pub processors: processors::Processors,
-    processor_tx: tokio::sync::mpsc::UnboundedSender<String>,
-    processor_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
+    processor_queue: Mutex<ProcessorQueueState>,
+    processor_notify: tokio::sync::Notify,
+}
+
+#[derive(Debug, Clone)]
+struct ProcessJob {
+    rel: String,
+    explicit: bool,
+    force: bool,
+    processors: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct ActiveProcessor {
+    filename: String,
+    processor: String,
+}
+
+#[derive(Debug, Default)]
+struct ProcessorQueueState {
+    active: Option<ActiveProcessor>,
+    pending: VecDeque<ProcessJob>,
 }
 
 #[derive(Default)]
@@ -204,7 +226,6 @@ impl FileManager {
         .map(|(n, p, r)| (n.to_owned(), resolve(&p), r))
         .collect();
         let processors = processors::Processors::new(config, presets)?;
-        let (processor_tx, processor_rx) = tokio::sync::mpsc::unbounded_channel();
         work::clean(&paths.data);
         Ok(Self {
             roots,
@@ -219,9 +240,32 @@ impl FileManager {
             own_changes: Mutex::new(Vec::new()),
             next_own_change: AtomicU64::new(0),
             processors,
-            processor_tx,
-            processor_rx: Mutex::new(Some(processor_rx)),
+            processor_queue: Mutex::new(ProcessorQueueState::default()),
+            processor_notify: tokio::sync::Notify::new(),
         })
+    }
+
+    fn enqueue_process_job(&self, job: ProcessJob) -> bool {
+        let mut q = self.processor_queue.lock().expect("processor queue lock");
+        if let Some(existing) = q.pending.iter_mut().find(|j| j.rel == job.rel) {
+            if job.explicit && !existing.explicit {
+                *existing = job;
+                self.processor_notify.notify_one();
+                return true;
+            }
+            if job.force && !existing.force {
+                existing.force = true;
+            }
+            return false;
+        }
+        q.pending.push_back(job);
+        drop(q);
+        self.processor_notify.notify_one();
+        true
+    }
+
+    fn set_active_processor(&self, active: Option<ActiveProcessor>) {
+        self.processor_queue.lock().expect("processor queue lock").active = active;
     }
 
     fn enqueue_upload_processors(&self, rel: &str) {
@@ -243,7 +287,12 @@ impl FileManager {
                 && p.postprocess.runs_on_upload()
                 && !done.contains(&p.name.as_str())
         }) {
-            let _ = self.processor_tx.send(rel.to_owned());
+            self.enqueue_process_job(ProcessJob {
+                rel: rel.to_owned(),
+                explicit: false,
+                force: false,
+                processors: None,
+            });
         }
     }
 
@@ -870,9 +919,7 @@ pub fn start(app: &Arc<App>) {
     let app_for_watch = app.clone();
     let app_for_proc = app.clone();
     let app = app.clone();
-    if let Some(rx) = fm.processor_rx.lock().expect("processor rx").take() {
-        tokio::spawn(processor_worker(app_for_proc, rx));
-    }
+    tokio::spawn(processor_worker(app_for_proc));
     tokio::spawn(async move {
         let dir = app.files.gcodes_dir().to_path_buf();
         let started = std::time::Instant::now();
@@ -1063,7 +1110,16 @@ pub async fn process_for_print(app: &Arc<App>, rel: &str) {
     if !app.files.processors.iter().any(|p| app.files.processors.applies_to(p, rel) && p.postprocess.runs_on_print()) {
         return;
     }
-    if let Ok(true) = run_processors(app, rel, true, false).await {
+    let opts = ReprocessOptions {
+        force: false,
+        processors: None,
+        command_overrides: HashMap::new(),
+        explicit: false,
+        for_print: true,
+        defer_if_printing: false,
+        track_active: false,
+    };
+    if let Ok(ReprocessOutcome::Done(true)) = run_reprocess(app, rel, &opts).await {
         let full = app.files.gcodes_dir().join(rel);
         if full.is_file() {
             changed_event(app, "modify_file", "gcodes", &full, None);
@@ -1071,100 +1127,210 @@ pub async fn process_for_print(app: &Arc<App>, rel: &str) {
     }
 }
 
-async fn processor_worker(app: Arc<App>, mut rx: tokio::sync::mpsc::UnboundedReceiver<String>) {
-    let mut pending = VecDeque::new();
-    let mut queued = HashSet::new();
+async fn processor_worker(app: Arc<App>) {
     let mut events = app.events.subscribe();
-
-    let enqueue = |rel: String, pending: &mut VecDeque<String>, queued: &mut HashSet<String>| {
-        if queued.insert(rel.clone()) {
-            pending.push_back(rel);
-        }
-    };
-
     loop {
-        if pending.is_empty() {
-            let Some(rel) = rx.recv().await else { return };
-            enqueue(rel, &mut pending, &mut queued);
-            while let Ok(rel) = rx.try_recv() {
-                enqueue(rel, &mut pending, &mut queued);
+        let has_pending = !app.files.processor_queue.lock().expect("processor queue lock").pending.is_empty();
+        if !has_pending {
+            tokio::select! {
+                () = app.files.processor_notify.notified() => {}
+                res = events.recv() => {
+                    if matches!(res, Err(broadcast::error::RecvError::Closed)) {
+                        return;
+                    }
+                }
             }
+            continue;
         }
         while is_printing(&app) {
             tokio::select! {
-                msg = rx.recv() => match msg {
-                    Some(rel) => enqueue(rel, &mut pending, &mut queued),
-                    None => return,
-                },
-                _ = events.recv() => {
-                    tokio::task::yield_now().await;
+                () = app.files.processor_notify.notified() => {}
+                res = events.recv() => {
+                    match res {
+                        Err(broadcast::error::RecvError::Closed) => return,
+                        _ => tokio::task::yield_now().await,
+                    }
                 }
                 () = tokio::time::sleep(Duration::from_millis(200)) => {}
             }
         }
-        let Some(rel) = pending.pop_front() else { continue };
-        queued.remove(&rel);
-        match run_processors(&app, &rel, false, true).await {
-            Ok(true) => {
-                let full = app.files.gcodes_dir().join(&rel);
+        let job = {
+            let mut q = app.files.processor_queue.lock().expect("processor queue lock");
+            q.pending.pop_front()
+        };
+        let Some(job) = job else { continue };
+        let opts = ReprocessOptions {
+            force: job.force,
+            processors: job.processors.clone(),
+            command_overrides: HashMap::new(),
+            explicit: job.explicit,
+            for_print: false,
+            defer_if_printing: true,
+            track_active: true,
+        };
+        match run_reprocess(&app, &job.rel, &opts).await {
+            Ok(ReprocessOutcome::Done(true)) => {
+                let full = app.files.gcodes_dir().join(&job.rel);
                 if full.is_file() {
                     changed_event(&app, "modify_file", "gcodes", &full, None);
                 }
             }
-            Ok(false) => {}
-            Err(()) => {
-                if queued.insert(rel.clone()) {
-                    pending.push_front(rel);
-                }
+            Ok(ReprocessOutcome::Done(false)) => {}
+            Ok(ReprocessOutcome::Deferred) => {
+                let mut q = app.files.processor_queue.lock().expect("processor queue lock");
+                q.pending.push_front(job);
+            }
+            Err(e) => {
+                tracing::warn!("Background processing failed for {}: {}", job.rel, e.message);
             }
         }
+        app.files.set_active_processor(None);
     }
 }
 
-/// Runs eligible processors on `rel` in priority order. Returns `Err(())` if deferred because a
-/// print became active, or `Ok(true)` if at least one processor succeeded and updated metadata.
-async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_printing: bool) -> Result<bool, ()> {
+pub(crate) struct ReprocessOptions {
+    pub force: bool,
+    pub processors: Option<Vec<String>>,
+    pub command_overrides: HashMap<String, Vec<String>>,
+    pub explicit: bool,
+    pub for_print: bool,
+    pub defer_if_printing: bool,
+    pub track_active: bool,
+}
+
+enum ReprocessOutcome {
+    Done(bool),
+    Deferred,
+}
+
+pub(crate) fn validate_gcode_file(app: &App, filename: &str) -> Result<String, ApiError> {
+    let gcodes = app.files.gcodes_dir();
+    let path = normalize(&gcodes.join(filename));
+    if !path.starts_with(gcodes) {
+        return Err(ApiError::bad_request(format!("Invalid file path '{filename}'")));
+    }
+    if !path.is_file() {
+        return Err(ApiError::not_found(format!("File '{filename}' does not exist")));
+    }
+    let rel = app.files.relative_path("gcodes", &path);
+    if !app.files.is_printable(&rel) {
+        return Err(ApiError::bad_request(format!("File {} is not a valid gcode file", path.display())));
+    }
+    Ok(rel)
+}
+
+pub(crate) async fn reprocess_file_sync(
+    app: &Arc<App>,
+    rel: &str,
+    opts: &ReprocessOptions,
+) -> Result<Map<String, Value>, ApiError> {
+    let outcome = run_reprocess(app, rel, opts).await?;
+    if matches!(outcome, ReprocessOutcome::Done(true)) {
+        let full = app.files.gcodes_dir().join(rel);
+        if full.is_file() {
+            changed_event(app, "modify_file", "gcodes", &full, None);
+        }
+    }
+    let mut md = app
+        .files
+        .get_metadata(rel)
+        .ok_or_else(|| ApiError::new(500, format!("Failed to process metadata for file '{rel}'")))?;
+    md.insert("filename".into(), json!(rel));
+    md.insert("file_info".into(), app.files.file_info("gcodes", rel));
+    Ok(md)
+}
+
+/// Runs eligible processors on `rel` in priority order.
+async fn run_reprocess(app: &Arc<App>, rel: &str, opts: &ReprocessOptions) -> Result<ReprocessOutcome, ApiError> {
     let fm = &app.files;
     let full = fm.gcodes_dir().join(rel);
     if !full.is_file() || !fm.is_printable(rel) {
-        return Ok(false);
+        return Ok(ReprocessOutcome::Done(false));
     }
-    if for_print && fm.stored_metadata(rel).is_none() {
-        let _ = read_file(app, &full).await;
+    if !opts.force
+        && fm.stored_metadata(rel).is_none()
+        && let Err(e) = read_file(app, &full).await
+    {
+        if opts.explicit && !opts.defer_if_printing {
+            return Err(ApiError::bad_request(e));
+        }
+        return Ok(ReprocessOutcome::Done(false));
     }
     let _guard = fm.parse_locks.lock(rel).await;
     if !full.is_file() {
-        return Ok(false);
+        return Ok(ReprocessOutcome::Done(false));
     }
-    let Some(mut md) = fm.stored_metadata(rel) else { return Ok(false) };
-    if md.contains_key(READ_ERROR) {
-        return Ok(false);
-    }
-    let mut done: Vec<String> = md
-        .get("file_processors")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let folder = full.parent().unwrap_or(&full).to_path_buf();
+    let thumbs = folder.join(".thumbs");
+    let _own = fm.own_change(&[&thumbs]);
+
+    let (mut md, mut done) = if opts.force {
+        fm.remove_file_metadata(&app.database, rel);
+        let _ = std::fs::remove_file(fm.cache_path(rel));
+        let info = fm.path_info(&full, "gcodes").map_err(|e| ApiError::new(500, e.to_string()))?;
+        let mut md = Map::new();
+        md.insert("size".into(), info.get("size").cloned().unwrap_or(json!(0)));
+        md.insert("modified".into(), info.get("modified").cloned().unwrap_or(json!(0)));
+        md.insert("uuid".into(), json!(uuid::Uuid::new_v4().to_string()));
+        md.insert("print_start_time".into(), Value::Null);
+        md.insert("job_id".into(), Value::Null);
+        (md, Vec::new())
+    } else {
+        let Some(md) = fm.stored_metadata(rel) else { return Ok(ReprocessOutcome::Done(false)) };
+        if let Some(err) = md.get(READ_ERROR).and_then(Value::as_str) {
+            if opts.explicit && !opts.defer_if_printing {
+                return Err(ApiError::bad_request(err.to_owned()));
+            }
+            return Ok(ReprocessOutcome::Done(false));
+        }
+        let done: Vec<String> = md
+            .get("file_processors")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        (md, done)
+    };
+
     let format_proc = fm.processors.for_path(rel).cloned();
     let mut to_run: Vec<processors::Processor> = fm
         .processors
         .iter()
         .filter(|p| {
-            let matches_mode = if for_print {
+            if !fm.processors.applies_to(p, rel) {
+                return false;
+            }
+            if !opts.force && done.iter().any(|d| d == &p.name) {
+                return false;
+            }
+            if opts.explicit {
+                match &opts.processors {
+                    Some(filter) => {
+                        filter.iter().any(|f| f == &p.name)
+                            || (opts.force && p.priority < 0 && p.postprocess.runs_on_upload())
+                    }
+                    None => true,
+                }
+            } else if opts.for_print {
                 p.postprocess.runs_on_print()
             } else {
                 p.postprocess.runs_on_upload()
                     && (p.priority >= 0
                         || (p.extension.is_none()
                             && format_proc.as_ref().is_some_and(|fp| fp.postprocess.runs_on_upload())))
-            };
-            fm.processors.applies_to(p, rel) && matches_mode && !done.iter().any(|d| d == &p.name)
+            }
         })
         .cloned()
         .collect();
+
     if to_run.is_empty() {
-        return Ok(false);
+        if opts.force {
+            md.insert("file_processors".into(), json!(done));
+            fm.store_metadata(&app.database, rel, md);
+            return Ok(ReprocessOutcome::Done(true));
+        }
+        return Ok(ReprocessOutcome::Done(false));
     }
+
     to_run.sort_by_key(|p| p.extension.is_none());
     let cache = fm.cache_path(rel);
     if let Some(ref p) = format_proc
@@ -1172,34 +1338,61 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         && !to_run.iter().any(|r| r.name == p.name)
         && let Err(e) = ensure_format_cache(app, p, &full, rel, &cache).await
     {
+        if opts.explicit && !opts.defer_if_printing {
+            return Err(ApiError::new(500, format!("Can't prepare cached gcode for {rel}: {e}")));
+        }
         tracing::warn!("Can't prepare cached gcode for {rel}: {e}");
-        return Ok(false);
+        return Ok(ReprocessOutcome::Done(false));
     }
-    let folder = full.parent().unwrap_or(&full).to_path_buf();
-    let thumbs = folder.join(".thumbs");
-    let _own = fm.own_change(&[&thumbs]);
+
     let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let base = if format_proc.is_some() { name(full.file_name()) } else { name(full.file_stem()) };
     let mut changed = false;
+    let sync_strict = opts.explicit && !opts.defer_if_printing;
+
     for proc in to_run {
-        if defer_if_printing && is_printing(app) {
-            if changed {
+        if opts.defer_if_printing && is_printing(app) {
+            if changed || opts.force {
                 md.insert("file_processors".into(), json!(done));
                 fm.store_metadata(&app.database, rel, md);
             }
-            return Err(());
+            if opts.track_active {
+                fm.set_active_processor(None);
+            }
+            return Ok(ReprocessOutcome::Deferred);
+        }
+        if opts.track_active {
+            fm.set_active_processor(Some(ActiveProcessor {
+                filename: rel.to_owned(),
+                processor: proc.name.clone(),
+            }));
         }
         let current_input = if proc.extension.is_none() && cache.is_file() { cache.clone() } else { full.to_path_buf() };
         let work = match work::WorkDir::new(&app.paths.data) {
             Ok(w) => w,
             Err(e) => {
+                if sync_strict {
+                    if changed || opts.force {
+                        md.insert("file_processors".into(), json!(done));
+                        fm.store_metadata(&app.database, rel, md);
+                    }
+                    return Err(ApiError::new(500, format!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name)));
+                }
                 tracing::warn!("[processor.{}] can't make a work folder for {rel}: {e}", proc.name);
                 continue;
             }
         };
-        let output = match proc.process(&current_input, &work, &app.paths.data).await {
+        let cmd_override = opts.command_overrides.get(&proc.name).map(Vec::as_slice);
+        let output = match proc.process_with_command(&current_input, &work, &app.paths.data, cmd_override).await {
             Ok(o) => o,
             Err(e) => {
+                if sync_strict {
+                    if changed || opts.force {
+                        md.insert("file_processors".into(), json!(done));
+                        fm.store_metadata(&app.database, rel, md);
+                    }
+                    return Err(ApiError::new(500, e));
+                }
                 tracing::warn!("[processor.{}] failed on {rel}: {e}", proc.name);
                 continue;
             }
@@ -1207,6 +1400,13 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         let placed = match place::place(output, &work.dir, Some(&cache), &folder, &base) {
             Ok(p) => p,
             Err(e) => {
+                if sync_strict {
+                    if changed || opts.force {
+                        md.insert("file_processors".into(), json!(done));
+                        fm.store_metadata(&app.database, rel, md);
+                    }
+                    return Err(ApiError::new(500, e));
+                }
                 tracing::warn!("[processor.{}] failed to place output for {rel}: {e}", proc.name);
                 continue;
             }
@@ -1214,11 +1414,15 @@ async fn run_processors(app: &Arc<App>, rel: &str, for_print: bool, defer_if_pri
         merge_placed_output(&mut md, &mut done, &proc, placed);
         changed = true;
     }
-    if changed {
+
+    if opts.track_active {
+        fm.set_active_processor(None);
+    }
+    if changed || opts.force {
         md.insert("file_processors".into(), json!(done));
         fm.store_metadata(&app.database, rel, md);
     }
-    Ok(changed)
+    Ok(ReprocessOutcome::Done(changed || opts.force))
 }
 
 /// Parses every gcode file below `start`. Returns how many it found.
@@ -1338,22 +1542,28 @@ fn clear_metadata(app: &Arc<App>, root: &str, path: &Path, is_dir: bool) {
 }
 
 pub fn register_endpoints(app: &Arc<App>) {
-    let mut r = app.registry.write().expect("registry lock");
-    r.register("/server/files/list", &[RequestType::Get], Transports::All, handler(file_list));
-    r.register("/server/files/metadata", &[RequestType::Get], Transports::All, handler(file_metadata));
-    r.register("/server/files/metascan", &[RequestType::Post], Transports::All, handler(metascan));
-    r.register("/server/files/thumbnails", &[RequestType::Get], Transports::All, handler(thumbnails));
-    r.register("/server/files/roots", &[RequestType::Get], Transports::All, handler(list_roots));
-    r.register_json(
-        "/server/files/directory",
-        &[RequestType::Get, RequestType::Post, RequestType::Delete],
-        Transports::All,
-        json_handler(directory),
-    );
-    r.register("/server/files/move", &[RequestType::Post], Transports::All, handler(move_copy));
-    r.register("/server/files/copy", &[RequestType::Post], Transports::All, handler(move_copy));
-    r.register("/server/files/zip", &[RequestType::Post], Transports::All, handler(zip_files));
-    r.register("/server/files/delete_file", &[RequestType::Delete], Transports::WebsocketOnly, handler(delete_request));
+    {
+        let mut r = app.registry.write().expect("registry lock");
+        r.register("/server/files/list", &[RequestType::Get], Transports::All, handler(file_list));
+        r.register("/server/files/metadata", &[RequestType::Get], Transports::All, handler(file_metadata));
+        r.register("/server/files/metascan", &[RequestType::Post], Transports::All, handler(metascan));
+        r.register("/server/files/process", &[RequestType::Post], Transports::All, handler(process_files));
+        r.register("/server/files/process/status", &[RequestType::Get], Transports::All, handler(process_status));
+        r.register_method("server.files.process_status", "/server/files/process/status", RequestType::Get);
+        r.register("/server/files/thumbnails", &[RequestType::Get], Transports::All, handler(thumbnails));
+        r.register("/server/files/roots", &[RequestType::Get], Transports::All, handler(list_roots));
+        r.register_json(
+            "/server/files/directory",
+            &[RequestType::Get, RequestType::Post, RequestType::Delete],
+            Transports::All,
+            json_handler(directory),
+        );
+        r.register("/server/files/move", &[RequestType::Post], Transports::All, handler(move_copy));
+        r.register("/server/files/copy", &[RequestType::Post], Transports::All, handler(move_copy));
+        r.register("/server/files/zip", &[RequestType::Post], Transports::All, handler(zip_files));
+        r.register("/server/files/delete_file", &[RequestType::Delete], Transports::WebsocketOnly, handler(delete_request));
+    }
+    analysis::register_endpoints(app);
 }
 
 /// Stored metadata without Orrery's own keys, which start with `_`: what clients get.
@@ -1460,6 +1670,186 @@ async fn metascan(app: Arc<App>, req: Request) -> ApiResult {
     md.insert("filename".into(), json!(rel));
     md.insert("file_info".into(), app.files.file_info("gcodes", &rel));
     Ok(Value::Object(md))
+}
+
+fn resolve_gcodes_dir(fm: &FileManager, raw: &str) -> Result<PathBuf, ApiError> {
+    let trimmed = raw.trim();
+    let dir = if trimmed == "gcodes" || trimmed.starts_with("gcodes/") {
+        let (root, path) = fm.convert_request_path(trimmed)?;
+        if root != "gcodes" {
+            return Err(ApiError::bad_request(format!("Path '{raw}' must be in the gcodes root")));
+        }
+        path
+    } else {
+        let gcodes = fm.gcodes_dir();
+        let path = normalize(&gcodes.join(trimmed));
+        if !path.starts_with(gcodes) {
+            return Err(ApiError::bad_request(format!("Invalid directory path '{raw}'")));
+        }
+        path
+    };
+    if !dir.is_dir() {
+        return Err(ApiError::not_found(format!("Directory '{raw}' does not exist")));
+    }
+    Ok(dir)
+}
+
+fn collect_printable_files(fm: &FileManager, start: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![start.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(meta) = std::fs::metadata(&dir) else { continue };
+        if !visited.insert((meta.dev(), meta.ino())) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if fm.is_reserved(&path, false).is_none() {
+                    stack.push(path);
+                }
+            } else if path.is_file() {
+                let rel = fm.relative_path("gcodes", &path);
+                if !rel.is_empty() && fm.is_printable(&rel) {
+                    files.push(rel);
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+async fn process_files(app: Arc<App>, req: Request) -> ApiResult {
+    let fm = &app.files;
+    let filename = if req.args.get("filename").is_some_and(|v| !v.is_null()) {
+        Some(req.args.str("filename")?)
+    } else {
+        None
+    };
+    let path = if req.args.get("path").is_some_and(|v| !v.is_null()) {
+        Some(req.args.str("path")?)
+    } else {
+        None
+    };
+    let all = req.args.opt_bool("all")?.unwrap_or(false);
+    let force = req.args.opt_bool("force")?.unwrap_or(true);
+    let processors = req.args.opt_list("processors")?;
+    let is_async = req.args.opt_bool("async")?.unwrap_or(false);
+
+    if let Some(ref list) = processors {
+        for name in list {
+            if fm.processors.get(name).is_none() {
+                return Err(ApiError::bad_request(format!("Unknown or disabled processor '{name}'")));
+            }
+        }
+    }
+
+    match (filename, all || path.is_some()) {
+        (Some(filename), false) => {
+            let rel = validate_gcode_file(&app, &filename)?;
+            if is_async {
+                let queued = usize::from(fm.enqueue_process_job(ProcessJob {
+                    rel: rel.clone(),
+                    explicit: true,
+                    force,
+                    processors,
+                }));
+                Ok(json!({"queued": queued, "filename": rel}))
+            } else {
+                let opts = ReprocessOptions {
+                    force,
+                    processors,
+                    command_overrides: HashMap::new(),
+                    explicit: true,
+                    for_print: false,
+                    defer_if_printing: false,
+                    track_active: false,
+                };
+                let md = reprocess_file_sync(&app, &rel, &opts).await?;
+                Ok(Value::Object(md))
+            }
+        }
+        (None, true) => {
+            let start = match path {
+                Some(ref p) => resolve_gcodes_dir(fm, p)?,
+                None => fm.gcodes_dir().to_path_buf(),
+            };
+            let candidates = collect_printable_files(fm, &start);
+            let mut queued = 0usize;
+            for rel in candidates {
+                let matches_any = fm.processors.iter().any(|p| {
+                    fm.processors.applies_to(p, &rel)
+                        && processors.as_ref().is_none_or(|list| list.iter().any(|f| f == &p.name))
+                });
+                if !matches_any {
+                    continue;
+                }
+                if !force
+                    && let Some(md) = fm.stored_metadata(&rel)
+                {
+                    let done: Vec<&str> = md
+                        .get("file_processors")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(Value::as_str).collect())
+                        .unwrap_or_default();
+                    let all_done = fm
+                        .processors
+                        .iter()
+                        .filter(|p| {
+                            fm.processors.applies_to(p, &rel)
+                                && processors.as_ref().is_none_or(|list| list.iter().any(|f| f == &p.name))
+                        })
+                        .all(|p| done.contains(&p.name.as_str()));
+                    if all_done {
+                        continue;
+                    }
+                }
+                if fm.enqueue_process_job(ProcessJob {
+                    rel,
+                    explicit: true,
+                    force,
+                    processors: processors.clone(),
+                }) {
+                    queued += 1;
+                }
+            }
+            Ok(json!({"queued": queued}))
+        }
+        (Some(_), true) => Err(ApiError::bad_request("Specify either 'filename' or 'all'/'path', not both")),
+        (None, false) => Err(ApiError::bad_request("Expected 'filename', 'path', or 'all'")),
+    }
+}
+
+async fn process_status(app: Arc<App>, _req: Request) -> ApiResult {
+    let processors: Vec<Value> = app
+        .files
+        .processors
+        .iter()
+        .map(|p| {
+            json!({
+                "name": p.name,
+                "extension": p.extension,
+                "priority": p.priority,
+                "postprocess": p.postprocess.as_str(),
+            })
+        })
+        .collect();
+    let (active, pending) = {
+        let q = app.files.processor_queue.lock().expect("processor queue lock");
+        let active = q.active.as_ref().map(|a| json!({"filename": a.filename, "processor": a.processor}));
+        (active, q.pending.len())
+    };
+    Ok(json!({
+        "processors": processors,
+        "queue": {
+            "active": active,
+            "pending": pending,
+            "paused_for_print": is_printing(&app),
+        },
+    }))
 }
 
 async fn thumbnails(app: Arc<App>, req: Request) -> ApiResult {

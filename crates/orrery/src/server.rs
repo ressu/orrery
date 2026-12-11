@@ -818,6 +818,7 @@ async fn server_info(app: Arc<App>, req: Request) -> ApiResult {
             .copied()
             .chain(app.octoprint.as_ref().map(|_| "octoprint_compat"))
             .chain(app.avahi.as_ref().map(|_| "zeroconf"))
+            .chain(crate::files::analysis::is_active(&app).then_some("analysis"))
             .chain(app.agents.components())
             .collect::<Vec<_>>(),
         "failed_components": [],

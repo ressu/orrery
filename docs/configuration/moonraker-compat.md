@@ -87,3 +87,17 @@ on_press:
 Orrery maps that button to the built-in `shutdown` action. Any other template, such as one with
 `{% if %}` or multiple calls, is skipped with a warning; configure those buttons in
 `orrery.toml` instead.
+
+### `server.analysis.*` compatibility
+
+When `[moonraker_compat]` is enabled and `klipper_estimator` is configured (via `[presets]`,
+`[analysis]`, or `[processor.klipper_estimator]`), Orrery includes `"analysis"` in `server.info`'s
+`components` and exposes Moonraker's `analysis` endpoints on top of Orrery's file-processing
+pipeline:
+
+- **`GET /server/analysis/status`** (`server.analysis.status`): reports `estimator_executable`,
+  `estimator_ready`, `estimator_version`, `estimator_config_exists`, and `using_default_config`.
+- **`POST /server/analysis/process`** (`server.analysis.process`): reprocesses `filename` with
+  `klipper_estimator` (honoring `force`, defaulting to `false`, and optional `estimator_config`).
+- **`POST /server/analysis/estimate`** (`server.analysis.estimate`): ensures `filename` has been
+  processed by `klipper_estimator` and returns the cached estimation metadata.

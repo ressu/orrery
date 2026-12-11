@@ -75,6 +75,23 @@ Processors run in `priority` order (alphabetical by name on ties).
 Each processor receives the latest G-code output from the previous step, and any G-code,
 thumbnails, or metadata it produces updates the cached output for printing and downloading.
 
+### Reprocessing files (`server.files.process`)
+
+After upgrading `orrery`, `klipper_estimator`, or your printer's speed and acceleration limits, you
+can reprocess files from their original uploads without re-uploading them:
+
+- **`POST /server/files/process`** (`server.files.process`, requires `operator`):
+  - **Single file (`filename`)**: Reprocesses one file. Set `force = false` to run only processors
+    that haven't run yet (default `true` clears cached G-code, thumbnails, and metadata first so
+    processors run cleanly from the original file). Pass `processors` (a list of processor names) to
+    run only specific processors, or `async = true` to run in the background instead of waiting.
+  - **Multiple files (`all = true` or `path` folder)**: Queues all matching printable files in the
+    background queue (one at a time at low priority, pausing while a print is active) and returns
+    `{"queued": <count>}`.
+- **`GET /server/files/process/status`** (`server.files.process_status`, requires `viewer`):
+  - Returns the list of enabled `processors` and the background `queue` state (`active`, `pending`,
+    and `paused_for_print`).
+
 ## Writing a custom processor
 
 Orrery runs `command` with two extra arguments: the input file path and a work folder. The program

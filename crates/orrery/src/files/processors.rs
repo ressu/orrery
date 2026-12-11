@@ -207,6 +207,11 @@ impl Processors {
         self.list.iter()
     }
 
+    /// Looks up an enabled processor by name.
+    pub fn get(&self, name: &str) -> Option<&Processor> {
+        self.list.iter().find(|p| p.name == name)
+    }
+
     /// Format-specific processors (those configured with an `extension`).
     pub fn format_processors(&self) -> impl Iterator<Item = &Processor> {
         self.list.iter().filter(|p| p.extension.is_some())
@@ -236,10 +241,43 @@ impl Processor {
         matches!(self.run, ProcessorCommand::GcodeMetadata)
     }
 
+    pub fn command_args(&self) -> Option<&[String]> {
+        match &self.run {
+            ProcessorCommand::Command(cmd) => Some(cmd.as_slice()),
+            _ => None,
+        }
+    }
+
     /// Runs the processor on `file`, writing into `work`.
     pub async fn process(&self, file: &Path, work: &WorkDir, cwd: &Path) -> Result<Output, String> {
-        let output = match &self.run {
-            ProcessorCommand::Ufp | ProcessorCommand::Sliced3mf | ProcessorCommand::Bgcode => {
+        self.process_with_command(file, work, cwd, None).await
+    }
+
+    /// Runs the processor on `file`, writing into `work`, optionally overriding the external command.
+    pub async fn process_with_command(
+        &self,
+        file: &Path,
+        work: &WorkDir,
+        cwd: &Path,
+        command_override: Option<&[String]>,
+    ) -> Result<Output, String> {
+        let output = match (&self.run, command_override) {
+            (_, Some(command)) if matches!(self.run, ProcessorCommand::Command(_)) => {
+                let ext = self.extension.as_deref().unwrap_or(".gcode");
+                let input = work
+                    .link_input(file, ext)
+                    .map_err(|e| format!("can't give the processor {}: {e}", file.display()))?;
+                super::work::run_command(
+                    &format!("[processor.{}]", self.name),
+                    command,
+                    &input,
+                    &work.dir,
+                    cwd,
+                    self.timeout,
+                )
+                .await?
+            }
+            (ProcessorCommand::Ufp | ProcessorCommand::Sliced3mf | ProcessorCommand::Bgcode, _) => {
                 let (file, dir, run) = (file.to_path_buf(), work.dir.clone(), self.run.clone());
                 let job = super::work::low_priority(move || {
                     let read = match run {
@@ -255,7 +293,7 @@ impl Processor {
                     Ok(Some(r)) => r?,
                 }
             }
-            ProcessorCommand::GcodeMetadata => {
+            (ProcessorCommand::GcodeMetadata, _) => {
                 let (file, dir) = (file.to_path_buf(), work.dir.clone());
                 let job = tokio::task::spawn_blocking(move || {
                     super::metadata::extract(&file, &dir).map_err(|e| format!("{e:#}"))
@@ -266,7 +304,7 @@ impl Processor {
                     Ok(Ok(r)) => r?,
                 }
             }
-            ProcessorCommand::Command(command) => {
+            (ProcessorCommand::Command(command), _) => {
                 let ext = self.extension.as_deref().unwrap_or(".gcode");
                 let input = work
                     .link_input(file, ext)

@@ -208,4 +208,5 @@ most a stub answer:
 
 - `machine.device_power.*` (power devices), `notify_power_changed`.
 - `machine.timelapse.*` (timelapse plugin), `notify_timelapse_event`.
-- `server.analysis.*` (Klipper Estimator analysis).
+
+`server.analysis.*` (`status`, `process`, `estimate`) is implemented under `[moonraker_compat]` when `klipper_estimator` is configured (covered by `crates/orrery/tests/files.rs`; `dump_config` is omitted).

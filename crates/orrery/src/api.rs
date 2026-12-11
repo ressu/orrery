@@ -203,6 +203,10 @@ impl Args {
         }
     }
 
+    pub fn opt_list(&self, key: &str) -> Result<Option<Vec<String>>, ApiError> {
+        if self.0.get(key).is_some_and(|v| !v.is_null()) { self.list(key).map(Some) } else { Ok(None) }
+    }
+
     pub fn bool(&self, key: &str) -> Result<bool, ApiError> {
         let v = self.require(key)?;
         match v {
@@ -411,6 +415,11 @@ impl Registry {
                 json: None,
             },
         );
+    }
+
+    /// Registers an additional JSON-RPC method name for an already-registered HTTP path.
+    pub fn register_method(&mut self, method: &str, path: &str, kind: RequestType) {
+        self.methods.insert(method.to_owned(), (path.to_owned(), kind));
     }
 
     /// Registers an endpoint Klippy provides. Returns false if it was already registered.

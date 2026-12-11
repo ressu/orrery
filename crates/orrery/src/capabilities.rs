@@ -25,6 +25,7 @@ pub fn capabilities(app: &App) -> Value {
         "file_info": {"version": 1},
         "download_content": {"version": 1},
         "file_formats": {"version": 1, "formats": formats},
+        "file_processing": {"version": 1},
         "webcams": {"version": 1},
         "orrery_api_keys": api_keys(app),
     })
