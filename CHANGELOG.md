@@ -8,14 +8,41 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 
 ### Added
 
+- `[presets]` in `orrery.toml` turns bundled processors and update-manager entries on or off with
+  boolean switches (`ufp`, `gcode_3mf`, `bgcode`, and `gcode_metadata` on by default;
+  `klipper_estimator` off by default). See [Presets](docs/configuration/presets.md).
+
+- `[processor.<name>]` chains file converters, G-code metadata/thumbnail extraction, and G-code
+  post-processors in `priority` order (`< 0` synchronously on upload, `>= 0` asynchronously in the
+  background at low CPU and disk priority, and pending processors before a print starts). See
+  [Processors](docs/configuration/processors.md).
+
+- `klipper_estimator` integration via `orrery-processor-estimator`, automatic estimator config
+  generation when Klipper connects, `[analysis]` compatibility from `moonraker.conf`, and automatic
+  `orrery-updater` listing when `[presets] klipper_estimator = true` (or `[analysis]`) is active.
+
+- `POST /server/files/process` (`server.files.process`) and `GET /server/files/process/status`
+  (`server.files.process_status`) for reprocessing single files or queuing bulk background runs, plus
+  Moonraker `server.analysis.status`, `server.analysis.process`, and `server.analysis.estimate`
+  compatibility for Fluidd and Mainsail.
+
 - `orrery self-update --force` and `orrery self-update --version <version>` now work on development
   builds, falling back to `ressu/orrery` when no release record is present. `--version` accepts
   versions with or without a leading `v`.
 
 ### Changed
 
+- `[reader.<name>]` is replaced by `[processor.<name>]` (using `extension` to select formats and
+  `priority = -100` for the built-in `ufp`, `gcode_3mf`, and `bgcode` presets).
+
 - `machine.update.recover` now reports that recovery is only available for git repositories instead
   of saying the updater is not a "Git Repo Type".
+
+### Fixed
+
+- External processor `stderr` output is sanitized and capped to prevent panicking tools from
+  flooding the journal, and failed processor runs are recorded so broken files aren't retried on
+  every restart.
 
 ## 0.4.0 (2026-12-06)
 
