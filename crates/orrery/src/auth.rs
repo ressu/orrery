@@ -910,6 +910,11 @@ impl Auth {
         logged.insert(key)
     }
 
+    /// Whether `ip` is a configured trusted proxy and `use_xheaders` is enabled.
+    pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
+        self.is_proxy(ip)
+    }
+
     fn is_proxy(&self, ip: IpAddr) -> bool {
         self.use_xheaders && self.proxies.iter().any(|n| n.contains(ip))
     }

@@ -25,6 +25,14 @@ Fluidd and Mainsail link to the release page on GitHub, which shows the same not
 - `orrery self-update --force` and `orrery self-update --version <version>` now work on development
   builds, falling back to `ressu/orrery` when no release record is present. `--version` accepts
   versions with or without a leading `v`.
+- Browser caching and conditional requests for HTTP file downloads: responses include `ETag`,
+  `Last-Modified`, and `Cache-Control` (`private, max-age=3600` for thumbnails and
+  `private, no-cache` for other files), and honor `If-None-Match`, `If-Modified-Since` (`304 Not
+  Modified`), and `If-Range`. CORS responses also include `Vary: Origin` and
+  `Access-Control-Max-Age`.
+- Gzip compression for HTTP JSON and plain-text responses larger than 1 KiB when the client sends
+  `Accept-Encoding: gzip`, and `X-Forwarded-Proto` support on upload `Location` headers from
+  trusted proxies.
 
 ### Changed
 

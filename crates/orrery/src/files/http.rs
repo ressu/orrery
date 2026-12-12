@@ -3,6 +3,7 @@
 //! `FileRequestHandler`.
 
 use std::io::SeekFrom;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -166,8 +167,20 @@ async fn upload_at(
     let mut resp = json_response(StatusCode::CREATED, &Value::Object(result.clone()));
     let item = &result["item"];
     if let (Some(root), Some(path)) = (item["root"].as_str(), item["path"].as_str()) {
+        let scheme = if app.auth.is_trusted_proxy(peer.ip()) {
+            headers
+                .get("x-forwarded-proto")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.split(',').next())
+                .map(str::trim)
+                .filter(|s| s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("http"))
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_else(|| "http".to_owned())
+        } else {
+            "http".to_owned()
+        };
         let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("localhost");
-        let location = format!("http://{host}/{location_prefix}/{root}/{}", utf8_percent_encode(path, QUOTE));
+        let location = format!("{scheme}://{host}/{location_prefix}/{root}/{}", utf8_percent_encode(path, QUOTE));
         if let Ok(v) = HeaderValue::from_str(&location) {
             resp.headers_mut().insert(header::LOCATION, v);
         }
@@ -383,10 +396,13 @@ pub async fn file_request(
         if method != Method::GET && method != Method::HEAD {
             return Some(error_response(405, "Method Not Allowed"));
         }
-        if !tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_file()) {
+        let Ok(meta) = tokio::fs::metadata(&path).await else {
+            return Some(error_response(404, "Not Found"));
+        };
+        if !meta.is_file() {
             return Some(error_response(404, "Not Found"));
         }
-        return Some(send_file(&path, None, headers, method == Method::HEAD).await);
+        return Some(send_file(&path, &meta, None, false, headers, method == Method::HEAD).await);
     }
     let root = rest.split('/').next().unwrap_or_default();
     app.files.root(root)?;
@@ -415,7 +431,10 @@ async fn download(
         Ok(p) => p,
         Err(_) => return error_response(404, "Not Found"),
     };
-    if !tokio::fs::metadata(&full).await.is_ok_and(|m| m.is_file()) {
+    let Ok(meta) = tokio::fs::metadata(&full).await else {
+        return error_response(404, "Not Found");
+    };
+    if !meta.is_file() {
         return error_response(404, "Not Found");
     }
     if let Err(e) = app.files.check_reserved(&full, false) {
@@ -431,7 +450,13 @@ async fn download(
         return error_response(400, &format!("{rel} has no content {want:?}. It has: {}.", names.join(", ")));
     };
     if let Some((path, ..)) = &stream.thumbnail {
-        return send_file(path, None, headers, head_only).await;
+        let Ok(thumb_meta) = tokio::fs::metadata(path).await else {
+            return error_response(404, "Not Found");
+        };
+        if !thumb_meta.is_file() {
+            return error_response(404, "Not Found");
+        }
+        return send_file(path, &thumb_meta, None, true, headers, head_only).await;
     }
     if stream.kind == "gcode" {
         // The gcode of `cube.ufp` is saved as `cube.gcode`, the name Moonraker would give it,
@@ -448,21 +473,181 @@ async fn download(
             full.file_name().map(|s| s.to_string_lossy().into_owned())
         };
         return match super::printable_gcode(app, &rel).await {
-            Ok(gcode) => send_file(&gcode, download_name.as_deref(), headers, head_only).await,
+            Ok(gcode) => {
+                let gcode_meta = if gcode == full {
+                    meta
+                } else {
+                    let Ok(m) = tokio::fs::metadata(&gcode).await else {
+                        return error_response(404, "Not Found");
+                    };
+                    if !m.is_file() {
+                        return error_response(404, "Not Found");
+                    }
+                    m
+                };
+                send_file(&gcode, &gcode_meta, download_name.as_deref(), false, headers, head_only).await
+            }
             Err(e) => error_response(400, &format!("{rel} can't be printed: {e}")),
         };
     }
-    send_file(&full, None, headers, head_only).await
+    let is_thumbnail = full.components().any(|c| c.as_os_str() == ".thumbs");
+    send_file(&full, &meta, None, is_thumbnail, headers, head_only).await
+}
+
+const SMALL_FILE_THRESHOLD: u64 = 64 * 1024;
+
+fn format_etag(meta: &std::fs::Metadata) -> String {
+    format!("\"{:x}-{:x}-{:x}\"", meta.mtime(), meta.mtime_nsec(), meta.len())
+}
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+fn format_http_date(secs: i64) -> String {
+    let day = secs.div_euclid(86_400);
+    let rest = secs.rem_euclid(86_400) as u64;
+    let (y, m, d) = crate::logfile::civil_days(day);
+    let wday = WEEKDAYS[(day + 4).rem_euclid(7) as usize];
+    let mon = MONTHS[(m - 1) as usize];
+    format!("{wday}, {d:02} {mon} {y:04} {:02}:{:02}:{:02} GMT", rest / 3600, (rest % 3600) / 60, rest % 60)
+}
+
+fn days_from_civil(y: i64, m: u64, d: u64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+fn parse_month(s: &str) -> Option<u64> {
+    MONTHS.iter().position(|&m| m.eq_ignore_ascii_case(s)).map(|i| i as u64 + 1)
+}
+
+fn parse_hms(s: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = s.split(':');
+    let hh: u64 = parts.next()?.parse().ok()?;
+    let mm: u64 = parts.next()?.parse().ok()?;
+    let ss: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || hh > 23 || mm > 59 || ss > 60 {
+        return None;
+    }
+    Some((hh, mm, ss))
+}
+
+/// Parses an HTTP-date (`IMF-fixdate`, RFC 850, or `asctime`) into Unix seconds.
+fn parse_http_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if let Some((_, rest)) = s.split_once(", ") {
+        let parts: Vec<&str> = rest.split_whitespace().collect();
+        if parts.len() == 5 && parts[4].eq_ignore_ascii_case("GMT") {
+            // IMF-fixdate: "06 Nov 1994 08:49:37 GMT"
+            let d: u64 = parts[0].parse().ok()?;
+            let m = parse_month(parts[1])?;
+            let y: i64 = parts[2].parse().ok()?;
+            let (hh, mm, ss) = parse_hms(parts[3])?;
+            if !(1..=31).contains(&d) || !(0..=9999).contains(&y) {
+                return None;
+            }
+            return Some(days_from_civil(y, m, d) * 86_400 + (hh * 3600 + mm * 60 + ss) as i64);
+        }
+        if parts.len() == 3 && parts[2].eq_ignore_ascii_case("GMT") {
+            // RFC 850: "06-Nov-94 08:49:37 GMT"
+            let mut dmy = parts[0].split('-');
+            let d: u64 = dmy.next()?.parse().ok()?;
+            let m = parse_month(dmy.next()?)?;
+            let y2: i64 = dmy.next()?.parse().ok()?;
+            if dmy.next().is_some() || !(1..=31).contains(&d) {
+                return None;
+            }
+            let y = if y2 >= 70 { 1900 + y2 } else { 2000 + y2 };
+            let (hh, mm, ss) = parse_hms(parts[1])?;
+            return Some(days_from_civil(y, m, d) * 86_400 + (hh * 3600 + mm * 60 + ss) as i64);
+        }
+        return None;
+    }
+    // asctime: "Sun Nov  6 08:49:37 1994"
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() == 5 {
+        let m = parse_month(parts[1])?;
+        let d: u64 = parts[2].parse().ok()?;
+        let (hh, mm, ss) = parse_hms(parts[3])?;
+        let y: i64 = parts[4].parse().ok()?;
+        if !(1..=31).contains(&d) || !(0..=9999).contains(&y) {
+            return None;
+        }
+        return Some(days_from_civil(y, m, d) * 86_400 + (hh * 3600 + mm * 60 + ss) as i64);
+    }
+    None
+}
+
+fn strip_weak_prefix(s: &str) -> &str {
+    let s = s.trim();
+    s.strip_prefix("W/").unwrap_or(s)
+}
+
+fn etag_weak_match(header_val: &str, current_etag: &str) -> bool {
+    let current = strip_weak_prefix(current_etag);
+    header_val.split(',').any(|tag| {
+        let tag = tag.trim();
+        tag == "*" || strip_weak_prefix(tag) == current
+    })
+}
+
+fn if_range_matches(if_range: &str, etag: &str, mtime_secs: i64) -> bool {
+    let val = if_range.trim();
+    if val.starts_with('"') {
+        val == etag
+    } else if val.starts_with("W/") {
+        false
+    } else {
+        parse_http_date(val).is_some_and(|secs| mtime_secs == secs)
+    }
 }
 
 /// Streams a file, or the single byte range the request asks for. `name` is what a browser
 /// saves it as, the file's own name without it.
-async fn send_file(full: &Path, name: Option<&str>, headers: &HeaderMap, head_only: bool) -> Response {
-    let Ok(mut file) = tokio::fs::File::open(full).await else {
-        return error_response(404, "Not Found");
+async fn send_file(
+    full: &Path,
+    meta: &std::fs::Metadata,
+    name: Option<&str>,
+    is_thumbnail: bool,
+    headers: &HeaderMap,
+    head_only: bool,
+) -> Response {
+    let size = meta.len();
+    let mtime_secs = meta.mtime();
+    let etag = format_etag(meta);
+    let last_modified = format_http_date(mtime_secs);
+    let cache_control = if is_thumbnail { "private, max-age=3600" } else { "private, no-cache" };
+
+    let not_modified = if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|h| h.to_str().ok()) {
+        etag_weak_match(inm, &etag)
+    } else if let Some(ims) = headers.get(header::IF_MODIFIED_SINCE).and_then(|h| h.to_str().ok()) {
+        parse_http_date(ims).is_some_and(|ims_secs| mtime_secs <= ims_secs)
+    } else {
+        false
     };
-    let size = file.metadata().await.map(|m| m.len()).unwrap_or(0);
-    let range = headers.get(header::RANGE).and_then(|h| h.to_str().ok()).and_then(|h| parse_range(h, size));
+    if not_modified {
+        return Response::builder()
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, &etag)
+            .header(header::LAST_MODIFIED, &last_modified)
+            .header(header::CACHE_CONTROL, cache_control)
+            .body(Body::empty())
+            .unwrap_or_else(|_| error_response(500, "Internal Server Error"));
+    }
+
+    let range_allowed = match headers.get(header::IF_RANGE).and_then(|h| h.to_str().ok()) {
+        Some(if_range) => if_range_matches(if_range, &etag, mtime_secs),
+        None => true,
+    };
+    let range = if range_allowed {
+        headers.get(header::RANGE).and_then(|h| h.to_str().ok()).and_then(|h| parse_range(h, size))
+    } else {
+        None
+    };
     let (status, start, end) = match range {
         Some(Err(())) => {
             return (
@@ -479,13 +664,25 @@ async fn send_file(full: &Path, name: Option<&str>, headers: &HeaderMap, head_on
         .header(header::CONTENT_TYPE, content_type(full))
         .header(header::CONTENT_LENGTH, end - start)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_DISPOSITION, content_disposition(name.map_or(full, Path::new)));
+        .header(header::CONTENT_DISPOSITION, content_disposition(name.map_or(full, Path::new)))
+        .header(header::ETAG, &etag)
+        .header(header::LAST_MODIFIED, &last_modified)
+        .header(header::CACHE_CONTROL, cache_control);
     if status == StatusCode::PARTIAL_CONTENT {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{}/{size}", end - 1));
     }
     if head_only {
         return builder.body(Body::empty()).unwrap_or_else(|_| error_response(500, "Internal Server Error"));
     }
+    if status == StatusCode::OK && size <= SMALL_FILE_THRESHOLD {
+        let Ok(bytes) = tokio::fs::read(full).await else {
+            return error_response(404, "Not Found");
+        };
+        return builder.body(Body::from(bytes)).unwrap_or_else(|_| error_response(500, "Internal Server Error"));
+    }
+    let Ok(mut file) = tokio::fs::File::open(full).await else {
+        return error_response(404, "Not Found");
+    };
     if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
         return error_response(500, "Internal Server Error");
     }
@@ -541,6 +738,180 @@ mod tests {
         assert_eq!(
             content_disposition(Path::new("a/ä b.gcode")),
             "attachment; filename=\"? b.gcode\"; filename*=UTF-8''%C3%A4%20b.gcode"
+        );
+    }
+
+    #[test]
+    fn http_date_round_trip() {
+        assert_eq!(format_http_date(0), "Thu, 01 Jan 1970 00:00:00 GMT");
+        assert_eq!(format_http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+        assert_eq!(parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(parse_http_date("Sunday, 06-Nov-94 08:49:37 GMT"), Some(784_111_777));
+        assert_eq!(parse_http_date("Sun Nov  6 08:49:37 1994"), Some(784_111_777));
+        assert_eq!(parse_http_date("not a date"), None);
+        assert_eq!(parse_http_date("Sun, 99 Nov 1994 25:00:00 GMT"), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov 99999999999999999 08:49:37 GMT"), None);
+        assert_eq!(parse_http_date("Sun Nov  6 08:49:37 99999999999999999"), None);
+        assert_eq!(parse_http_date("Sun, 06 Nov -1 08:49:37 GMT"), None);
+    }
+
+    fn test_app(toml: &str) -> (tempfile::TempDir, Arc<App>) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
+        let mut config = crate::config::Config::parse("[server]\n").unwrap();
+        config.parse_toml(toml, Path::new("orrery.toml")).unwrap();
+        let app = App::new(config, paths).unwrap();
+        (dir, app)
+    }
+
+    #[tokio::test]
+    async fn conditional_requests_and_cache_control() {
+        let (_dir, app) = test_app("");
+        let gcode = app.files.gcodes_dir().join("benchy.gcode");
+        std::fs::write(&gcode, "G28\n").unwrap();
+        let thumb_dir = app.files.gcodes_dir().join(".thumbs");
+        std::fs::create_dir_all(&thumb_dir).unwrap();
+        let thumb = thumb_dir.join("benchy.png");
+        std::fs::write(&thumb, b"\x89PNG").unwrap();
+
+        let resp = file_request(&app, &Method::GET, "/server/files/gcodes/benchy.gcode", None, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "private, no-cache");
+        let etag = resp.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let last_mod = resp.headers()[header::LAST_MODIFIED].to_str().unwrap().to_owned();
+
+        // Thumbnail gets 1-hour private cache.
+        let thumb_resp =
+            file_request(&app, &Method::GET, "/server/files/gcodes/.thumbs/benchy.png", None, &HeaderMap::new())
+                .await
+                .unwrap();
+        assert_eq!(thumb_resp.status(), StatusCode::OK);
+        assert_eq!(thumb_resp.headers()[header::CACHE_CONTROL], "private, max-age=3600");
+
+        // If-None-Match: exact, weak, comma-list, and *.
+        for val in [etag.as_str(), &format!("W/{etag}"), &format!("\"other\", {etag}"), "*"] {
+            let mut h = HeaderMap::new();
+            h.insert(header::IF_NONE_MATCH, val.parse().unwrap());
+            let r = file_request(&app, &Method::GET, "/server/files/gcodes/benchy.gcode", None, &h).await.unwrap();
+            assert_eq!(r.status(), StatusCode::NOT_MODIFIED, "for If-None-Match: {val}");
+            assert_eq!(r.headers()[header::ETAG], etag);
+            assert_eq!(r.headers()[header::LAST_MODIFIED], last_mod);
+            assert_eq!(r.headers()[header::CACHE_CONTROL], "private, no-cache");
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            assert!(body.is_empty());
+        }
+
+        // If-Modified-Since matching returns 304; ignored if If-None-Match doesn't match.
+        let mut h = HeaderMap::new();
+        h.insert(header::IF_MODIFIED_SINCE, last_mod.parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/benchy.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+
+        h.insert(header::IF_NONE_MATCH, "\"stale\"".parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/benchy.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn if_range_and_small_vs_large_files() {
+        let (_dir, app) = test_app("");
+        let small = app.files.gcodes_dir().join("small.gcode");
+        std::fs::write(&small, "0123456789").unwrap();
+
+        let base = file_request(&app, &Method::GET, "/server/files/gcodes/small.gcode", None, &HeaderMap::new())
+            .await
+            .unwrap();
+        let etag = base.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let last_mod = base.headers()[header::LAST_MODIFIED].to_str().unwrap().to_owned();
+
+        // Matching strong ETag -> 206.
+        let mut h = HeaderMap::new();
+        h.insert(header::RANGE, "bytes=0-3".parse().unwrap());
+        h.insert(header::IF_RANGE, etag.parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/small.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().as_ref(), b"0123");
+
+        // Weak ETag in If-Range -> full 200.
+        h.insert(header::IF_RANGE, format!("W/{etag}").parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/small.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().as_ref(), b"0123456789");
+
+        // Matching Last-Modified -> 206; stale date -> 200.
+        h.insert(header::IF_RANGE, last_mod.parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/small.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+
+        h.insert(header::IF_RANGE, "Thu, 01 Jan 1970 00:00:00 GMT".parse().unwrap());
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/small.gcode", None, &h).await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+
+        // > 64 KiB file streams properly.
+        let large_bytes = vec![b'G'; 70 * 1024];
+        let large = app.files.gcodes_dir().join("large.gcode");
+        std::fs::write(&large, &large_bytes).unwrap();
+        let r = file_request(&app, &Method::GET, "/server/files/gcodes/large.gcode", None, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap().len(), 70 * 1024);
+    }
+
+    #[tokio::test]
+    async fn upload_location_uses_x_forwarded_proto_for_trusted_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::server::Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("x.conf"),
+            log_file: None,
+            database: None,
+        };
+        let mut config = crate::config::Config::parse("[server]\n").unwrap();
+        config
+            .parse_toml(
+                "[authorization]\ntrusted_proxies = [\"127.0.0.1\"]\n[authorization.networks]\nadmin = [\"10.0.0.0/8\"]\n",
+                Path::new("orrery.toml"),
+            )
+            .unwrap();
+        let app = App::new(config, paths).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = crate::web::router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, service).await;
+        });
+
+        let boundary = "BOUNDARY123";
+        let body = format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"cube.gcode\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\nG28\r\n--{boundary}--\r\n"
+        );
+        let req = format!(
+            "POST /server/files/upload HTTP/1.1\r\nHost: printer.local\r\nX-Forwarded-For: 10.0.0.5\r\n\
+             X-Forwarded-Proto: https\r\nContent-Type: multipart/form-data; boundary={boundary}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        client.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).await.unwrap();
+        server.abort();
+
+        assert!(resp.starts_with("HTTP/1.1 201"), "{resp}");
+        assert!(
+            resp.to_ascii_lowercase().contains("location: https://printer.local/server/files/gcodes/cube.gcode"),
+            "{resp}"
         );
     }
 }

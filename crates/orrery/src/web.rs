@@ -1,16 +1,17 @@
 //! HTTP and websocket transport. Every registered endpoint is served at its HTTP path, and the
 //! websocket at `/websocket` speaks JSON-RPC 2.0.
 
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::DefaultBodyLimit;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, RawQuery, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::{SinkExt, StreamExt};
@@ -37,9 +38,106 @@ pub fn router(app: Arc<App>) -> Router {
     }
     router
         .fallback(http_request)
+        .layer(axum::middleware::from_fn(compress_gzip))
         .layer(axum::middleware::from_fn_with_state(app.clone(), measure))
         .layer(axum::middleware::from_fn_with_state(app.clone(), cors))
         .with_state(app)
+}
+
+fn append_vary(headers: &mut HeaderMap, token: &str) {
+    let existing: Vec<String> =
+        headers.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()).map(str::to_owned).collect();
+    let already =
+        existing.iter().flat_map(|s| s.split(',')).map(str::trim).any(|t| t == "*" || t.eq_ignore_ascii_case(token));
+    if already {
+        return;
+    }
+    if existing.is_empty() {
+        if let Ok(v) = HeaderValue::from_str(token) {
+            headers.insert(header::VARY, v);
+        }
+    } else {
+        let combined = format!("{}, {token}", existing.join(", "));
+        if let Ok(v) = HeaderValue::from_str(&combined) {
+            headers.insert(header::VARY, v);
+        }
+    }
+}
+
+fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|s| s.split(',')).any(
+        |item| {
+            let mut parts = item.split(';');
+            let Some(coding) = parts.next().map(str::trim) else { return false };
+            if !coding.eq_ignore_ascii_case("gzip") {
+                return false;
+            }
+            for param in parts {
+                if let Some((k, v)) = param.split_once('=')
+                    && k.trim().eq_ignore_ascii_case("q")
+                    && v.trim().parse::<f32>().is_ok_and(|q| q <= 0.0)
+                {
+                    return false;
+                }
+            }
+            true
+        },
+    )
+}
+
+fn is_compressible_type(headers: &HeaderMap) -> bool {
+    let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let media = ct.split(';').next().unwrap_or("").trim();
+    media.eq_ignore_ascii_case("application/json") || media.eq_ignore_ascii_case("text/plain")
+}
+
+/// Compresses buffered `application/json` and `text/plain` responses larger than 1 KiB with gzip
+/// when the client accepts it. Streaming responses (unknown exact size, such as `send_file`
+/// bodies > 64 KiB) are never buffered.
+async fn compress_gzip(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let is_head = req.method() == Method::HEAD;
+    let client_gzip = accepts_gzip(req.headers());
+    let mut resp = next.run(req).await;
+    if is_head
+        || resp.status().is_informational()
+        || matches!(resp.status(), StatusCode::NO_CONTENT | StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED)
+        || resp.headers().contains_key(header::CONTENT_ENCODING)
+        || !is_compressible_type(resp.headers())
+    {
+        return resp;
+    }
+    let Some(len) = resp.body().size_hint().exact() else {
+        return resp;
+    };
+    if len <= 1024 {
+        return resp;
+    }
+    append_vary(resp.headers_mut(), "Accept-Encoding");
+    if !client_gzip {
+        return resp;
+    }
+    let (mut parts, body) = resp.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, usize::MAX).await else {
+        return error_response(500, "Internal Server Error");
+    };
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    if encoder.write_all(&bytes).is_ok()
+        && let Ok(compressed) = encoder.finish()
+        && compressed.len() < bytes.len()
+    {
+        parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(compressed.len()));
+        if let Some(etag) = parts.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).map(str::to_owned)
+            && !etag.starts_with("W/")
+            && let Ok(weak) = HeaderValue::from_str(&format!("W/{etag}"))
+        {
+            parts.headers.insert(header::ETAG, weak);
+        }
+        return Response::from_parts(parts, Body::from(compressed));
+    }
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// Counts each HTTP request for `/metrics`, under the endpoint that answered it. The websocket
@@ -91,14 +189,22 @@ async fn metrics(
 /// Adds CORS headers for allowed origins and answers their preflight requests, as Moonraker's
 /// `_set_cors_headers` does.
 async fn cors(State(app): State<Arc<App>>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let has_origin = req.headers().contains_key(header::ORIGIN);
     let origin = req.headers().get(header::ORIGIN).cloned().filter(|o| o.to_str().is_ok_and(|o| app.cors.allows(o)));
-    let Some(origin) = origin else { return next.run(req).await };
+    let Some(origin) = origin else {
+        let mut resp = next.run(req).await;
+        if has_origin {
+            append_vary(resp.headers_mut(), "Origin");
+        }
+        return resp;
+    };
     let preflight = req.method() == Method::OPTIONS;
     let private_network =
         req.headers().get("Access-Control-Request-Private-Network").is_some_and(|v| v.as_bytes() == b"true");
     let mut resp = if preflight { StatusCode::NO_CONTENT.into_response() } else { next.run(req).await };
     let headers = resp.headers_mut();
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    append_vary(headers, "Origin");
     if preflight {
         headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, PUT, DELETE, OPTIONS".parse().expect("valid"));
         headers.insert(
@@ -107,6 +213,7 @@ async fn cors(State(app): State<Arc<App>>, req: axum::extract::Request, next: ax
                 .parse()
                 .expect("valid"),
         );
+        headers.insert(header::ACCESS_CONTROL_MAX_AGE, "86400".parse().expect("valid"));
         if private_network {
             headers.insert("Access-Control-Allow-Private-Network", "true".parse().expect("valid"));
         }
@@ -646,5 +753,171 @@ mod tests {
         assert_eq!(call("[1, 2]").await.status(), StatusCode::BAD_REQUEST);
         // Empty body with application/json remains valid.
         assert_eq!(call("").await.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn cors_sets_vary_origin_and_preflight_max_age() {
+        use crate::config::Config;
+        use crate::server::Paths;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            data: dir.path().to_path_buf(),
+            config_file: dir.path().join("moonraker.conf"),
+            log_file: None,
+            database: None,
+        };
+        let app = App::new(
+            Config::parse(
+                "[server]\n[authorization]\ntrusted_clients: 127.0.0.1\ncors_domains:\n  http://fluidd.local\n",
+            )
+            .unwrap(),
+            paths,
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, service).await;
+        });
+
+        let send = |req: String| async move {
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            client.read_to_string(&mut resp).await.unwrap();
+            resp
+        };
+
+        // Allowed preflight: Vary: Origin + Access-Control-Max-Age: 86400
+        let preflight = send(format!(
+            "OPTIONS /server/info HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://fluidd.local\r\n\
+             Access-Control-Request-Method: GET\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+        assert!(preflight.starts_with("HTTP/1.1 204"), "{preflight}");
+        let lower = preflight.to_ascii_lowercase();
+        assert!(lower.contains("vary: origin"), "{preflight}");
+        assert!(lower.contains("access-control-max-age: 86400"), "{preflight}");
+
+        // Disallowed origin still gets Vary: Origin
+        let disallowed = send(format!(
+            "GET /server/info HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://evil.local\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+        assert!(disallowed.to_ascii_lowercase().contains("vary: origin"), "{disallowed}");
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn gzip_compression_rules() {
+        use axum::routing::get;
+        use flate2::read::GzDecoder;
+        use std::io::Read as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let large_json = format!("{{\"items\":[{}]}}", vec!["\"gcode_line\""; 150].join(","));
+        let small_json = r#"{"ok":true}"#;
+        let large_text = "G1 X10 Y10\n".repeat(150);
+
+        let app_router = Router::new()
+            .route(
+                "/large.json",
+                get({
+                    let body = large_json.clone();
+                    move || {
+                        let body = body.clone();
+                        async move { ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], body) }
+                    }
+                }),
+            )
+            .route(
+                "/small.json",
+                get(move || async move { ([(header::CONTENT_TYPE, "application/json; charset=UTF-8")], small_json) }),
+            )
+            .route(
+                "/large.txt",
+                get({
+                    let body = large_text.clone();
+                    move || {
+                        let body = body.clone();
+                        async move { ([(header::CONTENT_TYPE, "text/plain"), (header::ETAG, "\"abc-1-2\"")], body) }
+                    }
+                }),
+            )
+            .route(
+                "/stream.txt",
+                get(|| async {
+                    let data = vec![b'A'; 70 * 1024];
+                    let stream = futures_util::stream::once(async move { Ok::<_, std::io::Error>(Bytes::from(data)) });
+                    ([(header::CONTENT_TYPE, "text/plain")], Body::from_stream(stream))
+                }),
+            )
+            .route("/image.png", get(|| async { ([(header::CONTENT_TYPE, "image/png")], vec![0u8; 2048]) }))
+            .layer(axum::middleware::from_fn(compress_gzip));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app_router).await;
+        });
+
+        let fetch = |path: &str, accept_encoding: Option<&str>| {
+            let path = path.to_owned();
+            let ae = accept_encoding.map(str::to_owned);
+            async move {
+                let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+                let ae_line = ae.map_or_else(String::new, |v| format!("Accept-Encoding: {v}\r\n"));
+                let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n{ae_line}Connection: close\r\n\r\n");
+                client.write_all(req.as_bytes()).await.unwrap();
+                let mut raw = Vec::new();
+                client.read_to_end(&mut raw).await.unwrap();
+                let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+                let body = raw[split + 4..].to_vec();
+                (head, body)
+            }
+        };
+
+        // 1. Large JSON with Accept-Encoding: gzip -> compressed & decompresses cleanly.
+        let (head, body) = fetch("/large.json", Some("gzip, deflate")).await;
+        assert!(head.contains("content-encoding: gzip"), "{head}");
+        assert!(head.contains("vary: accept-encoding"), "{head}");
+        let mut decoded = String::new();
+        GzDecoder::new(&body[..]).read_to_string(&mut decoded).unwrap();
+        assert_eq!(decoded, large_json);
+
+        // 2. Large text/plain with ETag -> compressed and ETag weakened to W/"...".
+        let (head, body) = fetch("/large.txt", Some("gzip")).await;
+        assert!(head.contains("content-encoding: gzip"), "{head}");
+        assert!(head.contains("etag: w/\"abc-1-2\""), "{head}");
+        let mut decoded = String::new();
+        GzDecoder::new(&body[..]).read_to_string(&mut decoded).unwrap();
+        assert_eq!(decoded, large_text);
+
+        // 3. Small JSON <= 1 KB -> not compressed.
+        let (head, body) = fetch("/small.json", Some("gzip")).await;
+        assert!(!head.contains("content-encoding: gzip"), "{head}");
+        assert_eq!(body, small_json.as_bytes());
+
+        // 4. Without Accept-Encoding: gzip (or q=0) -> Vary: Accept-Encoding set, not compressed.
+        let (head, body) = fetch("/large.json", Some("gzip;q=0")).await;
+        assert!(!head.contains("content-encoding: gzip"), "{head}");
+        assert!(head.contains("vary: accept-encoding"), "{head}");
+        assert_eq!(body, large_json.as_bytes());
+
+        // 5. Streaming body -> never buffered/compressed.
+        let (head, _) = fetch("/stream.txt", Some("gzip")).await;
+        assert!(!head.contains("content-encoding: gzip"), "{head}");
+
+        // 6. Non-compressible content-type -> not compressed.
+        let (head, body) = fetch("/image.png", Some("gzip")).await;
+        assert!(!head.contains("content-encoding: gzip"), "{head}");
+        assert_eq!(body.len(), 2048);
+
+        server.abort();
     }
 }

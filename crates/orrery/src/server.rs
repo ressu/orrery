@@ -251,6 +251,7 @@ impl App {
         let (events, _) = broadcast::channel(1024);
         let server = config.section("server");
         let socket = server.get_str("klippy_uds_address", &paths.data.join("comms/klippy.sock").to_string_lossy());
+        drop(server);
         config.record_moonraker_options()?;
         let database = Database::open(&config, &paths)?;
         let compat = crate::compat::MoonrakerCompat::new(&config)?;
