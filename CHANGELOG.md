@@ -4,10 +4,12 @@ What changes in each release of orrery. Read it before you update, so you know w
 
 Fluidd and Mainsail link to the release page on GitHub, which shows the same notes.
 
-## Unreleased
+## 0.5.0 (2026-12-12)
 
 ### Added
 
+- Periodic database backups (`[database]` `backup_interval`, `backup_keep`, `backup_path`) with
+  atomic writes and `orrery database restore`.
 - `[presets]` in `orrery.toml` turns bundled processors and update-manager entries on or off with
   boolean switches (`ufp`, `gcode_3mf`, `bgcode`, and `gcode_metadata` on by default;
   `klipper_estimator` off by default). See [Presets](docs/configuration/presets.md).

@@ -706,7 +706,7 @@ dependencies = [
 
 [[package]]
 name = "fake-klippy"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "moonraker-conformance"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1499,7 +1499,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "orrery"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1539,7 +1539,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-agent"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "futures-util",
  "orrery-proto",
@@ -1557,11 +1557,11 @@ dependencies = [
 
 [[package]]
 name = "orrery-build"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "orrery-dbus"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "rustix",
  "tempfile",
@@ -1571,7 +1571,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-gpio"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "orrery-agent",
@@ -1584,7 +1584,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-lighting"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "jiff",
@@ -1604,7 +1604,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-proto"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "jiff",
  "serde",
@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-spoolman"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "futures-util",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-testkit"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "fake-klippy",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "orrery-updater"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "clap",
  "orrery-agent",
